@@ -1,0 +1,404 @@
+"""Route bounded, independently validated analyst requests to authorized models."""
+
+import asyncio
+from collections import defaultdict
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from json import dumps
+from random import uniform
+from time import monotonic, time
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+from backend.ai_providers import ENDPOINTS, ProviderError, config_for, local_inference
+from backend.activity import SECRET, label, publish
+from backend.lifecycle import active_session, day_key, entry_cutoff, settings_of
+from backend.research_state import activity_key
+
+PRIORITY = ("gemini", "groq", "openrouter", "ollama", "openai", "anthropic", "compatible")
+FREE_CLOUD = {"gemini", "groq", "openrouter"}
+COMPLEX = {"Fundamental Research", "Critical Review"}
+AGENTS = {"Momentum", "News", "Fundamental Research", "Quantitative", "Critical Review"}
+MODEL_ID = r"^[a-zA-Z0-9][a-zA-Z0-9:._/\-@]{0,159}$"
+
+
+class ModelProfile(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    provider: Literal["gemini", "groq", "openrouter", "ollama", "openai", "anthropic", "compatible"]
+    model: str = Field(pattern=MODEL_ID)
+    enabled: bool = True
+    tier: Literal["unverified", "free", "paid"] = "unverified"
+    complex: bool = False
+    json_mode: bool = False
+    context_tokens: int = Field(8192, ge=1024, le=4_000_000)
+    daily_requests: int = Field(30, ge=1, le=10000)
+    input_rate: float = Field(0, ge=0, le=10000, allow_inf_nan=False)
+    output_rate: float = Field(0, ge=0, le=10000, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def validate_cost(self):
+        if self.provider == "gemini":
+            self.model = self.model.removeprefix("models/")
+        if not self.model or SECRET.search(self.model):
+            raise ValueError("Enter a model identifier in the model field")
+        if self.tier == "paid" and (self.input_rate <= 0 or self.output_rate <= 0 or self.provider == "ollama"):
+            raise ValueError("Paid models need both positive token rates and a cloud provider")
+        if self.tier == "free" and (self.input_rate or self.output_rate):
+            raise ValueError("Free and local models must have zero token rates")
+        if self.tier == "free" and self.provider not in FREE_CLOUD | {"ollama", "compatible"}:
+            raise ValueError("This provider has no supported free tier")
+        if self.tier == "free" and self.provider == "openrouter" and not self.model.endswith(":free"):
+            raise ValueError("Select an explicit OpenRouter model with the :free suffix")
+        return self
+
+
+class RouterSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["free", "balanced", "quality"] = "free"
+    automatic: bool = True
+    paid_authorized: bool = False
+    priority: list[str] = Field(default_factory=lambda: list(PRIORITY), max_length=7)
+    providers_disabled: list[str] = Field(default_factory=list, max_length=7)
+    profiles: list[ModelProfile] = Field(default_factory=list, max_length=50)
+    preferences: dict[str, str] = Field(default_factory=dict, max_length=5)
+    max_attempts: int = Field(4, ge=1, le=6)
+
+    @model_validator(mode="after")
+    def validate_routing(self):
+        if sorted(self.priority) != sorted(PRIORITY) or not set(self.providers_disabled) <= set(PRIORITY):
+            raise ValueError("Include every supported provider exactly once in the provider priority")
+        keys = {profile.provider + "/" + profile.model for profile in self.profiles}
+        if len(keys) != len(self.profiles):
+            raise ValueError("Each provider/model pair must be unique")
+        if not self.preferences.keys() <= AGENTS or not set(self.preferences.values()) <= keys:
+            raise ValueError("Choose a registered model for each selected agent preference")
+        return self
+
+
+def settings_for(store):
+    with store.connect() as conn:
+        row = conn.execute("SELECT value FROM settings WHERE key='ai_router'").fetchone()
+    return RouterSettings.model_validate_json(row[0]) if row else RouterSettings()
+
+
+def circuits(conn):
+    return {(row["provider"], row["model"]): dict(row) for row in conn.execute("SELECT * FROM ai_router_circuits")}
+
+
+@dataclass(frozen=True)
+class Route:
+    profile: ModelProfile
+    config: object
+    issued: int
+    latency: float | None
+    ratio: float | None
+    retry_ready: bool
+
+
+class AIRouter:
+    def __init__(self, providers):
+        self.providers = providers
+        self.assignments = {}
+        self.inflight = {}
+        self.provider_slots = defaultdict(lambda: asyncio.Semaphore(2))
+        self.local_slot = asyncio.Condition()
+        self.local_model = None
+        self.local_active = 0
+
+    @asynccontextmanager
+    async def local_gate(self, model, limit):
+        async with self.local_slot:
+            await self.local_slot.wait_for(lambda: self.local_active == 0 or
+                                           self.local_model == model and self.local_active < limit)
+            self.local_active += 1
+            self.local_model = model
+        try:
+            yield
+        finally:
+            async with self.local_slot:
+                self.local_active -= 1
+                self.local_slot.notify_all()
+
+    def ranked(self, store, agent, inbound, *, session=None, policy=None, preferred=None, exclude=None, diagnostic=False, only=None,
+               local_only=False, rejections=None, external_inbound=None, free_backup_only=False):
+        config = settings_for(store)
+        effective = policy or (settings_of(session) if session else None)
+        day = day_key()
+        now = int(time())
+        complex_task = agent in COMPLEX
+        with store.connect() as conn:
+            states = circuits(conn)
+            stats = {(row["provider"], row["model"]): row for row in conn.execute("""SELECT provider,model,
+                SUM(CASE WHEN day=? THEN 1 ELSE 0 END) AS issued, AVG(CASE WHEN status='VALID' THEN latency_ms END) AS latency,
+                AVG(CASE WHEN status='VALID' THEN 1.0 WHEN status='INVALID_OUTPUT' THEN 0.0 END) AS reliability
+                FROM ai_router_attempts WHERE created>=? GROUP BY provider,model""", (day, now - 7 * 86400))}
+        preferred = config.preferences.get(agent) or preferred
+        routes = []
+        provider_configs = {name: config_for(store, name) for name in PRIORITY}
+        for profile in config.profiles:
+            provider, model = profile.provider, profile.model
+            identifier = provider + "/" + model
+            current = provider_configs[provider]
+            local = local_inference(provider, current)
+            payload_size = external_inbound if external_inbound is not None and not local else inbound
+            if identifier == exclude or only and identifier != only:
+                continue
+            problem = None
+            if not profile.enabled or not current.enabled or provider in config.providers_disabled:
+                problem = "disabled by model or provider settings"
+            elif local_only and not local:
+                problem = "this evidence requires local inference"
+            elif free_backup_only and not local and profile.tier != "free":
+                problem = "independent research backup requires a free cloud profile"
+            elif complex_task and not profile.complex:
+                problem = "profile has no complex-analysis permission"
+            elif profile.context_tokens < payload_size:
+                problem = "profile context is too small for the projected evidence"
+            elif not config.automatic and (not preferred or preferred != identifier) and not diagnostic:
+                problem = "automatic selection is off and another model is preferred"
+            elif profile.tier == "free" and provider in FREE_CLOUD and not current.free_tier_confirmed:
+                problem = "provider account free tier is unconfirmed"
+            elif profile.tier == "free" and provider == "compatible" and not local:
+                problem = "only a loopback compatible endpoint can use a local free profile"
+            elif local and (profile.input_rate or profile.output_rate):
+                problem = "a loopback inference endpoint requires zero token rates"
+            elif not local and profile.tier != "free" and not (profile.tier == "paid" and config.mode != "free"
+                    and config.paid_authorized and effective and min(effective.ai_paid_usd, effective.ai_daily_usd,
+                                                                   effective.ai_monthly_usd) > 0 and not diagnostic):
+                problem = "tier or spending authorization is ineligible"
+            if problem:
+                if rejections is not None:
+                    rejections.append((identifier, problem))
+                continue
+            state = max((states.get((provider, ""), {}).get("blocked_until", 0),
+                         states.get((provider, model), {}).get("blocked_until", 0)))
+            if state > now:
+                if rejections is not None:
+                    rejections.append((identifier, "provider or model is in cooldown"))
+                continue
+            metrics = stats.get((provider, model), {})
+            issued, latency, ratio = (metrics[key] for key in ("issued", "latency", "reliability")) if metrics else (0, None, None)
+            total = sum(item["issued"] for (name, _), item in stats.items() if name == provider)
+            if issued >= profile.daily_requests or total >= current.daily_requests:
+                if rejections is not None:
+                    rejections.append((identifier, "daily request allowance reached"))
+                continue
+            current = current.model_copy(update={"input_usd_per_million": profile.input_rate, "output_usd_per_million": profile.output_rate})
+            usage = self.providers.usage(store, provider)
+            if (usage["daily_tokens"] + payload_size > current.daily_tokens or
+                    usage["monthly_tokens"] + payload_size > current.monthly_tokens):
+                if rejections is not None:
+                    rejections.append((identifier, "configured token budget exceeded"))
+                continue
+            routes.append(Route(profile, current, issued, latency, ratio, state > 0))
+
+        def rank(route):
+            profile = route.profile
+            identifier = profile.provider + "/" + profile.model
+            latency = route.latency or 3500
+            ratio = route.ratio if route.ratio is not None else .75
+            quality = (-ratio, not profile.json_mode, -profile.context_tokens)
+            tier = profile.tier == "paid"
+            if config.mode == "quality":
+                return (identifier != preferred, *quality, latency, tier, config.priority.index(profile.provider), profile.model)
+            # A verified, fast local routine model can conserve cloud quota while complex requests keep provider ordering.
+            fast_local = not complex_task and profile.provider == "ollama" and route.latency is not None and latency < 1500 and ratio >= .9
+            ordering = -1 if fast_local else config.priority.index(profile.provider)
+            per_model = quality if complex_task else (profile.complex, latency, -ratio, not profile.json_mode)
+            return (tier, identifier != preferred, ordering, not route.retry_ready, *per_model,
+                    route.issued / profile.daily_requests, profile.model)
+
+        return sorted(routes, key=rank)
+
+    def begin(self, store, route, agent, work):
+        model = route.profile
+        with store.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            state = conn.execute("""SELECT MAX(blocked_until) FROM ai_router_circuits WHERE provider=? AND model IN ('',?)""",
+                                 (model.provider, model.model)).fetchone()[0]
+            if state and state > int(time()):
+                return None
+            day = day_key()
+            total, issued = conn.execute("""SELECT COUNT(*),COALESCE(SUM(CASE WHEN model=? THEN 1 ELSE 0 END),0)
+                                           FROM ai_router_attempts WHERE day=? AND provider=?""",
+                                         (model.model, day, model.provider)).fetchone()
+            if issued >= model.daily_requests or total >= route.config.daily_requests:
+                return None
+            return conn.execute("""INSERT INTO ai_router_attempts(created,day,provider,model,agent,work,status)
+                                  VALUES(unixepoch(),?,?,?,?,?,'STARTED')""", (day, model.provider, model.model, agent, work)).lastrowid
+
+    def finish(self, store, rowid, profile, result, latency, error=None, reason=None):
+        now = int(time())
+        with store.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("UPDATE ai_router_attempts SET status=?,reason=?,latency_ms=? WHERE id=?",
+                         (result, str(error) if error else reason, latency, rowid))
+            if result == "VALID":
+                conn.execute("DELETE FROM ai_router_circuits WHERE provider=? AND model IN ('',?) AND blocked_until<=?",
+                             (profile.provider, profile.model, now))
+            if not error or result == "BUDGET_BLOCKED":
+                return
+            status = error.status
+            scoped = error.scope or ("provider" if status in (401, 402, 403) or status and status >= 500
+                                     or status == 429 and profile.provider == "openrouter" else "model")
+            model = "" if scoped == "provider" else profile.model
+            prior = conn.execute("SELECT failures FROM ai_router_circuits WHERE provider=? AND model=?",
+                                 (profile.provider, model)).fetchone()
+            count = 1 + (prior[0] if prior else 0)
+            until = 2147483647 if status in (401, 403) else now + min(86400, error.retry_after or round(min(600, 5 * 2 ** min(count, 7)) + uniform(0, 3)))
+            if status in (400, 404, 422, 402) and not error.retry_after:
+                until = now + 900
+            conn.execute("INSERT OR REPLACE INTO ai_router_circuits VALUES(?,?,?,?,?)",
+                         (profile.provider, model, count, until, str(error)))
+
+    async def complete(self, store, agent, prompt, evidence, validator, *, session_id=None, timeout=25,
+                       preferred=None, work=None, diagnostic=False, exclude=None, only=None, max_tokens=400,
+                       local_only=False, external=None, external_validator=None, prefer_local=False,
+                       research_id=None, local_reason=None, output_schema=None, external_output_schema=None):
+        session = active_session(store) if session_id else None
+        policy = None
+        key = activity_key(research_id, agent)
+        if not diagnostic:
+            self.assignments.pop(key, None)
+        if research_id:
+            from backend.research_state import configuration, research_window
+            with store.connect() as conn:
+                research = research_window(conn, research_id, int(time()))
+            if not research:
+                raise ProviderError("No active research request window")
+            policy = configuration(research)
+            remaining = research["expires"] - time()
+        elif not diagnostic and (not session or session["id"] != session_id or session["state"] != "ACTIVE"):
+            raise ProviderError("No active AI request window")
+        else:
+            remaining = entry_cutoff(session) - time() if session else timeout
+        deadline = monotonic() + min(timeout, remaining)
+        if remaining < 1:
+            raise ProviderError("The authorized AI deadline has elapsed.")
+        # Use a conservative byte count when provider-specific tokenization is unavailable.
+        inbound = len((prompt + dumps(evidence, ensure_ascii=True, separators=(",", ":"))).encode()) + 128 + max_tokens
+        external_inbound = (len((prompt + dumps(external, ensure_ascii=True, separators=(",", ":"))).encode()) + 128 + max_tokens
+                            if external is not None else None)
+        rejections = []
+        routes = self.ranked(store, agent, inbound, session=session, policy=policy, preferred=preferred, exclude=exclude,
+                             diagnostic=diagnostic, only=only, local_only=local_only, rejections=rejections,
+                             external_inbound=external_inbound, free_backup_only=prefer_local)
+        if prefer_local:
+            routes.sort(key=lambda route: not local_inference(route.profile.provider, route.config))
+        policy_settings = settings_for(store)
+        limit = policy_settings.max_attempts
+        last_problem = None
+        last_route = None
+        attempted = 0
+        retry_ms = 0
+        for index, route in enumerate(routes):
+            window = deadline - monotonic()
+            if window < 1 or attempted >= limit:
+                break
+            model = route.profile
+            model_name = model.model.removeprefix("models/") if model.provider == "gemini" else model.model
+            local = local_inference(model.provider, route.config)
+            gate = self.local_gate(f"{model.provider}/{model.model}", route.config.concurrency) if local else self.provider_slots[model.provider]
+            before = monotonic()
+            request = None
+            queue_ms = None
+            projected = external is not None and not local
+            allowance = window / 2 if index + 1 < len(routes) and attempted + 1 < limit else window
+            try:
+                async with asyncio.timeout(min(route.config.timeout, max(1, allowance))), gate:
+                    queue_ms = round((monotonic() - before) * 1000)
+                    request = self.begin(store, route, agent, work)
+                    if request is None:
+                        continue
+                    attempted += 1
+                    if not diagnostic:
+                        self.inflight[key] = {"provider": model.provider, "model": label(model.model), "started": time()}
+                    if last_route and (session_id or research_id):
+                        with store.connect() as conn:
+                            publish(conn, "PROVIDER_SWITCHED", "providers", 1,
+                                    f"{agent} switched from {last_route.provider} / {label(last_route.model)} to {model.provider} / {label(model.model)}.",
+                                    {"agent": agent, "provider": model.provider, "model": label(model.model), "research_id": research_id}, session=session_id,
+                                    dedupe=f"provider-switch:{request}")
+                    body = external if projected else evidence
+                    scope = {"research_id": research_id} if research_id else {"session_id": session_id}
+                    if session_id and work:
+                        scope["work"] = work
+                    provider_started = monotonic()
+                    raw = await self.providers.complete(store, model.provider, prompt, body, max_tokens, model_name,
+                                                        agent=agent, model_config=route.config, json_mode=model.json_mode,
+                                                        output_schema=external_output_schema if projected else output_schema, **scope)
+                    try:
+                        parse_started = monotonic()
+                        check = external_validator if projected and external_validator else validator
+                        result = check(raw)
+                        parse_ms = round((monotonic() - parse_started) * 1000)
+                    except (ValidationError, ValueError, ProviderError):
+                        raise ProviderError("Model output failed the required evidence or JSON schema", 422) from None
+            except (ProviderError, TimeoutError) as error:
+                retry_ms += round((monotonic() - before) * 1000)
+                last_problem = error if isinstance(error, ProviderError) else ProviderError(
+                    "Provider queue deadline elapsed" if queue_ms is None else "Provider response timed out", 504)
+                last_route = model
+                code = "INVALID_OUTPUT" if last_problem.status == 422 else "BUDGET_BLOCKED" if "budget" in str(last_problem).lower() else "FAILED"
+                if request:
+                    self.finish(store, request, model, code, round((monotonic() - before) * 1000), last_problem)
+                if (session_id or research_id) and (last_problem.status == 429 or code == "BUDGET_BLOCKED"):
+                    with store.connect() as conn:
+                        publish(conn, "QUOTA_EXHAUSTED", "providers", 2, f"{model.provider} reached a quota or spending limit.",
+                                {"provider": model.provider, "research_id": research_id}, session=session_id,
+                                dedupe=f"ai-quota:{session_id or research_id}:{model.provider}:{int(time())//60}")
+                continue
+            except asyncio.CancelledError:
+                if request:
+                    with store.connect() as conn:
+                        conn.execute("UPDATE ai_router_attempts SET status='INTERRUPTED' WHERE id=?", (request,))
+                raise
+            finally:
+                if not diagnostic:
+                    self.inflight.pop(key, None)
+            elapsed = round((monotonic() - before) * 1000)
+            reason = "Switched after: " + str(last_problem) if last_problem else "Highest-ranked eligible model"
+            self.finish(store, request, model, "VALID", elapsed, reason=reason)
+            selection = {"provider": model.provider, "model": model.model, "latency_ms": elapsed, "attempts": attempted,
+                         "reason": reason, "profile": model.tier, "queue_ms": queue_ms, "parse_ms": parse_ms,
+                         "provider_roundtrip_ms": round((parse_started - provider_started) * 1000), "retry_ms": retry_ms}
+            if not diagnostic:
+                self.assignments[key] = selection
+            return result, selection
+        if not diagnostic:
+            self.assignments.pop(key, None)
+        if session_id:
+            with store.connect() as conn:
+                publish(conn, "AI_UNAVAILABLE", "providers", 2, "An analyst had no eligible provider. Entry approval stayed incomplete.",
+                        {"agent": agent}, session=session_id, dedupe=f"ai-unavailable:{session_id}:{int(time())//60}")
+        if last_problem:
+            raise last_problem
+        if not policy_settings.profiles:
+            problem = "No model profiles are registered. Add an eligible model in AI Router."
+        elif not routes and rejections:
+            problem = "No eligible model. " + ". ".join(f"{label(model)}: {reason}" for model, reason in rejections[:3]) + "."
+        else:
+            problem = "The model queue or quota could not supply an eligible route before the deadline."
+        if local_only:
+            problem += " " + (local_reason or "This evidence requires local inference.") + " Enable a capable Ollama or loopback-compatible model."
+        raise ProviderError(problem)
+
+    def status(self, store):
+        day = day_key()
+        config = settings_for(store)
+        with store.connect() as conn:
+            history = [dict(row) for row in conn.execute("SELECT * FROM ai_router_attempts ORDER BY id DESC LIMIT 50")]
+            cooldown = list(circuits(conn).values())
+            usage = [dict(row) for row in conn.execute("""SELECT provider,model,COUNT(*) AS requests,
+                AVG(latency_ms) AS latency_ms FROM ai_router_attempts WHERE day=? GROUP BY provider,model""", (day,))]
+        readiness = []
+        if not config.profiles:
+            readiness.append("No model profiles are registered. Discover models, then save an eligible profile.")
+        local = {name for name in ("ollama", "compatible") if name not in config.providers_disabled
+                 and (provider := config_for(store, name)).enabled and local_inference(name, provider)}
+        if not any(profile.enabled and profile.provider in local and profile.complex for profile in config.profiles):
+            readiness.append("Restricted specialist reviews require an enabled, complex-capable local model through Ollama or a loopback-compatible endpoint.")
+        return {"settings": config, "history": history, "circuits": cooldown, "usage": usage, "readiness": readiness,
+                "health": dict(self.providers.health), "assignments": dict(self.assignments),
+                "providers": {name: self.providers.usage(store, name) for name in ENDPOINTS}}

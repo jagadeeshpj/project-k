@@ -1,0 +1,397 @@
+"""Explicit model transport, encrypted keys, and persisted inference usage."""
+
+import asyncio
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
+from decimal import Decimal, ROUND_UP
+import json
+from threading import Lock
+from time import perf_counter
+from urllib.parse import urlsplit
+
+import httpx2
+from pydantic import BaseModel, ConfigDict, Field
+from backend.lifecycle import active as active_session_row, day_key, entry_cutoff, held_ai_calls, settings_of
+from time import time
+from uuid import uuid4
+
+from backend.upstox_secret import WindowsTokenStore
+
+ENDPOINTS = {
+    "openai": "https://api.openai.com/v1",
+    "gemini": "https://generativelanguage.googleapis.com/v1beta/openai",
+    "anthropic": "https://api.anthropic.com/v1",
+    "groq": "https://api.groq.com/openai/v1",
+    "openrouter": "https://openrouter.ai/api/v1",
+    "ollama": "http://127.0.0.1:11434/v1",
+    "compatible": "",
+}
+
+
+class ProviderConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool = False
+    model: str = Field("", max_length=160)
+    endpoint: str = Field("", max_length=250)
+    timeout: int = Field(20, ge=3, le=90)
+    daily_tokens: int = Field(20000, ge=1000, le=10_000_000)
+    monthly_tokens: int = Field(200000, ge=1000, le=100_000_000)
+    daily_requests: int = Field(200, ge=1, le=50000)
+    input_usd_per_million: float = Field(0, ge=0, le=10000, allow_inf_nan=False)
+    output_usd_per_million: float = Field(0, ge=0, le=10000, allow_inf_nan=False)
+    free_tier_confirmed: bool = False
+    concurrency: int = Field(1, ge=1, le=2)
+
+
+class ProviderError(Exception):
+    def __init__(self, message, status=None, retry_after=None, *, scope=None):
+        super().__init__(message)
+        self.status = status
+        self.retry_after = retry_after
+        self.scope = scope
+
+
+def retry_seconds(value):
+    try:
+        return max(1, int(value))
+    except (ValueError, TypeError):
+        try:
+            return max(1, int(parsedate_to_datetime(value).timestamp() - time()))
+        except (ValueError, TypeError, OverflowError):
+            return None
+
+
+def endpoint_for(name, config):
+    value = (config.endpoint.strip() or ENDPOINTS[name]).rstrip("/")
+    if name == "gemini" and value in {"https://generativelanguage.googleapis.com", "https://generativelanguage.googleapis.com/v1beta",
+                                       ENDPOINTS[name] + "/chat/completions", ENDPOINTS[name] + "/models"}:
+        value = ENDPOINTS[name]
+    parts = urlsplit(value)
+    if name in {"ollama", "compatible"}:
+        allowed = (parts.scheme == "http" and parts.hostname in {"127.0.0.1", "localhost", "::1"}
+                   or name == "compatible" and parts.scheme == "https" and parts.hostname)
+        if not allowed or parts.username or parts.password or parts.query or parts.fragment:
+            raise ProviderError("Configure an HTTPS endpoint or local loopback inference server")
+        if name == "ollama":
+            if parts.path not in ("", "/v1"):
+                raise ProviderError("Ollama must use its loopback base URL or /v1 URL")
+            value = value.removesuffix("/v1") + "/v1"
+    elif value != ENDPOINTS[name]:
+        raise ProviderError("Use the official endpoint for this provider")
+    return value
+
+
+def local_inference(name, config):
+    if name not in {"ollama", "compatible"}:
+        return False
+    try:
+        endpoint = urlsplit(endpoint_for(name, config))
+    except (ProviderError, ValueError):
+        return False
+    return endpoint.scheme == "http" and endpoint.hostname in {"127.0.0.1", "localhost", "::1"}
+
+
+def config_for(store, name):
+    with store.connect() as conn:
+        row = conn.execute("SELECT value FROM settings WHERE key=?", ("ai_provider:" + name,)).fetchone()
+    return ProviderConfig.model_validate_json(row[0]) if row else ProviderConfig()
+
+
+class Providers:
+    def __init__(self, transport=None):
+        self.transport = transport
+        self.semaphore = asyncio.Semaphore(5)
+        self.budget_lock = Lock()
+        self.health = {}
+        self.local_slots = {1: asyncio.Semaphore(1), 2: asyncio.Semaphore(2)}
+        self.local_inventory = {}
+
+    def secret(self, name):
+        base = WindowsTokenStore().path.parent
+        return WindowsTokenStore(base / ("ai-" + name + ".dpapi"))
+
+    def headers(self, name):
+        if name == "ollama":
+            return {}
+        try:
+            token = self.secret(name).load()
+        except (OSError, ValueError):
+            raise ProviderError("Windows could not unlock the AI credential") from None
+        if not token and name not in {"ollama", "compatible"}:
+            raise ProviderError("Save the credential for this provider first", 401)
+        if name == "anthropic":
+            return {"x-api-key": token, "anthropic-version": "2023-06-01"}
+        return {"Authorization": "Bearer " + token} if token else {}
+
+    async def request(self, name, config, suffix, body=None, *, native=False, on_dispatch=None):
+        base = endpoint_for(name, config)
+        if native and name == "ollama":
+            base = base.removesuffix("/v1")
+        before = perf_counter()
+        try:
+            slots = self.local_slots[config.concurrency] if name == "ollama" else self.semaphore
+            async with asyncio.timeout(config.timeout + 1), slots:
+                async with httpx2.AsyncClient(timeout=config.timeout, trust_env=False, follow_redirects=False,
+                                              transport=self.transport) as client:
+                    headers = self.headers(name)
+                    if on_dispatch:
+                        on_dispatch()
+                    response = await client.request("POST" if body is not None else "GET", base + suffix,
+                                                    headers=headers, json=body)
+            if not response.is_success:
+                status = response.status_code
+                message = {401: "Provider rejected its saved credential", 403: "Provider denied access to the requested API",
+                           404: "Provider could not find this model or endpoint", 429: "Provider rate limit reached"}
+                scope = None
+                retry = retry_seconds(response.headers.get("Retry-After"))
+                if name == "gemini" and status in (400, 429):
+                    try:
+                        details = response.json().get("error", {}).get("details", [])
+                        if any(isinstance(item, dict) and item.get("reason") in {"API_KEY_INVALID", "API_KEY_EXPIRED", "API_KEY_SERVICE_BLOCKED"}
+                               for item in details):
+                            status = 401
+                        quotas = [item for item in details if isinstance(item, dict) and item.get("violations")]
+                        if any(isinstance(item, dict) and not item.get("quotaDimensions", {}).get("model")
+                               for group in quotas for item in group.get("violations", [])):
+                            scope = "provider"
+                        for item in details:
+                            candidate = str(item.get("retryDelay", "")).removesuffix("s") if isinstance(item, dict) else ""
+                            if candidate and retry is None:
+                                retry = max(1, int(float(candidate)))
+                    except (ValueError, TypeError, AttributeError, OverflowError):
+                        pass
+                raise ProviderError(message.get(status, f"Provider returned HTTP {status}"), status, retry, scope=scope)
+            data = response.json()
+            if not isinstance(data, dict):
+                raise ValueError
+            self.health[name] = {"status": "OK", "last_success": datetime.now(UTC).isoformat(),
+                                 "latency_ms": round((perf_counter() - before) * 1000), "last_error": None}
+            return data
+        except (httpx2.HTTPError, TimeoutError, ValueError, ProviderError) as error:
+            safe = error if isinstance(error, ProviderError) else ProviderError("Provider unavailable or invalid response", scope="provider")
+            prior = self.health.get(name, {})
+            self.health[name] = {**prior, "status": "ERROR", "last_error": str(safe)}
+            raise safe from None
+
+    async def catalog(self, name, config):
+        if name == "ollama":
+            return [{"id": item["name"], "installed_bytes": item["size"]}
+                    for item in await self.installed_models(config, refresh=True)]
+        result = await self.request(name, config, "/models")
+        entries = []
+        for item in result.get("data", [])[:300]:
+            if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+                continue
+            profile = {"id": item["id"]}
+            context = item.get("context_window") or item.get("context_length")
+            if isinstance(context, int) and 0 < context <= 4_000_000:
+                profile["context_tokens"] = context
+            parameters = item.get("supported_parameters")
+            if isinstance(parameters, list):
+                profile["json_mode"] = "response_format" in parameters or "structured_outputs" in parameters
+            if name == "openrouter" and isinstance(item.get("pricing"), dict):
+                try:
+                    rates = [float(item["pricing"][field]) * 1_000_000 for field in ("prompt", "completion")]
+                    if all(0 <= rate <= 10000 for rate in rates):
+                        profile.update(input_rate=rates[0], output_rate=rates[1])
+                except (KeyError, ValueError, TypeError):
+                    pass
+            entries.append(profile)
+        return entries
+
+    async def models(self, name, config):
+        return [item["id"] for item in await self.catalog(name, config)]
+
+    async def installed_models(self, config, *, refresh=False):
+        endpoint = endpoint_for("ollama", config)
+        previous = self.local_inventory.get(endpoint)
+        if previous and not refresh and time() - previous[0] < 60:
+            return previous[1]
+        result = await self.request("ollama", config, "/api/tags", native=True)
+        local = []
+        for value in result.get("models", [])[:300]:
+            if not isinstance(value, dict) or not isinstance(value.get("name"), str) or not isinstance(value.get("size"), int):
+                continue
+            if value["size"] > 0 and not (value.get("remote_model") or value.get("remote_host") or value["name"].endswith((":cloud", "-cloud"))):
+                local.append({"name": value["name"], "size": value["size"]})
+        self.local_inventory[endpoint] = (time(), local)
+        return local
+
+    def usage(self, store, name):
+        now = datetime.now(UTC)
+        day, month = now.strftime("%Y-%m-%d"), now.strftime("%Y-%m")
+        with store.connect() as conn:
+            row = conn.execute(
+                """SELECT COALESCE(SUM(CASE WHEN day=? THEN tokens ELSE 0 END),0), COALESCE(SUM(tokens),0),
+                          COALESCE(SUM(cost),0) FROM ai_usage WHERE provider=? AND day LIKE ?""",
+                (day, name, month + "%"),
+            ).fetchone()
+        return {"daily_tokens": row[0], "monthly_tokens": row[1], "estimated_monthly_usd": round(row[2], 6)}
+
+    def reserve(self, store, name, config, charge):
+        with self.budget_lock:
+            usage = self.usage(store, name)
+            if (usage["daily_tokens"] + charge > config.daily_tokens or
+                    usage["monthly_tokens"] + charge > config.monthly_tokens):
+                raise ProviderError("Provider token budget exceeded")
+            with store.connect() as conn:
+                return conn.execute("INSERT INTO ai_usage(provider,day,tokens,cost) VALUES (?,?,?,0)",
+                                    (name, datetime.now(UTC).date().isoformat(), charge)).lastrowid
+
+    def reserve_session(self, store, session_id, agent, symbol, name, config, inbound, outbound, *, research=False, work=None):
+        identifier = str(uuid4())
+        now = int(time())
+        day = day_key(now)
+        rate_in = Decimal(str(config.input_usd_per_million))
+        rate_out = Decimal(str(config.output_usd_per_million))
+        local_free = (local_inference(name, config) or config.free_tier_confirmed) and not (rate_in or rate_out)
+        if not local_free and (not rate_in or not rate_out):
+            raise ProviderError("Confirm a free tier or enter both paid-model rates")
+        reserved = int((rate_in * inbound + rate_out * outbound).to_integral_value(rounding=ROUND_UP))
+        table = "research_ai_requests" if research else "ai_requests"
+        with store.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if research:
+                from backend.research_state import configuration, research_window
+                session = research_window(conn, session_id, now)
+                if not session:
+                    raise ProviderError("No active research request window")
+                policy = configuration(session)
+            else:
+                session = active_session_row(conn)
+                if not session or session["id"] != session_id or session["state"] != "ACTIVE" or now >= entry_cutoff(session):
+                    raise ProviderError("No active AI request window")
+                policy = settings_of(session)
+            calls, current = conn.execute(f"""SELECT COUNT(*),COALESCE(SUM(COALESCE(estimated_microusd,reserved_microusd)),0)
+                                               FROM {table} WHERE session_id=?""", (session_id,)).fetchone()
+            daily, monthly = conn.execute("""SELECT COALESCE(SUM(CASE WHEN day=? THEN
+                 COALESCE(estimated_microusd,reserved_microusd) ELSE 0 END),0),
+                 COALESCE(SUM(COALESCE(estimated_microusd,reserved_microusd)),0)
+                 FROM combined_ai_requests WHERE day LIKE ?""", (day, day[:7] + "%")).fetchone()
+            task = conn.execute("""SELECT id,state,expires,lease_until,payload,payload->>'reserved_ai_calls' AS remaining
+                                   FROM research_tasks WHERE id=? AND session_id=?""",
+                                (work.partition(":")[0], session_id)).fetchone() if work and not research else None
+            if task and (task["state"] != "running" or min(task["expires"], task["lease_until"] or 0) <= now or task["remaining"] == 0):
+                raise ProviderError("Candidate AI reservation expired or exhausted")
+            protected = held_ai_calls(conn, session_id, now, task["id"] if task else None) if not research else 0
+            if (calls + protected >= policy.ai_calls or (reserved and any(
+                spent + reserved > int(limit * 1_000_000) for spent, limit in (
+                    (current, policy.ai_paid_usd), (daily, policy.ai_daily_usd), (monthly, policy.ai_monthly_usd)
+                )
+            ))):
+                raise ProviderError("Session or account AI budget exceeded")
+            if task and task["remaining"] is not None:
+                payload = json.loads(task["payload"])
+                started = set(payload.get("started_ai_roles", []))
+                required = set(payload.get("required_ai_roles", []))
+                if task["remaining"] - 1 < len(required - started - {agent}):
+                    raise ProviderError("Candidate AI budget reserves remaining first attempts for other specialists")
+                conn.execute("""UPDATE research_tasks SET payload=json_set(payload,'$.reserved_ai_calls',?, '$.started_ai_roles',json(?))
+                                WHERE id=?""", (task["remaining"] - 1, json.dumps(sorted(started | {agent})), task["id"]))
+            conn.execute(f"""INSERT INTO {table}(id,session_id,agent,symbol,provider,day,state,reserved_microusd,started)
+                            VALUES(?,?,?,?,?,?,'RESERVED',?,?)""",
+                         (identifier, session_id, agent, symbol, name, day, reserved, now))
+        return identifier
+
+    def finish_request(self, store, identifier, state, before, inbound=None, outbound=None,
+                       cached=None, reasoning=None, cost=None, *, research=False):
+        if not identifier:
+            return
+        with store.connect() as conn:
+            table = "research_ai_requests" if research else "ai_requests"
+            conn.execute(f"""UPDATE {table} SET state=?,input_tokens=?,output_tokens=?,cached_tokens=?,
+                            reasoning_tokens=?,estimated_microusd=?,latency_ms=? WHERE id=?""",
+                         (state, inbound, outbound, cached, reasoning, cost, round((perf_counter() - before) * 1000), identifier))
+
+    async def complete(self, store, name, prompt, evidence, max_tokens=400, model=None,
+                       *, session_id=None, research_id=None, agent=None, model_config=None, json_mode=False, output_schema=None, work=None):
+        config = model_config or config_for(store, name)
+        model = model or config.model
+        if not config.enabled or not model:
+            raise ProviderError("The selected provider and model are unavailable")
+        if name == "ollama" and model_config is not None:
+            installed = await self.installed_models(config)
+            if model not in {item["name"] for item in installed}:
+                raise ProviderError("The selected model is not installed locally", 404)
+        raw = json.dumps(evidence, ensure_ascii=True, separators=(",", ":"))
+        inbound_max = len((prompt + raw).encode()) + 128
+        maximum = inbound_max + max_tokens
+        before = perf_counter()
+        authorization = research_id or session_id
+        research = bool(research_id)
+        request_id = self.reserve_session(store, authorization, agent or "Unknown", evidence.get("symbol", ""),
+                                          name, config, inbound_max, max_tokens, research=research, work=work) if authorization else None
+        try:
+            usage_id = self.reserve(store, name, config, maximum)
+        except ProviderError:
+            self.finish_request(store, request_id, "DEFERRED", before, cost=0, research=research)
+            raise
+        local_native = name == "ollama" and model_config is not None
+        if local_native:
+            body = {"model": model, "stream": False, "keep_alive": "5m",
+                    "messages": [{"role": "system", "content": prompt}, {"role": "user", "content": raw}],
+                    "options": {"num_predict": max_tokens}}
+            if json_mode:
+                body["format"] = "json"
+            path = "/api/chat"
+        elif name == "anthropic":
+            body = {"model": model, "max_tokens": max_tokens, "system": prompt,
+                    "messages": [{"role": "user", "content": raw}]}
+            path = "/messages"
+        else:
+            body = {"model": model, "max_tokens": max_tokens,
+                    "messages": [{"role": "system", "content": prompt}, {"role": "user", "content": raw}]}
+            if name == "openai":
+                body["max_completion_tokens"] = body.pop("max_tokens")
+            if json_mode:
+                groq_structured = name == "groq" and model in {"openai/gpt-oss-20b", "openai/gpt-oss-120b"}
+                if output_schema and (groq_structured or name == "compatible" and local_inference(name, config)):
+                    body["response_format"] = {"type": "json_schema", "json_schema": {
+                        "name": "nexus_response", "strict": True, "schema": output_schema}}
+                    if groq_structured:
+                        body["reasoning_effort"] = "low"
+                else:
+                    body["response_format"] = {"type": "json_object"}
+            path = "/chat/completions"
+        options = {"native": True} if local_native else {}
+        if request_id:
+            request_table = "research_ai_requests" if research else "ai_requests"
+
+            def record_dispatch():
+                with store.connect() as conn:
+                    conn.execute(f"UPDATE {request_table} SET dispatched_at=unixepoch() WHERE id=?", (request_id,))
+            options["on_dispatch"] = record_dispatch
+        try:
+            data = await self.request(name, config, path, body, **options)
+        except (ProviderError, asyncio.CancelledError):
+            self.finish_request(store, request_id, "FAILED_OR_INTERRUPTED", before, research=research)
+            raise
+        try:
+            usage = data.get("usage") or {}
+            if local_native:
+                answer = data["message"]["content"]
+                inbound, outbound = data.get("prompt_eval_count"), data.get("eval_count")
+            elif name == "anthropic":
+                answer = "".join(item["text"] for item in data["content"] if item.get("type") == "text")
+                inbound, outbound = usage.get("input_tokens"), usage.get("output_tokens")
+            else:
+                answer = data["choices"][0]["message"]["content"]
+                inbound, outbound = usage.get("prompt_tokens"), usage.get("completion_tokens")
+            if not isinstance(answer, str):
+                raise ValueError
+        except (KeyError, ValueError, IndexError, TypeError, AttributeError):
+            self.finish_request(store, request_id, "INVALID_RESPONSE", before, research=research)
+            raise ProviderError("Invalid provider response shape") from None
+        if isinstance(inbound, int) and isinstance(outbound, int) and min(inbound, outbound) >= 0:
+            cost = (config.input_usd_per_million * inbound + config.output_usd_per_million * outbound) / 1_000_000
+            with store.connect() as conn:
+                conn.execute("UPDATE ai_usage SET tokens=?,cost=? WHERE id=?", (inbound + outbound, cost, usage_id))
+            input_details = usage.get("prompt_tokens_details") or {}
+            output_details = usage.get("completion_tokens_details") or {}
+            self.finish_request(store, request_id, "COMPLETED", before, inbound, outbound,
+                                input_details.get("cached_tokens") if isinstance(input_details, dict) else None,
+                                output_details.get("reasoning_tokens") if isinstance(output_details, dict) else None,
+                                round(cost * 1_000_000), research=research)
+        else:
+            self.finish_request(store, request_id, "USAGE_NOT_REPORTED", before, research=research)
+        return answer

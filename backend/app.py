@@ -1,0 +1,467 @@
+import asyncio
+import logging
+import os
+from contextlib import asynccontextmanager
+from dataclasses import asdict
+from datetime import date
+from pathlib import Path
+from time import monotonic, time
+from traceback import extract_tb
+from uuid import UUID
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.concurrency import run_in_threadpool
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+from backend.backtest import BacktestRequest, run_backtest
+from backend.ai_providers import Providers
+from backend.ai_router import AIRouter
+from backend.cash_equity_costs import BrokeragePlan, brokerage_for, paper_charges
+from backend.activity import desktop_worker
+from backend.activity_routes import activity_router, activity_worker
+from backend.market_intelligence import MarketDiscovery
+from backend.market_board import board_router
+from backend.walkforward import strategy_router
+from backend.core import FEE_RATE, INSTRUMENTS, PAPER_BUY_CAP, STARTING_CAPITAL, Store, consensus, execute, paper_order_terms, snapshot, utcnow
+from backend.terminal import INTERVALS, Preferences, candles, disk_status, preference_history, preferences, save_preferences, scanner_rows
+from backend.upstox import INDEX_KEYS, MarketError, UpstoxMarket, load_settings
+from backend.upstox_routes import localhost_settings, upstox_router
+from backend.engine import Engine
+from backend.engine_routes import engine_router
+from backend.holdings import holdings_router
+from backend.intelligence_routes import intelligence_router
+from backend.intelligence_sources import IntelligenceWorker
+from backend.lifecycle import active, active_session, day_key, entry_cutoff, guard_order_window, paise, recover
+from backend.recovery import DatabaseLock
+from backend.research import ResearchService, research_router
+from backend.investment import investment_router, ipo_worker
+from backend.research_state import ResearchSettings, begin as begin_research, recover_research
+from backend.session_routes import SessionService, session_router
+from backend.setup_score import setup_router
+from backend.portfolio_tools import portfolio_router
+from backend.watchlists import watchlist_router
+from backend.trend_alignment import trend_router
+from backend.workstation_market import workstation_market_router
+from backend.trade_plan import trade_plan_router
+from backend.rotation import cancel_pending as cancel_rotations, rotation_router
+from backend.exchange_archive import archive_router
+from backend.discovery_policy import discovery_router
+from backend.buddy import Buddy, buddy_router
+
+store = Store()
+market = UpstoxMarket()
+providers = Providers()
+ai_router = AIRouter(providers)
+discovery = MarketDiscovery(market)
+engine = Engine(market, providers, ai_router, discovery)
+intelligence = IntelligenceWorker(market)
+sessions = SessionService(market, providers, ai_router)
+research = ResearchService(market, engine)
+
+
+def fixture_mode():
+    return os.environ.get("NEXUS_MARKET_MODE") == "fixture"
+
+class OrderRequest(BaseModel):
+    symbol: str
+    side: str
+    quantity: int = Field(gt=0, le=10000)
+    price: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    request_id: UUID | None = None
+    plan_id: UUID | None = None
+
+class StopRequest(BaseModel):
+    active: bool
+
+worker = {"last_scan": None, "last_error": None}
+started = monotonic()
+
+
+def scan_once():
+    settings = preferences(store)
+    if not settings.auto_scan:
+        return
+    if not fixture_mode():
+        return
+    candidates = [row for row in scanner_rows() if row["momentum_score"] >= settings.minimum_score]
+    for row in candidates[:settings.shortlist]:
+        consensus(row["symbol"], store)
+    worker.update(last_scan=utcnow(), last_error=None)
+
+
+async def scan_worker(shutdown: asyncio.Event):
+    elapsed = float("-inf")
+    while not shutdown.is_set():
+        try:
+            settings = await run_in_threadpool(preferences, store)
+            if settings.auto_scan and monotonic() - elapsed >= settings.scan_seconds:
+                elapsed = monotonic()
+                await run_in_threadpool(scan_once)
+            elif not settings.auto_scan:
+                elapsed = float("-inf")
+        except Exception as error:
+            worker["last_error"] = type(error).__name__
+            elapsed = monotonic()
+        try:
+            await asyncio.wait_for(shutdown.wait(), timeout=2)
+        except TimeoutError:
+            pass
+
+
+async def supervise(name, worker, shutdown):
+    """Keep essential workers recoverable and record failures without logging request data."""
+    from backend.lifecycle import checkpoint
+
+    failures = 0
+    while not shutdown.is_set():
+        started = monotonic()
+        try:
+            await worker(store, shutdown)
+            if shutdown.is_set():
+                return
+            raise RuntimeError("Worker returned before shutdown")
+        except Exception as error:
+            failures = 1 if monotonic() - started >= 60 else failures + 1
+            frames = [f"{Path(frame.filename).name}:{frame.lineno}:{frame.name}" for frame in extract_tb(error.__traceback__)]
+            logging.getLogger("nexus.workers").error("%s failed (%s) at %s", name, type(error).__name__, " → ".join(frames))
+            try:
+                await run_in_threadpool(checkpoint, store, f"watchdog:{name}", "DEGRADED",
+                                        {"failures": failures, "error": type(error).__name__, "frames": frames})
+            except Exception:
+                logging.getLogger("nexus.workers").error("%s could not persist its watchdog checkpoint", name)
+            try:
+                await asyncio.wait_for(shutdown.wait(), timeout=min(8, .25 * 2 ** min(failures, 5)))
+            except TimeoutError:
+                pass
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    shutdown = asyncio.Event()
+    with DatabaseLock(store.path):
+        await run_in_threadpool(recover, store)
+        await run_in_threadpool(recover_research, store)
+        await run_in_threadpool(buddy.recover, store)
+        buddy.wake = asyncio.Event()
+        if not fixture_mode():
+            with store.connect() as conn:
+                market.prioritize([row[0] for row in conn.execute("SELECT symbol FROM managed_positions")])
+            await market.change_connection(await run_in_threadpool(load_settings, store))
+        tasks = ([asyncio.create_task(scan_worker(shutdown))] if fixture_mode() else
+                 [asyncio.create_task(supervise("scanner", engine.scanner, shutdown)),
+                  asyncio.create_task(supervise("protection", engine.protection_worker, shutdown)),
+                  asyncio.create_task(supervise("discovery", discovery.run, shutdown)),
+                  asyncio.create_task(desktop_worker(store, shutdown)),
+                  asyncio.create_task(intelligence.run(store, shutdown)),
+                  asyncio.create_task(intelligence.run_market(store, shutdown))])
+        tasks.append(asyncio.create_task(sessions.worker(store, shutdown)))
+        tasks.append(asyncio.create_task(buddy.worker(store, shutdown)))
+        tasks.append(asyncio.create_task(supervise("activity", lambda database, stop: activity_worker(database, market, stop), shutdown)))
+        if not fixture_mode():
+            research.wake = asyncio.Event()
+            tasks.append(asyncio.create_task(research.worker(store, shutdown)))
+            tasks.append(asyncio.create_task(research.reopen_worker(store, shutdown)))
+            tasks.append(asyncio.create_task(ipo_worker(store, market, shutdown)))
+        try:
+            yield
+        finally:
+            shutdown.set()
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            if not fixture_mode():
+                config = await run_in_threadpool(load_settings, store)
+                await market.change_connection(config.model_copy(update={"enabled": False}))
+
+
+app = FastAPI(title="NEXUS PRO", version="2.2.0", description="Paper-trading only", lifespan=lifespan)
+buddy = Buddy(market, research)
+app.include_router(upstox_router(market, lambda: store))
+app.include_router(engine_router(engine, providers, lambda: store, ai_router))
+app.include_router(intelligence_router(intelligence, lambda: store))
+app.include_router(session_router(sessions, lambda: store, fixture_mode))
+app.include_router(activity_router(lambda: store, engine, market, research))
+app.include_router(strategy_router(lambda: store, market))
+app.include_router(research_router(research, lambda: store))
+app.include_router(archive_router(lambda: store))
+app.include_router(discovery_router(lambda: store, market))
+app.include_router(buddy_router(buddy, lambda: store))
+app.include_router(investment_router(market, lambda: store))
+app.include_router(board_router(market, lambda: store))
+app.include_router(holdings_router(market, lambda: store))
+app.include_router(setup_router(market, lambda: store))
+app.include_router(portfolio_router(lambda: store, market, fixture_mode))
+app.include_router(watchlist_router(lambda: store, market))
+app.include_router(workstation_market_router(lambda: store, market, fixture_mode))
+app.include_router(trade_plan_router(lambda: store, market))
+app.include_router(rotation_router(lambda: store, market, fixture_mode))
+app.include_router(trend_router(lambda: store, market))
+
+
+@app.exception_handler(MarketError)
+async def market_error(_request: Request, error: MarketError):
+    retry = {"Retry-After": str(max(1, error.retry_after))} if error.status == 429 and error.retry_after is not None else {}
+    return JSONResponse({"detail": str(error)}, status_code=error.status, headers=retry)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, error: RequestValidationError):
+    if request.url.path.startswith("/api/ai-router"):
+        details = [item["msg"] for item in error.errors() if item["type"] != "extra_forbidden"]
+        return JSONResponse({"detail": " · ".join(details[:6]) or "Invalid router settings"}, status_code=422)
+    if request.url.path.startswith("/api/intelligence/"):
+        return JSONResponse({"detail": "Invalid corporate intelligence request"}, status_code=422)
+    if request.url.path.startswith("/api/holdings"):
+        return JSONResponse({"detail": "Invalid holdings request"}, status_code=422)
+    return await request_validation_exception_handler(request, error)
+
+
+static = Path(__file__).parent / "static"
+
+
+class WorkstationAssets(StaticFiles):
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
+app.mount("/assets", WorkstationAssets(directory=static), name="assets")
+
+@app.get("/")
+def dashboard():
+    return FileResponse(static / "index.html", headers={"Cache-Control": "no-cache"})
+
+@app.get("/vendor/lightweight-charts.js", include_in_schema=False)
+def chart_library():
+    file = static.parents[1] / "node_modules" / "lightweight-charts" / "dist" / "lightweight-charts.standalone.production.js"
+    if not file.is_file():
+        raise HTTPException(503, "Install the chart dependency with npm ci.")
+    return FileResponse(file, media_type="text/javascript")
+
+@app.get("/api/health")
+def health(): return {"status": "ok", "mode": "PAPER", "live_execution_enabled": False}
+
+@app.get("/api/dashboard")
+def dashboard_data():
+    quotes, source = (None, "SIMULATED") if fixture_mode() else market.quote_snapshot()
+    ticks = list((quotes or {}).items())
+    changes = [row["change_pct"] for symbol, row in ticks if symbol not in INDEX_KEYS
+               and row["source"] == "LIVE" and row["change_pct"] is not None]
+    status = market.status(load_settings(store))
+    account = snapshot(store, quotes)
+    manual = None
+    if not fixture_mode():
+        row = active_session(store)
+        manual = {"buy": False, "sell": False, "symbols": []}
+        if row:
+            try:
+                config = guard_order_window(row, row["id"], None, int(time()))
+            except ValueError:
+                pass
+            else:
+                manual = {"buy": config.manual_buy, "sell": config.manual_sell, "symbols": config.symbols,
+                          "cutoff": entry_cutoff(row), "session_id": row["id"]}
+    return {**account, "quote_source": source, "buy_cap": PAPER_BUY_CAP, "fee_rate": FEE_RATE,
+            "starting_capital": STARTING_CAPITAL, "upstox_state": status["websocket"],
+            "market_session": status["segments"].get("NSE_EQ") or status["segments"].get("BSE_EQ"),
+            "breadth": {"advancing": sum(change > 0 for change in changes), "declining": sum(change < 0 for change in changes),
+                        "unchanged": sum(change == 0 for change in changes), "coverage": len(changes)},
+            "indices": {symbol: row for symbol, row in ticks if symbol in INDEX_KEYS}, "manual_orders": manual}
+
+@app.websocket("/api/stream")
+async def dashboard_stream(socket: WebSocket, delta: bool = False):
+    origin = socket.headers.get("origin")
+    if origin and origin not in {f"http://{socket.headers.get('host')}", f"https://{socket.headers.get('host')}"}:
+        await socket.close(code=1008)
+        return
+    await socket.accept()
+    try:
+        next_full = 0
+        prior_market = None
+        incremental = delta and not fixture_mode()
+        while True:
+            if monotonic() >= next_full:
+                await socket.send_json(await run_in_threadpool(dashboard_data))
+                next_full = monotonic() + 5
+            elif incremental:
+                quotes, _ = market.quote_snapshot(INDEX_KEYS)
+                with market.lock:
+                    market_session = market.segments.get("NSE_EQ") or market.segments.get("BSE_EQ")
+                update = {"kind": "market_ribbon", "market_session": market_session,
+                          "indices": {symbol: {"price": row["price"], "source": row["source"]} for symbol, row in quotes.items()}}
+                if update != prior_market:
+                    await socket.send_json(update)
+                    prior_market = update
+            try:
+                await asyncio.wait_for(socket.receive_text(), timeout=.5 if incremental else 5)
+                next_full = 0
+            except TimeoutError:
+                continue
+    except WebSocketDisconnect:
+        pass
+
+@app.get("/api/scanner")
+def scanner():
+    return scanner_rows() if fixture_mode() else market.scanner()
+
+@app.get("/api/candles/{symbol}")
+def market_candles(symbol: str, interval: str = "5m", start: date | None = None, end: date | None = None, period: str = "1D"):
+    if not fixture_mode() or start or end:
+        source, resolution, bars = market.chart_data(store, load_settings(store), symbol, interval, start, end, period)
+        return {"source": source, "interval": resolution, "candles": bars}
+    if symbol not in INSTRUMENTS or interval not in INTERVALS:
+        raise HTTPException(404, "Unknown instrument or interval")
+    return {"source": "SIMULATED", "interval": interval, "candles": candles(symbol, interval)}
+
+@app.get("/api/preferences")
+def get_preferences():
+    values = preferences(store)
+    if fixture_mode() and not values.symbol:
+        values = values.model_copy(update={"symbol": "INFY"})
+    return {"version": 1, "values": values, "schema": Preferences.model_json_schema()}
+
+@app.put("/api/preferences")
+def put_preferences(value: Preferences):
+    if value.symbol and not fixture_mode():
+        market.symbol_key(load_settings(store), value.symbol)
+    return save_preferences(store, value)
+
+@app.get("/api/preferences/history")
+def get_preference_history():
+    return preference_history(store)
+
+@app.get("/api/system")
+def system_status():
+    if fixture_mode():
+        scanner = {"scanner_enabled": preferences(store).auto_scan, **worker}
+    else:
+        status = engine.status(store)
+        scanner = {"scanner_enabled": status["state"] == "RUNNING", "last_scan": status["last_scan"],
+                   "last_error": status["error"], "session_scanner": status["state"]}
+    with store.connect() as conn:
+        cache = dict(conn.execute("SELECT result,total FROM research_cache_usage"))
+    return {**disk_status(store), "uptime_seconds": int(monotonic() - started), **scanner,
+            "evidence_cache_hits": cache.get("hit", 0), "evidence_cache_misses": cache.get("miss", 0),
+            "review_cache_hits": cache.get("review_hit", 0)}
+
+@app.post("/api/backtests")
+def backtest(request: BacktestRequest):
+    try:
+        if "brokerage_plan" not in request.model_fields_set:
+            with store.connect() as conn:
+                request = request.model_copy(update={"brokerage_plan": brokerage_for(conn)})
+        if request.start or request.end:
+            if not request.start or not request.end or request.bars:
+                raise ValueError("Provide both Upstox historical dates or a CSV")
+            if "symbol" not in request.model_fields_set:
+                raise ValueError("Select the instrument to request from Upstox")
+            bars = market.candles(load_settings(store).model_copy(update={"enabled": True}), request.symbol,
+                                  request.interval, request.start, request.end)
+            validated = BacktestRequest.model_validate({**request.model_dump(exclude={"bars"}), "bars": [
+                {key: value for key, value in item.items() if key != "volume"} for item in bars
+            ]})
+            return {**run_backtest(validated), "source": "UPSTOX HISTORICAL"}
+        if not request.bars and not fixture_mode():
+            raise ValueError("Enter Upstox historical dates or upload an OHLC CSV")
+        return run_backtest(request)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+@app.get("/api/decisions")
+def decision_history():
+    return store.decisions()
+
+@app.get("/api/activity")
+def activity():
+    return store.activity()
+
+@app.post("/api/decisions/{symbol}")
+async def create_decision(symbol: str, request: Request):
+    if not fixture_mode():
+        localhost_settings(request)
+        try:
+            identifier = await run_in_threadpool(begin_research, store, ResearchSettings(mode="individual", symbols=[symbol], minutes=15))
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from None
+        research.wake.set()
+        return {"research_id": identifier}
+    if symbol not in INSTRUMENTS: raise HTTPException(404, "Unknown instrument")
+    return consensus(symbol, store)
+
+def confirmed_order_quote(order: OrderRequest, request: Request):
+    symbol = order.symbol.strip().upper()
+    instrument = None
+    observed = None
+    fixture = fixture_mode()
+    if fixture:
+        if symbol not in INSTRUMENTS:
+            raise HTTPException(422, "Instrument is not eligible")
+        price = INSTRUMENTS[symbol]["price"]
+    else:
+        localhost_settings(request)
+        quotes, _ = market.quote_snapshot()
+        tick = quotes.get(symbol)
+        if not tick or tick["source"] != "LIVE" or tick["segment"] not in {"NSE_EQ", "BSE_EQ"}:
+            raise HTTPException(409, "A fresh Upstox cash equity quote during the normal session is required")
+        price = tick["price"]
+        observed = tick.get("trade_time")
+        if order.side.upper() == "BUY":
+            instrument = market.fee_instrument(symbol, tick)
+    if order.price is not None and order.price != price:
+        raise HTTPException(422, "Paper orders must use the current server quote")
+    return symbol, price, instrument, observed
+
+
+@app.post("/api/orders/estimate")
+def estimate_order(order: OrderRequest, request: Request):
+    symbol, price, instrument, _ = confirmed_order_quote(order, request)
+    side = order.side.upper()
+    if side not in {"BUY", "SELL"}:
+        raise HTTPException(422, "Select BUY or SELL")
+    gross = paise(price) * order.quantity
+    with store.connect() as conn:
+        terms = paper_order_terms(conn, symbol, instrument, managed=not fixture_mode(), session=active(conn))
+        fees = paper_charges(conn, terms, day_key(), side, gross)
+    return {"price": price, "fees_paise": fees.total, "breakdown_paise": asdict(fees),
+            "net_paise": gross + fees.total if side == "BUY" else gross - fees.total,
+            "product": terms.product if terms else None}
+
+
+@app.get("/api/paper-costs")
+def paper_cost_config(request: Request):
+    localhost_settings(request)
+    with store.connect() as conn:
+        return brokerage_for(conn)
+
+
+@app.put("/api/paper-costs")
+def save_paper_cost_config(plan: BrokeragePlan, request: Request):
+    localhost_settings(request)
+    with store.connect() as conn:
+        conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES ('paper_brokerage',?)", (plan.model_dump_json(),))
+        store.audit("paper_brokerage_updated", plan.model_dump(mode="json"), conn)
+    return plan
+
+
+@app.post("/api/orders")
+def paper_order(order: OrderRequest, request: Request):
+    symbol, price, instrument, observed = confirmed_order_quote(order, request)
+    request_id = str(order.request_id) if order.request_id else None
+    try: return execute(store, symbol, order.side.upper(), order.quantity, price, request_id,
+                        require_manual_authorization=not fixture_mode(), instrument=instrument, quote_observed_at=observed,
+                        trade_plan_id=str(order.plan_id) if order.plan_id else None, require_trade_plan=not fixture_mode())
+    except ValueError as exc: raise HTTPException(422, str(exc))
+
+@app.post("/api/emergency-stop")
+def emergency_stop(body: StopRequest):
+    with store.connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("UPDATE settings SET value=? WHERE key='emergency_stop'", ("true" if body.active else "false",))
+        if body.active:
+            now = conn.execute("SELECT unixepoch()").fetchone()[0]
+            cancel_rotations(store, conn, now, "Emergency stop activated")
+        store.audit("emergency_stop", {"active": body.active}, conn)
+    return {"emergency_stop": body.active}

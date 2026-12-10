@@ -1,0 +1,972 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>NEXUS PRO | Trading Workstation</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/assets/terminal.css">
+  <script defer src="/vendor/lightweight-charts.js"></script>
+  <script type="module" src="/assets/nexus-store.js"></script>
+  <script type="module" src="/assets/terminal.js"></script>
+  <script type="module" src="/assets/intelligence.js"></script>
+  <script type="module" src="/assets/sessions.js"></script>
+  <script type="module" src="/assets/ai-router.js"></script>
+  <script type="module" src="/assets/activity.js"></script>
+  <script type="module" src="/assets/research.js"></script>
+  <script type="module" src="/assets/investment.js"></script>
+  <script type="module" src="/assets/market-board.js"></script>
+  <script type="module" src="/assets/global-search.js"></script>
+  <script type="module" src="/assets/holdings.js"></script>
+  <script type="module" src="/assets/setup-score.js"></script>
+  <script type="module" src="/assets/watchlists.js"></script>
+  <script type="module" src="/assets/portfolio-tools.js"></script>
+  <script type="module" src="/assets/sector-overview.js"></script>
+  <script type="module" src="/assets/trend-alignment.js"></script>
+  <script type="module" src="/assets/rotation.js"></script>
+  <script type="module" src="/assets/buddy.js"></script>
+  <script type="module" src="/assets/discovery.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <button id="rail-toggle" class="icon-button" aria-label="Toggle navigation" aria-controls="rail" aria-expanded="true" title="Toggle navigation">☰</button>
+    <a class="brand" href="#overview"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>NEXUS <b>PRO</b></a>
+    <span class="top-divider"></span>
+    <span class="desk">TRADING WORKSTATION</span>
+    <button id="search-open" class="search-button">Search <kbd>Ctrl K</kbd></button>
+    <a class="skip-workspace" href="#workspace-content">Skip to workspace</a>
+    <div class="top-right">
+      <time id="clock" class="mono"></time>
+      <span class="chip amber"><i></i>PAPER MODE</span>
+      <button id="emergency" class="danger" disabled>Emergency stop</button>
+    </div>
+  </header>
+  <div class="app-shell">
+    <button type="button" id="rail-scrim" aria-label="Close navigation" tabindex="-1" hidden></button>
+    <aside id="rail" aria-label="Workspace navigation">
+      <nav aria-label="Primary workspaces">
+        <a href="#overview"><span aria-hidden="true">▦</span>Overview</a>
+        <a href="#terminal"><span aria-hidden="true">⌁</span>Trading Terminal</a>
+        <a href="#ai-center"><span aria-hidden="true">◉</span>AI Command Center</a>
+        <a href="#research-studio"><span aria-hidden="true">⌕</span>Research Studio</a>
+        <a href="#portfolio"><span aria-hidden="true">▤</span>Portfolio &amp; Analytics</a>
+        <a href="#settings"><span aria-hidden="true">⚙</span>Settings</a>
+      </nav>
+      <div class="rail-foot">
+        <strong id="feed-summary">Upstox disconnected</strong>
+        <a href="#recovery" class="rail-recovery">Recovery and safe shutdown</a>
+      </div>
+    </aside>
+    <main id="workspace">
+      <div class="index-strip" aria-label="Market data availability">
+        <span>NIFTY 50 <b data-index="NIFTY 50">—</b></span><span>SENSEX <b data-index="SENSEX">—</b></span><span>BANK NIFTY <b data-index="BANK NIFTY">—</b></span><span>INDIA VIX <b data-index="INDIA VIX">—</b></span>
+        <span class="index-note" id="market-session">SESSION UNAVAILABLE</span>
+      </div>
+      <div class="workspace-header">
+        <div><h1 id="page-title" tabindex="-1">Overview</h1><p id="section-label" class="workspace-context"></p></div>
+        <span class="chip amber"><i></i><span id="market-source">MARKET DATA UNAVAILABLE</span></span>
+      </div>
+      <div id="workspace-tabs" class="workspace-tabs" role="tablist" aria-label="Workspace sections" hidden></div>
+      <div id="workspace-content" class="workspace-content" tabindex="-1">
+      <div class="metrics" data-views="overview portfolio performance">
+        <div><span>Portfolio equity</span><strong id="equity">—</strong></div>
+        <div><span>Available cash</span><strong id="cash">—</strong></div>
+        <div><span>Market value</span><strong id="exposure">—</strong></div>
+        <div><span>Net paper P&amp;L</span><strong id="pnl">—</strong></div>
+        <div><span>Open positions</span><strong id="position-count">—</strong></div>
+      </div>
+      <section class="overview-workspace" data-views="overview">
+        <section class="panel session-banner" aria-labelledby="ov-session-heading">
+          <div><h2 id="ov-session-heading">Trading session <span id="ov-session-badge" class="chip">Checking…</span></h2>
+            <strong id="ov-session-state">Checking authorization</strong><small id="ov-session-capital"></small></div>
+          <div class="cluster"><a id="ov-session-cta" class="button primary" href="#session">Session setup</a><a href="#terminal">Open terminal</a></div>
+        </section>
+        <div class="overview-board">
+          <section class="panel">
+            <div class="panel-head"><h2>Latest decisions</h2><a href="#agents">Decision review</a></div>
+            <div id="ov-opportunities" class="table-scroll"><p class="empty">Checking recorded decisions…</p></div>
+          </section>
+          <section class="panel" aria-label="Operational status">
+            <div class="op-status-row"><span>Market coverage</span><div><strong id="ov-coverage-ratio">—</strong>
+              <div class="op-coverage"><span id="ov-fresh">— Fresh</span><span id="ov-stale">— Stale</span><span id="ov-missing">— Missing</span></div>
+              <small id="ov-coverage-note">Waiting for market scan</small></div><a href="#scanner">Scanner</a></div>
+            <div class="op-status-row"><span>AI activity</span><div><strong id="ov-agent-summary">Checking status</strong><small id="ov-admission"></small></div><a href="#ai-center">Activity</a></div>
+            <div class="op-status-row"><span>Position protection</span><strong id="ov-risk">Checking risk</strong><a href="#risk">Risk</a></div>
+          </section>
+        </div>
+      </section>
+      <section class="panel" data-views="performance" hidden>
+        <div class="panel-head"><h2>Paper performance after costs</h2></div>
+        <div id="paper-performance-costs" class="definition-list"></div>
+      </section>
+      <div class="market-grid" id="market-grid">
+        <section class="panel chart-panel" id="chart-panel" data-views="chart">
+          <div class="panel-head"><h2>Instrument chart</h2><div class="cluster">
+            <div class="symbol-picker" id="symbol-picker">
+              <input type="hidden" id="symbol-select">
+              <button type="button" id="symbol-picker-btn" aria-haspopup="listbox" aria-expanded="false">Select instrument ▾</button>
+              <div id="symbol-picker-menu" class="symbol-picker-menu" hidden>
+                <input id="symbol-picker-input" type="search" placeholder="Filter symbol or company…" autocomplete="off" aria-label="Filter chart instrument">
+                <div id="symbol-picker-list" role="listbox" aria-label="Instruments"></div>
+              </div>
+            </div>
+            <button type="button" data-instrument-target="terminal">Global search</button>
+            <button id="max-chart" aria-label="Maximize chart" title="Maximize chart">⛶</button>
+          </div></div>
+          <div class="quote-strip">
+            <div><div class="instrument-label"><strong id="instrument">—</strong><span id="company"></span></div>
+            <div class="quote-price"><strong id="price">—</strong><span id="change">—</span></div><small id="quote-time"></small></div>
+            <div id="ohlc" class="mono">—</div>
+          </div>
+          <div class="chart-controls">
+            <div class="segmented" id="intervals" aria-label="Chart timeframe">
+              <button data-interval="1m">1m</button><button data-interval="5m">5m</button><button data-interval="15m">15m</button><button data-interval="30m">30m</button>
+            </div>
+            <select id="chart-type" aria-label="Chart type">
+              <option value="candles">Candles</option><option value="bars">OHLC bars</option><option value="line">Line</option><option value="area">Area</option>
+            </select>
+            <select id="chart-period" aria-label="Historical range"><option>1D</option><option>2D</option><option>5D</option><option>7D</option><option>1M</option><option>3M</option><option>6M</option><option>YTD</option><option>1Y</option><option>3Y</option><option>5Y</option><option>MAX</option><option value="custom">Custom</option></select>
+            <button id="reset-chart">Fit</button>
+          </div>
+          <details class="coverage-note chart-tools-drawer" id="chart-tools-drawer">
+            <summary>Indicators, markers &amp; historical replay</summary>
+            <div class="chart-tools-body">
+              <div class="cluster">
+                <button id="volume" aria-pressed="true">Volume</button>
+                <button id="sma" aria-pressed="false">SMA 20</button>
+                <select id="chart-study" aria-label="Technical indicator"><option value="">Indicator</option><option value="EMA">EMA 20</option><option value="RSI">RSI 14</option><option value="MACD">MACD 12/26/9</option><option value="VWAP">Session VWAP</option></select>
+              </div>
+              <div class="panel-toolbar chart-marker-controls" aria-label="Chart markers">
+                <label><input id="marker-fills" type="checkbox" checked> Paper fills</label>
+                <label><input id="marker-results" type="checkbox" checked> Results</label>
+                <label><input id="marker-actions" type="checkbox" checked> Corporate actions</label>
+                <button id="marker-refresh" type="button">Refresh corporate actions</button>
+                <span id="marker-status" class="count" role="status"></span>
+              </div>
+              <form id="chart-dates" class="backtest-form" hidden>
+                <label>From<input id="chart-from" type="date" required></label><label>Through<input id="chart-to" type="date" required></label>
+                <label>Interval<select id="chart-resolution"><option value="1m">1 minute</option><option value="5m">5 minutes</option><option value="15m">15 minutes</option><option value="30m">30 minutes</option><option value="1h">1 hour</option><option value="1d" selected>Daily</option><option value="1w">Weekly</option><option value="1mo">Monthly</option></select></label>
+                <button class="primary">Load dates</button>
+              </form>
+              <div id="chart-replay">
+                <form id="replay-form" class="backtest-form">
+                  <label>Replay from<input id="replay-start" type="date" required></label><label>To<input id="replay-end" type="date" required></label>
+                  <button class="primary">Load replay</button><button type="button" id="replay-next" disabled>Next bar</button>
+                  <button type="button" id="replay-play" disabled>Play</button><button type="button" id="replay-stop" disabled>Exit replay</button>
+                </form><p id="replay-status" role="status">Replay bars never price the paper ticket.</p>
+              </div>
+            </div>
+          </details>
+          <div id="chart" aria-label="Interactive financial chart"></div>
+          <div id="chart-event-tooltip" class="chart-foot" role="status" hidden></div>
+          <div class="chart-foot"><span id="candle-source">Intraday · IST</span><a href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer">Charts by TradingView</a></div>
+        </section>
+        <section class="panel watch-panel" id="monitored-panel" data-views="chart">
+          <div class="panel-head"><h2>Monitored instruments</h2><span class="count" id="coverage">—</span></div>
+          <div class="panel-toolbar"><input id="watch-search" type="search" aria-label="Filter instruments" placeholder="Filter symbols or companies"><button id="watch-export">CSV</button></div>
+          <div class="table-scroll"><table>
+            <thead><tr><th scope="col"><button data-sort="symbol">Symbol</button></th><th scope="col"><button data-sort="price">LTP</button></th><th scope="col"><button data-sort="change_pct">Chg %</button></th><th scope="col"><button data-sort="momentum_score">Score</button></th></tr></thead>
+            <tbody id="watch-rows"></tbody>
+          </table></div>
+          <div class="panel-toolbar"><button id="watch-prev">Previous</button><span id="watch-page" class="count"></span><button id="watch-next">Next</button></div>
+          <div class="watch-foot"><span>Relative volume</span><strong id="relative-volume">—</strong></div>
+          <div class="watch-foot"><span>Sector</span><strong id="sector">—</strong></div>
+          <div class="watch-foot"><span>Monitored universe</span><strong id="breadth">—</strong></div>
+        </section>
+        <section class="panel market-board" id="market-board" data-views="scanner" hidden>
+          <div class="panel-head"><h2 id="board-title">Market opportunities</h2><span id="board-source" class="count">—</span></div>
+          <p id="board-coverage" class="board-coverage" role="status">Waiting for scan coverage.</p>
+          <div class="panel-toolbar board-controls" data-views="scanner">
+            <label>View <select id="board-view">
+              <option value="preliminary">Preliminary screening</option><option value="reviewing">AI research in progress</option>
+              <option value="reviewed">Completed AI research</option><option value="approved">Approved paper opportunities</option>
+              <option value="long_term">Long-term candidates</option><option value="rejected">Rejected or incomplete</option>
+              <option value="gainers">Top gainers</option><option value="losers">Top losers</option><option value="volume">Unusual volume</option>
+              <option value="catalysts">Corporate catalysts</option><option value="fundamental">Fundamental growth</option>
+              <option value="multibaggers">Potential multibaggers</option><option value="all">All scanned instruments</option>
+              <option value="monitored">Currently monitored</option>
+            </select></label>
+            <label>Exchange <select id="board-exchange"><option value="BOTH">NSE and BSE</option><option>NSE</option><option>BSE</option></select></label>
+            <input type="search" id="board-query" aria-label="Filter market opportunities" placeholder="Filter symbol or company" maxlength="80">
+          </div>
+          <p id="board-message" class="board-note" role="status"></p>
+          <div id="board-table" class="table-scroll"></div>
+          <div class="panel-toolbar board-pages"><button id="board-previous">Previous</button><span id="board-page" class="count">—</span><button id="board-next">Next</button></div>
+        </section>
+      </div>
+      <section class="panel" id="chart-company" data-views="chart" hidden>
+        <div class="panel-head"><h2 id="company-overview-title">Instrument research</h2><div class="cluster">
+          <a id="company-financial-link" href="#investment">Open financials</a><a id="company-research-link" href="#market-research">Start research</a>
+          <a id="company-watchlist-link" href="#investment">Add to watchlist</a>
+        </div></div>
+        <div class="board-detail-grid"><div id="company-financial-summary"></div><div id="company-research-summary"></div></div>
+      </section>
+      <section class="panel" data-views="chart scanner" hidden>
+        <div class="panel-head"><h2>Setup quality</h2><span id="setup-verdict" class="count" role="status"></span></div>
+        <form id="setup-review" class="backtest-form">
+          <label>Trading symbol<input name="symbol" maxlength="50" required></label>
+          <label>Exchange<select name="exchange"><option>NSE</option><option>BSE</option></select></label>
+          <label>Side<select name="side"><option value="BUY">Buy</option><option value="SELL">Close long</option></select></label>
+          <label>Proposed price (INR)<input name="entry" type="number" min="0.01" max="1000000" step="0.01" required></label>
+          <button class="primary">Check setup</button>
+        </form>
+        <p id="setup-warnings" class="empty" role="status">A setup score is research. Paper authorization and independent risk checks still apply.</p>
+        <div id="setup-details" class="live-decision-copy" hidden></div>
+      </section>
+      <section class="panel" id="trend-panel" data-views="chart" hidden>
+        <div class="panel-head"><h2>Trend alignment</h2><span id="trend-verdict" class="count"></span></div>
+        <form id="trend-form" class="backtest-form">
+          <label>Instrument<input name="symbol" maxlength="54" required placeholder="INFY or BSE:INFY"></label>
+          <label>Side<select name="side"><option value="BUY">Buy</option><option value="SELL">Close long</option></select></label>
+          <button class="primary">Check trend</button>
+        </form>
+        <div id="trend-reading" class="table-scroll"></div>
+        <p id="trend-message" class="empty" role="status"></p>
+      </section>
+      <section class="panel" data-views="scanner" hidden>
+        <div class="panel-head"><h2>Full-market discovery</h2><span id="discovery-day" class="count"></span></div>
+        <div id="discovery-coverage" class="definition-list"></div>
+        <details class="coverage-note">
+          <summary>Discovery policy and streaming priorities</summary>
+          <form id="discovery-form" class="backtest-form">
+            <label>Exchange<select name="exchange"><option value="BOTH">Full market</option><option>NSE</option><option>BSE</option></select></label>
+            <label>Sector<input name="sector" maxlength="100" placeholder="Any sector"></label>
+            <label>Watchlist<select name="watchlist_id"><option value="">Any listing</option></select></label>
+            <label>Minimum price (₹)<input name="min_price" type="number" min="0" max="1000000" step="0.01" required></label>
+            <label>Maximum price (₹)<input name="max_price" type="number" min="0.01" max="1000000" step="0.01"></label>
+            <label>Minimum turnover (₹)<input name="min_turnover" type="number" min="0" max="1000000000000" required></label>
+            <label>Minimum daily change (%)<input name="min_change_pct" type="number" min="-100" max="100" step="0.01"></label>
+            <label>Horizon<select name="horizon"><option value="trading">Trading</option><option value="long_term">Long-term research</option></select></label>
+            <button class="primary">Save discovery policy</button>
+          </form>
+          <p id="discovery-status" class="empty" role="status"></p>
+          <div id="discovery-priorities" class="table-scroll"></div>
+        </details>
+      </section>
+      <section class="panel" data-views="scanner" hidden>
+        <div class="panel-head"><h2>Sector overview</h2><div class="cluster">
+          <button type="button" id="sector-classify">Refresh sector data</button>
+          <button type="button" id="sector-clear" hidden>Clear sector filter</button>
+        </div></div>
+        <p id="sector-overview-status" class="empty" role="status"></p>
+        <div id="sector-tiles" class="sector-tiles"></div>
+        <div id="sector-constituents" class="table-scroll" hidden></div>
+        <p id="sector-classify-status" class="empty" role="status" hidden></p>
+      </section>
+      <section class="panel" data-views="missing" hidden><p class="empty">This workspace address is unavailable. <a href="#overview">Open Overview</a></p></section>
+      <div class="lower-grid" id="lower-grid">
+        <section class="panel records-panel" data-views="chart portfolio">
+          <div class="panel-head"><h2>Trading blotter</h2><div class="segmented"><button id="positions-tab" aria-pressed="true">Positions</button><button id="orders-tab" aria-pressed="false">Fills</button></div></div>
+          <div id="records" class="table-scroll"></div>
+        </section>
+        <section class="panel ticket-panel" data-views="chart">
+          <div class="panel-head"><h2>Paper order ticket</h2><span id="ticket-symbol" class="mono"></span><button type="button" data-instrument-target="terminal">Find instrument</button></div>
+          <form id="ticket">
+            <div class="ticket-fields"><label>Side<select id="side"><option>BUY</option><option>SELL</option></select></label><label>Quantity<input id="quantity" type="number" min="1" max="10000" step="1" value="1" required></label></div>
+            <fieldset id="paper-plan-fields" hidden>
+              <legend>Pre-trade checklist</legend>
+              <div class="ticket-fields">
+                <label>Stop price (₹)<input id="ticket-stop" type="number" min="0.01" step="0.01"></label>
+                <label>Target price (₹)<input id="ticket-target" type="number" min="0.01" step="0.01"></label>
+              </div>
+              <label>Trade reason<textarea id="ticket-reason" rows="2" minlength="10" maxlength="1000"></textarea></label>
+            </fieldset>
+            <div class="ticket-estimate"><span>Estimated charges</span><strong id="fee">—</strong><span>Estimated settlement</span><strong id="notional">—</strong></div>
+            <button id="submit-order" class="primary" disabled>Review paper order</button>
+            <p id="ticket-permissions" class="empty" hidden>Enable this side in an active <a href="#session">paper session</a> before submitting a manual order.</p>
+            <div id="ticket-message" role="status"></div>
+            <div id="paper-plan-result" aria-live="polite" hidden></div>
+          </form>
+        </section>
+      </div>
+      <section class="panel" id="portfolio-reports" data-views="performance" hidden>
+        <div class="panel-head"><h2>Paper portfolio reports</h2></div>
+        <form id="journal-range" class="backtest-form">
+          <label>From<input name="from" type="date" required></label><label>To<input name="to" type="date" required></label>
+          <button type="submit" class="primary">Update performance</button><button type="button" id="journal-download">Export journal</button>
+        </form>
+        <div id="mirror-summary" class="definition-list"></div>
+        <div id="mirror-slices" class="table-scroll"></div>
+          <details class="coverage-note">
+            <summary>Entry times and historical what-if analysis</summary>
+            <div id="mirror-windows" class="table-scroll"></div>
+            <div id="mirror-what-if" class="table-scroll"></div>
+          </details>
+        <div id="mirror-fills" class="table-scroll"></div>
+        <p id="mirror-message" class="empty" role="status"></p>
+      </section>
+      <section class="panel" data-views="performance" hidden>
+        <div class="panel-head"><h2>Portfolio stress test</h2></div>
+        <form id="stress-form" class="backtest-form">
+          <label>Scenario<select name="scenario"><option value="nifty_drop_5">Nifty −5%</option><option value="nifty_drop_10" selected>Nifty −10%</option><option value="nifty_drop_20">Nifty −20%</option><option value="sector_drop">Sector drop</option><option value="custom">Custom market move</option></select></label>
+          <label id="stress-percent" hidden>Change (%)<input name="custom_pct" type="number" min="-100" max="100" step="0.01" value="-10"></label>
+          <label id="stress-sector" hidden>Sector<input name="sector" maxlength="100" placeholder="Verified sector name"></label>
+          <button class="primary">Run stress test</button>
+        </form>
+        <div id="stress-summary" class="definition-list"></div><div id="stress-positions" class="table-scroll"></div>
+        <p id="stress-message" class="empty" role="status">Illustrative scenario with beta 1. Actual portfolio behavior will differ.</p>
+      </section>
+      <section class="panel" data-views="portfolio" hidden>
+        <div class="panel-head"><h2>Paper capital rotation</h2><button type="button" id="rotation-refresh">Refresh</button></div>
+        <details class="coverage-note">
+          <summary>Authorize a replacement</summary>
+          <p>Authorize the engine to consider replacing shares from a managed intraday position. The sale requires five specialist approvals, fresh exchange data, independent risk approval and a cost-adjusted advantage. Only confirmed sale proceeds can fund the replacement.</p>
+          <form id="rotation-form" class="backtest-form">
+            <label>Position<select name="source" required disabled></select></label>
+            <label>Shares to rotate<input name="quantity" type="number" min="1" step="1" required></label>
+            <label>Replacement symbol<input name="replacement" maxlength="54" placeholder="NSE symbol or BSE:SYMBOL" required></label>
+            <button type="submit" class="primary" disabled>Authorize paper rotation</button>
+          </form>
+        </details>
+        <p id="rotation-status" class="empty" role="status"></p>
+        <div id="rotation-history" class="table-scroll"></div>
+      </section>
+      <section class="research-workspace" data-views="holdings" hidden>
+        <div class="metrics live-metrics">
+          <div><span>Recorded investment</span><strong id="holdings-invested">—</strong></div>
+          <div><span>Recorded market value</span><strong id="holdings-value">—</strong></div>
+          <div><span>Positions with market marks</span><strong id="holdings-marks">—</strong></div>
+        </div>
+        <section class="panel">
+          <div class="panel-head"><h2>Recorded holdings</h2><a href="#portfolio">Paper portfolio</a></div>
+          <div id="holdings-recorded" class="table-scroll"></div>
+          <div id="holdings-detail" hidden></div>
+          <details class="coverage-note" id="holdings-editor"><summary>Add or update a holding</summary>
+            <form class="backtest-form" id="holdings-form">
+              <label>Symbol<input id="holding-symbol" name="symbol" placeholder="INFY or BSE:INFY" maxlength="54" required></label>
+              <label>Company<input name="company" maxlength="150"></label>
+              <label>Shares<input name="quantity" type="number" min="1" max="10000000" required></label>
+              <label>Average price (INR)<input name="average_price" type="number" min="0.01" max="10000000" step="0.01" required></label>
+              <label>Purchase date<input name="acquired_on" type="date"></label>
+              <label class="backtest-file">Investment thesis<textarea name="thesis" maxlength="4000" rows="3"></textarea></label>
+              <button class="primary">Save holding</button><button type="reset">Clear form</button>
+            </form>
+          </details>
+          <details class="coverage-note"><summary>Import CSV</summary>
+            <form class="backtest-form" id="holdings-import-form">
+              <label>CSV file<input id="holdings-file" type="file" accept=".csv,text/csv" required></label>
+              <button class="primary">Import holdings</button>
+            </form>
+            <p class="empty">Required columns: symbol, quantity, average_price. Optional: company, acquired_on (YYYY-MM-DD), thesis. Use BSE: before a BSE symbol. Matching exchange symbols are updated.</p>
+          </details>
+          <p id="holdings-recorded-status" class="empty" role="status"></p>
+        </section>
+        <section class="panel">
+          <div class="panel-head"><h2>Upstox account</h2><a href="#upstox">Connection settings</a></div>
+          <form class="backtest-form" id="holdings-broker-form">
+            <label>Account view<select id="holdings-dataset">
+              <option value="holdings">Broker holdings</option><option value="positions">Broker positions</option><option value="funds">Available funds</option>
+              <option value="orders">Today's order book</option><option value="trades">Equity trade history</option>
+            </select></label>
+            <label class="holdings-history" hidden>From<input id="holdings-since" type="date"></label>
+            <label class="holdings-history" hidden>Through<input id="holdings-until" type="date"></label>
+            <label class="holdings-history" hidden>Page<input id="holdings-page" type="number" min="1" max="1000" value="1"></label>
+            <button id="holdings-refresh" class="primary">Refresh broker data</button>
+          </form>
+          <p id="holdings-broker-status" class="empty" role="status"></p>
+          <div id="holdings-broker" class="table-scroll"></div>
+        </section>
+      </section>
+      <section class="panel" data-views="agents">
+        <div class="panel-head"><h2>Main Brain · agent review</h2><div class="cluster"><span id="review-symbol" class="mono"></span><a id="review-watchlist-link" href="#investment">Add to watchlist</a><button class="primary" id="analyse">Run review</button></div></div>
+        <div class="review-grid">
+          <div class="history"><label class="sr-only" for="decision-search">Filter decisions</label><input id="decision-search" type="search" placeholder="Filter decision history"><div id="decisions"></div></div>
+          <div id="decision-details" aria-live="polite"></div>
+        </div>
+      </section>
+      <section class="research-workspace" data-views="investment" hidden>
+        <section class="panel"><div class="panel-head"><h2>Investment research coverage</h2></div>
+          <div class="panel-toolbar board-controls"><a href="/?mode=long_term#market-research">Long-term research</a><a href="/?view=long_term#scanner">Long-term candidates</a>
+            <a href="/?view=fundamental#scanner">Fundamental growth</a><a href="/?ipo=listed#investment">Post-listing data</a></div>
+          <p class="board-note">Keep a persistent shortlist of candidates and their investment theses.</p>
+        </section>
+        <section class="panel" id="watchlists-panel">
+            <div class="panel-head"><h2>Saved watchlists</h2><select id="watchlist-choice" aria-label="Saved watchlist" disabled></select></div>
+          <form id="watchlist-edit" class="backtest-form">
+              <label>Name<input name="name" maxlength="80" required disabled></label>
+            <label>Description<input name="description" maxlength="500"></label>
+            <label>Type<select name="list_type"><option value="manual">Manual</option><option value="strategy">Strategy</option><option value="ai_shortlist">AI shortlist</option><option value="ipo">IPO</option><option value="multibagger">Multibagger research</option></select></label>
+            <button class="primary" id="watchlist-save">Create watchlist</button><button type="button" id="watchlist-remove" hidden>Delete list</button>
+          </form>
+          <form id="watchlist-member-form" class="backtest-form" hidden>
+            <label>Instrument<input name="symbol" placeholder="INFY or BSE:INFY" maxlength="54" required></label>
+            <label>Reason<input name="added_reason" maxlength="240"></label><label>Thesis<input name="thesis" maxlength="2000"></label>
+            <button class="primary">Save instrument</button>
+          </form>
+          <div class="panel-toolbar"><button type="button" id="watchlist-import-shortlist" hidden>Save research shortlist to this watchlist</button></div>
+          <div id="watchlist-members" class="table-scroll"></div>
+          <p id="watchlist-message" class="empty" role="status"></p>
+        </section>
+        <div class="research-columns">
+          <div class="panel">
+            <div class="panel-head"><h2>Company financials</h2><a href="#market-research">Find an instrument</a></div>
+            <form class="backtest-form" id="investment-financial-form">
+              <label>Exchange symbol<input id="investment-symbol" placeholder="INFY or BSE:INFY" required maxlength="54"></label>
+              <label>Reporting period<select id="investment-frequency"><option value="yearly">Annual</option><option value="quarterly">Quarterly</option></select></label>
+              <button class="primary">Load financials</button>
+            </form>
+            <p id="investment-financial-status" class="empty" role="status">Select a company to review its reported financials.</p>
+          </div>
+          <div class="panel">
+            <div class="panel-head"><h2>IPO discovery</h2><span class="chip">READ ONLY</span></div>
+            <form class="backtest-form" id="investment-ipo-form">
+              <label>Stage<select id="investment-ipo-stage"><option value="upcoming">Upcoming</option><option value="open">Open</option><option value="closed">Closed</option><option value="listed">Listed</option></select></label>
+              <label>Market<select id="investment-ipo-type"><option value="">All</option><option value="regular">Mainboard</option><option value="sme">SME</option></select></label>
+              <button class="primary">Find IPOs</button>
+            </form>
+            <p id="investment-ipo-status" class="empty" role="status">Select a stage to load the latest available Upstox list.</p>
+          </div>
+        </div>
+        <section class="panel" id="investment-financial-panel" hidden><div class="panel-head"><h2 id="investment-financial-title">Reported financials</h2></div><div id="investment-financial-grid" class="table-scroll"></div></section>
+        <section class="panel" id="investment-ipo-panel" hidden><div class="panel-head"><h2>IPO results</h2><div class="cluster"><button id="investment-ipo-prev" type="button">Previous</button><button id="investment-ipo-next" type="button">Next</button></div></div><div id="investment-ipo-grid" class="table-scroll"></div></section>
+        <section class="panel" id="investment-ipo-detail" hidden><div class="panel-head"><h2 id="investment-ipo-name"></h2><button id="investment-ipo-close" type="button">Close details</button></div><div class="definition-list" id="investment-ipo-facts"></div><div class="panel-toolbar" id="investment-ipo-sources"></div></section>
+        <details class="panel coverage-note"><summary>IPO source settings</summary>
+          <form class="backtest-form" id="investment-settings-form">
+            <label>Refresh interval (minutes)<input id="investment-refresh-minutes" type="number" min="15" max="1440" required></label>
+            <label>Maximum pages per stage<input id="investment-stage-pages" type="number" min="1" max="10" required></label>
+            <label>Automatic discovery<select id="investment-auto-ipo"><option value="enabled">Enabled</option><option value="off">Off</option></select></label>
+            <button class="primary">Save IPO settings</button>
+          </form>
+          <p class="empty" id="investment-ipo-background" role="status">No background scans recorded.</p>
+        </details>
+        <section class="panel">
+          <div class="panel-head"><h2>Earnings and valuation scenario</h2></div>
+          <form class="backtest-form" id="investment-scenario-form">
+            <label>Entry P/E<input id="investment-pe-entry" type="number" min="0.01" max="1000" step="0.01" required></label>
+            <label>Exit P/E<input id="investment-pe-exit" type="number" min="0.01" max="1000" step="0.01" required></label>
+            <label>Annual EPS growth (%)<input id="investment-eps-growth" type="number" min="-99.99" max="200" step="0.01" required></label>
+            <label>Horizon<select id="investment-horizon"><option value="3">3 months</option><option value="6">6 months</option><option value="12">1 year</option><option value="36" selected>3 years</option><option value="60">5 years</option><option value="120">10 years</option></select></label>
+            <button class="primary">Calculate scenario</button>
+          </form>
+          <p class="empty" id="investment-scenario-status" role="status">Enter your assumptions to calculate an illustrative price return.</p>
+          <div class="definition-list" id="investment-scenario-results" hidden></div>
+        </section>
+      </section>
+      <section class="panel" data-views="risk" hidden>
+        <div class="panel-head"><h2>Execution controls</h2><span class="chip amber">PAPER</span></div>
+        <div id="risk-details" class="definition-list"></div>
+        <details class="coverage-note"><summary>Paper brokerage plan</summary>
+          <form id="paper-costs-form" class="backtest-form">
+            <label>Intraday brokerage (bps)<input name="intraday_bps" type="number" min="0" max="10" step="0.01" required></label>
+            <label>Intraday cap (INR)<input name="intraday_cap_paise" type="number" min="0" max="30" step="0.01" required></label>
+            <label>Delivery cap (INR)<input name="delivery_cap_paise" type="number" min="0" max="30" step="0.01" required></label>
+            <label>DP per scrip per day (INR)<input name="delivery_dp_paise" type="number" min="0" max="100" step="0.01" required></label>
+            <button class="primary">Save paper brokerage</button>
+          </form>
+          <p id="paper-costs-message" class="empty" role="status">Use published rates or the verified rates for your account. Existing positions retain their recorded plan.</p>
+        </details>
+      </section>
+      <section class="panel" data-views="research" hidden>
+        <div class="panel-head"><h2>Strategy backtest</h2><span class="chip amber">RESEARCH ONLY</span></div>
+        <form id="backtest-form" class="backtest-form">
+          <label>Strategy<select id="backtest-strategy"><option value="sma">SMA trend</option><option value="buy_hold">Buy &amp; hold</option></select></label>
+          <label>Symbol<select id="backtest-symbol"></select></label>
+          <button type="button" data-instrument-target="backtest-symbol">Find backtest instrument</button>
+          <label>Interval<select id="backtest-interval"><option>1m</option><option selected>5m</option><option>15m</option><option>30m</option></select></label>
+          <label>Starting capital<input type="number" id="backtest-capital" min="100" max="10000000" value="10000" required></label>
+          <label>Slippage (bps)<input type="number" id="backtest-slip" min="0" max="200" value="5" required></label>
+          <label>Spread (bps)<input type="number" id="backtest-spread" min="0" max="200" value="0" required></label>
+          <label>Market impact (bps)<input type="number" id="backtest-impact" min="0" max="200" value="0" required></label>
+          <label>Product<select id="backtest-product"><option value="delivery">Delivery</option><option value="intraday">Intraday</option></select></label>
+          <label id="backtest-session-window" hidden>Opening window (minutes)<input type="number" id="backtest-window-minutes" min="15" max="375" value="120"></label>
+          <label>Fee schedule<select id="backtest-fees"><option value="current">Current tariff</option><option value="dated">Dated tariff</option><option value="legacy">Legacy 0.035%</option></select></label>
+          <label id="backtest-bse-label" hidden>BSE fee per crore (INR)<input id="backtest-bse-fee" type="number" min="0" max="10000"></label>
+          <label>SMA window<input type="number" id="backtest-window" min="2" max="100" value="10" required></label>
+          <label>Upstox from<input type="date" id="backtest-start"></label>
+          <label>Upstox to<input type="date" id="backtest-end"></label>
+          <label class="backtest-file">Optional OHLC CSV<input type="file" id="backtest-csv" accept=".csv,text/csv"><small>time,open,high,low,close · Unix seconds · up to 5,000 bars</small></label>
+          <button class="primary" id="run-backtest">Run backtest</button>
+        </form>
+        <div id="backtest-message" class="empty" role="status">Enter Upstox historical dates or upload OHLC CSV. Strategy signals fill at the next bar’s open.</div>
+        <div id="backtest-result" hidden>
+          <div id="backtest-summary" class="definition-list"></div>
+          <div id="backtest-chart" aria-label="Backtest equity curve"></div>
+          <div id="backtest-fills" class="table-scroll"></div>
+        </div>
+      </section>
+      <section class="panel" data-views="research" hidden>
+        <div class="panel-head"><h2>Walk-forward validation</h2><span class="chip">SHADOW ONLY</span></div>
+        <form id="walk-forward" class="backtest-form">
+          <label>NSE symbol<input id="walk-symbol" value="INFY" maxlength="50" required></label>
+          <label>From<input id="walk-start" type="date" required></label><label>Through<input id="walk-end" type="date" required></label>
+          <label>Minimum trades<input id="walk-trades" type="number" value="8" min="2" max="300" required></label>
+          <label>Minimum regimes<input id="walk-regimes" type="number" value="2" min="1" max="3" required></label>
+          <label>Maximum drawdown (%)<input id="walk-drawdown" type="number" value="12" min="1" max="70" required></label>
+          <label>Spread (basis points)<input id="walk-spread" type="number" value="10" min="0" max="200" required></label>
+          <label>Slippage (basis points)<input id="walk-slippage" type="number" value="5" min="0" max="200" required></label>
+          <button type="submit" class="primary">Run validation</button>
+        </form>
+        <div class="panel-toolbar"><label>Saved evaluations <select id="walk-history"></select></label></div>
+        <div id="walk-result" class="definition-list"></div><p id="walk-message" class="empty" role="status"></p>
+      </section>
+      <section class="live-workspace" data-views="live monitor" hidden>
+        <div class="live-toolbar">
+          <div class="cluster"><span id="live-link" class="chip">Connecting</span><span id="live-session-state" class="chip">—</span><span id="live-regime" class="chip">—</span></div>
+          <div class="cluster"><button id="live-pause" disabled>Pause new entries</button><button id="live-stop" class="danger" disabled>Emergency stop</button>
+            <a class="live-full-only" href="#notifications">Notification settings</a>
+            <a href="/?compact=1#monitor" target="nexus-monitor" id="live-open-monitor">Open monitoring window</a><a href="/#live" id="live-open-full" target="_blank" rel="noopener" hidden>Open full dashboard</a></div>
+        </div>
+        <div class="metrics live-metrics">
+          <div><span>Session remaining</span><strong id="live-time">—</strong></div><div><span>Listings attempted</span><strong id="live-coverage">—</strong><small id="live-scan-detail">—</small></div>
+          <div><span>Active agents</span><strong id="live-active-agents">—</strong></div><div><span>Open paper positions</span><strong id="live-positions">—</strong></div>
+          <div><span>Available capital</span><strong id="live-cash">—</strong></div><div><span>Session realized P&amp;L</span><strong id="live-pnl">—</strong></div>
+        </div>
+        <div class="live-columns">
+          <section class="panel live-feed-panel">
+            <div class="panel-head"><h2>Activity feed</h2><span id="live-unread" class="chip">0 unread</span></div>
+            <div id="live-feed-controls" class="panel-toolbar live-controls">
+              <label>Severity <select id="live-severity"><option value="0">All</option><option value="1" selected>Important</option><option value="2">Warnings</option><option value="3">Critical</option></select></label>
+              <label>Category <select id="live-category"><option value="">All categories</option></select></label>
+              <button id="live-read">Mark all read</button><button id="live-older">Older events</button>
+            </div>
+            <div id="live-feed" class="live-feed" aria-live="polite"></div>
+          </section>
+          <section class="panel">
+            <div class="panel-head"><h2>Session overview</h2><span id="live-market-link" class="chip">—</span></div>
+            <div id="live-overview" class="definition-list"></div><div id="live-compact-candidate" class="definition-list"></div>
+          </section>
+        </div>
+        <section class="panel live-full-only"><div class="panel-head"><h2>Independent research</h2><a href="#market-research">Open research</a></div>
+          <div id="live-research-progress" class="definition-list"></div><div id="live-research-jobs" class="table-scroll"></div></section>
+        <section class="panel live-full-only">
+          <div class="panel-head"><h2>Analysts and risk</h2></div><div id="live-agent-table" class="table-scroll"></div>
+        </section>
+        <div class="live-columns live-full-only">
+          <section class="panel"><div class="panel-head"><h2>Candidate pipeline</h2></div><div id="live-opportunities" class="table-scroll"></div></section>
+          <section class="panel"><div class="panel-head"><h2>Why no trade?</h2></div><p id="live-no-entry" class="operation-note">Checking the paper session…</p>
+            <details class="coverage-note"><summary>Coverage, filters and request budgets</summary><div id="live-filters" class="definition-list"></div></details>
+            <details class="coverage-note"><summary>Subscribed symbols</summary><p id="live-monitored"></p></details></section>
+        </div>
+        <section class="panel live-full-only">
+          <div class="panel-head"><h2>Session reports</h2></div><div class="panel-toolbar live-controls"><label>Session <select id="live-reports"></select></label><a id="live-csv" hidden>Export CSV</a><a id="live-json" hidden>Export JSON</a></div>
+          <div id="live-report" class="definition-list"></div>
+        </section>
+        <p id="live-message" role="status"></p>
+      </section>
+      <section class="panel" data-views="notifications" hidden>
+          <div class="panel-head"><h2>Notifications</h2><span id="live-desktop" class="chip">—</span></div>
+          <form id="live-notifications" class="backtest-form">
+            <label>Desktop alerts<input type="checkbox" id="live-notify-desktop"></label><label>Alert sound<input type="checkbox" id="live-notify-sound"></label>
+            <label>Do not disturb<input type="checkbox" id="live-notify-dnd"></label>
+            <label>Minimum severity<select id="live-notify-min"><option value="0">All</option><option value="1">Important</option><option value="2">Warnings</option><option value="3">Critical</option></select></label>
+            <label>Group alerts for (seconds)<input type="number" id="live-notify-frequency" min="10" max="900" required></label><label>P&amp;L alert threshold (₹)<input type="number" id="live-notify-pnl" min="1" max="10000" required></label>
+            <div id="live-notify-categories" class="live-notify-categories"></div>
+            <button class="primary">Save preferences</button><button id="live-test-alert" type="button">Test desktop alert</button>
+          </form>
+          <p id="notification-message" role="status"></p>
+      </section>
+      <section class="intelligence-workspace" data-views="intelligence" hidden>
+        <div class="metrics intel-metrics" aria-label="Intelligence status">
+          <div><span>Collection</span><strong id="intel-state">—</strong></div>
+          <div><span>Recent material events</span><strong id="intel-alerts">—</strong></div>
+          <div><span>Issuers with records</span><strong id="intel-coverage">—</strong></div>
+          <div><span>Compliance holds</span><strong id="intel-holds-count">—</strong></div>
+        </div>
+        <div class="intel-grid">
+          <section class="panel">
+            <div class="panel-head"><h2>Corporate event radar</h2><div class="cluster">
+              <a href="#intelligence-settings">Source settings</a><button id="intel-refresh">Refresh sources</button>
+            </div></div>
+            <div class="intel-tabs" id="intel-tabs" aria-label="Intelligence views"></div>
+            <div class="panel-toolbar intel-filters">
+              <input id="intel-symbol" aria-label="Filter by exact symbol" type="search" placeholder="Filter by exact symbol" maxlength="54">
+              <select id="intel-category" aria-label="Filter by event category"></select>
+            </div>
+            <p id="intel-message" class="empty" role="status"></p>
+            <div id="intel-events" class="table-scroll intel-events"></div>
+          </section>
+          <section class="panel">
+            <div class="panel-head"><h2>Evidence explorer</h2><span class="count" id="intel-evidence-count">—</span></div>
+            <div id="intel-detail" aria-live="polite"><p class="empty">Select an event to inspect its sources, risks and limitations.</p></div>
+          </section>
+        </div>
+        <section class="panel">
+          <div class="panel-head"><h2>Information compliance</h2></div>
+          <form id="intel-hold-form" class="backtest-form" autocomplete="off">
+            <label>Affected symbol or ISIN<input id="intel-issuer" maxlength="54" required></label>
+            <label>Reason<select id="intel-hold-reason"><option>Unverified leak</option><option>Suspected confidential disclosure</option><option>Unpublished price-sensitive information</option></select></label>
+            <button class="danger">Flag and block new automated entries</button>
+          </form>
+          <div id="intel-holds" class="table-scroll"></div>
+          <details class="coverage-note">
+            <summary>Add a public reference</summary>
+            <form id="intel-reference-form" class="backtest-form" autocomplete="off">
+              <label>Symbol (optional)<input id="intel-reference-symbol" maxlength="54"></label>
+              <label>Category<select id="intel-reference-category"></select></label>
+              <label class="backtest-file">Public headline<input id="intel-reference-title" maxlength="200" required></label>
+              <label class="backtest-file">Public source URL<input id="intel-reference-url" type="url" maxlength="800" required></label>
+              <label>Published in IST (optional)<input id="intel-reference-date" type="datetime-local"></label>
+              <label>Implication<select id="intel-reference-stance"><option value="neutral">Unassessed</option><option value="positive">Potentially positive</option><option value="negative">Potentially negative</option></select></label>
+              <label><input id="intel-reference-attest" type="checkbox" required> I verified public access and permission to record the reference.</label>
+              <button class="primary">Record reference</button>
+            </form>
+          </details>
+        </section>
+        <section class="panel">
+          <div class="panel-head"><h2>Source health</h2><span id="intel-next" class="count"></span></div>
+          <div id="intel-sources" class="table-scroll"></div>
+        </section>
+      </section>
+      <section class="panel" data-views="intelligence-settings" hidden>
+        <div class="panel-head"><h2>Corporate Intelligence settings</h2><span class="chip">FREE SOURCES</span></div>
+        <form id="intel-settings" class="backtest-form">
+          <label><input id="intel-enabled" type="checkbox"> Run background collection</label>
+          <label class="backtest-file">Watched symbols<input id="intel-symbols" placeholder="INFY, WIPRO, BSE:RELIANCE"></label>
+          <label>Refresh interval (minutes)<input id="intel-interval_minutes" type="number" min="5" max="1440" required></label>
+          <label>Market signal interval (minutes)<input id="intel-market_interval_minutes" type="number" min="5" max="60" required></label>
+          <label>Materiality threshold<input id="intel-materiality" type="number" min="0" max="100" required></label>
+          <label>Minimum source origins<input id="intel-min_origins" type="number" min="1" max="5" required></label>
+          <label>Evidence freshness (hours)<input id="intel-freshness_hours" type="number" min="1" max="168" required></label>
+          <label>Relative volume threshold<input id="intel-volume_threshold" type="number" min="1.2" max="20" step="any" required></label>
+          <label>Price z-score threshold<input id="intel-price_z_threshold" type="number" min="2" max="12" step="any" required></label>
+          <label>Ownership change (pp)<input id="intel-ownership_delta_pp" type="number" min=".1" max="20" step="any" required></label>
+          <label>Profit decline (%)<input id="intel-distress_drop_pct" type="number" min="5" max="90" step="any" required></label>
+          <label>Additional AI reviews / day<input id="intel-ai_reviews_per_day" type="number" min="0" max="10" required></label>
+          <label class="backtest-file">SEC fair-access contact (required for EDGAR)<input id="intel-sec_contact" type="email" maxlength="120"></label>
+          <fieldset class="intel-switches"><legend>Permitted providers</legend><div id="intel-providers"></div></fieldset>
+          <fieldset class="intel-switches"><legend>Collection categories</legend><div id="intel-categories"></div></fieldset>
+          <p class="intel-policy">Public information only. Manual references stay outside automated analysis. Additional AI reviews are off by default. <a href="#upstox">Manage the existing Upstox credential</a>.</p>
+          <button class="primary" id="intel-save">Save settings</button><p id="intel-settings-message" role="status"></p>
+        </form>
+      </section>
+      <section class="intelligence-workspace session-workspace" data-views="session" hidden>
+        <div class="metrics intel-metrics">
+          <div><span>Session state</span><strong id="sessions-state">—</strong></div>
+          <div><span>Remaining duration</span><strong id="sessions-countdown">—</strong></div>
+          <div><span>Remaining entry window</span><strong id="sessions-entry">—</strong></div>
+          <div><span>Shutdown readiness</span><strong id="sessions-ready">—</strong></div>
+        </div>
+        <section class="panel" id="session-controls-panel">
+          <div class="panel-head"><h2>Session control</h2><span class="chip">PAPER ONLY</span></div>
+          <div class="settings-actions engine-actions">
+            <button data-session-action="pause">Pause entries &amp; research</button>
+            <button data-session-action="resume">Resume</button>
+            <label>Extend by <input id="sessions-extension" aria-label="Extension minutes" type="number" min="1" max="180" value="30"></label>
+            <button data-session-action="extend">Extend session</button>
+            <button id="sessions-end" class="danger">End Session &amp; Prepare Shutdown</button>
+          </div>
+          <p id="sessions-message" class="empty" role="status"></p>
+          <div id="sessions-details" class="definition-list"></div>
+          <div id="sessions-usage" class="definition-list"></div>
+        </section>
+        <div id="session-ai-readiness" class="panel coverage-note" role="status" hidden></div>
+        <section class="panel" id="session-start-panel">
+          <div class="panel-head"><h2>Start session</h2></div>
+          <form id="sessions-form" class="backtest-form">
+            <label>Duration<select id="session-duration"><option value="15">15 minutes</option><option value="30">30 minutes</option>
+              <option value="60">1 hour</option><option value="120">2 hours</option><option value="180">3 hours</option>
+              <option value="custom">Custom</option><option value="manual">Until manually stopped</option><option value="market_close">Until market close</option></select></label>
+            <label id="session-custom-label" hidden>Custom minutes<input id="session-custom_minutes" type="number" min="15" max="720" required></label>
+            <label>Wind-down minutes<input id="session-winddown_minutes" type="number" min="0" max="30" required></label>
+            <label>Mode<select id="session-mode"><option value="monitor">Monitor only</option><option value="paper">Autonomous paper</option></select></label>
+            <fieldset id="session-manual-permissions" class="backtest-file">
+              <legend>Manual paper orders during this session</legend>
+              <label><input id="session-manual_buy" type="checkbox">Allow paper buys</label>
+              <label><input id="session-manual_sell" type="checkbox">Allow sales from the manual paper ledger</label>
+            </fieldset>
+            <label>Strategy<select id="session-strategy"><option value="verified-momentum">Verified momentum</option></select></label>
+            <label class="backtest-file">Symbols (blank = all subscribed)<input id="session-symbols" placeholder="INFY, RELIANCE, BSE:HDFCBANK"></label>
+            <label>Capital cap (INR)<input id="session-capital_rupees" type="number" min="100" max="10000" required></label>
+            <label>Daily realized loss cap (INR)<input id="session-max_daily_loss_rupees" type="number" min="1" max="2500" required></label>
+            <label>Stop risk per managed position (INR)<input id="session-max_position_risk_rupees" type="number" min="1" max="250" required></label>
+            <label>AI requests per session<input id="session-ai_calls" type="number" min="0" max="500" required></label>
+            <label>Session spend cap (USD)<input id="session-ai_paid_usd" type="number" min="0" max="50" step=".0001" required></label>
+            <label>Daily spend cap (USD)<input id="session-ai_daily_usd" type="number" min="0" max="100" step=".0001" required></label>
+            <label>Monthly spend cap (USD)<input id="session-ai_monthly_usd" type="number" min="0" max="500" step=".0001" required></label>
+            <label class="backtest-file">At session end<select id="session-end_policy"><option value="manual_review">Require manual position review</option>
+              <option value="monitor">Pause entries and retain monitoring</option><option value="retain_delivery">Retain eligible delivery holdings</option>
+              <option value="close_intraday">Close managed intraday positions</option></select></label>
+            <details class="backtest-file"><summary>Intraday cash hours (IST)</summary>
+              <label>Earlier entry cutoff (optional)<input id="session-intraday_entry_end" type="time"></label>
+              <label>Earlier square-off (optional)<input id="session-intraday_square_off" type="time"></label>
+            </details>
+            <button class="primary" id="sessions-start">Start trading session</button><a class="research-start-link" href="#market-research">Start research</a>
+          </form>
+          <p class="empty">Every session stops at the verified market close. Open positions require a running backend and fresh market data for protective exits.</p>
+        </section>
+        <section class="panel session-history-panel">
+          <div class="panel-head"><h2>Session history</h2></div><div id="sessions-history" class="table-scroll"></div>
+        </section>
+      </section>
+      <section class="research-workspace" data-views="market-research" hidden>
+        <div class="metrics live-metrics">
+          <div><span>Research session</span><strong id="research-state">—</strong></div><div><span>Remaining</span><strong id="research-clock">—</strong></div>
+          <div><span>Eligible</span><strong id="research-eligible">—</strong></div><div><span>Scanned</span><strong id="research-scanned">—</strong></div>
+          <div><span>Filtered or unavailable</span><strong id="research-filtered">—</strong></div><div><span>Complete AI analyses</span><strong id="research-reviewed">—</strong></div>
+        </div>
+        <div class="research-columns">
+          <section class="panel"><div class="panel-head"><h2>Start research</h2><span class="chip">RESEARCH ONLY</span></div>
+            <form id="research-form" class="backtest-form">
+              <label>Mode<select id="research-mode"><option value="auto">Automatic</option><option value="live">Live market research</option>
+                <option value="after_market">After-market research</option><option value="weekend_holiday">Weekend and holiday research</option><option value="pre_market">Pre-market preparation</option>
+                <option value="long_term">Long-term investment research</option><option value="individual">Individual stock analysis</option><option value="historical_screen">Full-market historical screening</option></select></label>
+              <label>Duration (minutes)<input id="research-minutes" type="number" value="120" min="5" max="720" required></label>
+              <label>Performance profile<select id="research-profile"><option value="live">Live</option>
+                <option value="balanced" selected>Balanced</option><option value="deep">Deep research</option></select></label>
+              <label class="backtest-file">Symbols (blank for full catalog)<input id="research-symbols" placeholder="INFY, BSE:INFY" maxlength="500"></label>
+              <button type="button" data-instrument-target="research-symbols">Find research instruments</button>
+              <label>AI request limit<input id="research-calls" type="number" value="30" min="0" max="500" required></label>
+              <label>Shortlist size<input id="research-shortlist" type="number" value="15" min="1" max="50" required></label>
+              <label>Research budget (USD)<input id="research-budget" type="number" value="0" min="0" max="50" step=".0001" required></label>
+              <label>Account daily cap (USD)<input id="research-daily" type="number" value="0" min="0" max="100" step=".0001" required></label>
+              <label>Account monthly cap (USD)<input id="research-monthly" type="number" value="0" min="0" max="500" step=".0001" required></label>
+              <button id="research-start" class="primary">Start research</button>
+            </form>
+            <div class="panel-toolbar live-controls"><button data-research-action="pause" disabled>Pause</button><button data-research-action="resume" disabled>Resume</button><button data-research-action="stop" disabled>Stop research</button></div>
+          </section>
+          <section class="panel"><div class="panel-head"><h2>Research progress</h2><a href="#live">Live AI Activity</a></div>
+            <div id="research-progress" class="definition-list"></div><div id="research-agents" class="table-scroll"></div>
+          </section>
+        </div>
+        <section class="panel"><div class="panel-head"><h2>Global stock search</h2></div>
+          <form id="research-search" class="panel-toolbar live-controls"><input id="research-query" type="search" placeholder="Symbol, company name or ISIN" aria-label="Search official instruments" minlength="2" maxlength="80" required>
+            <label>Exchange <select id="research-exchange"><option value="BOTH">NSE and BSE</option><option>NSE</option><option>BSE</option></select></label><button>Find instruments</button></form>
+          <div id="research-search-results" class="table-scroll"></div>
+        </section>
+        <section class="panel"><div class="panel-head"><h2>Provisional leaderboard and watchlist</h2><select id="research-history" aria-label="Research history"></select></div>
+          <div class="panel-toolbar"><a id="save-research-watchlist" href="#investment" hidden>Save research shortlist</a></div>
+          <div id="research-leaders" class="table-scroll"></div><div id="research-findings" class="live-decision" hidden></div>
+        </section>
+        <section class="panel">
+          <div class="panel-head"><h2>Exchange history</h2></div>
+          <form id="exchange-archive-form" class="backtest-form">
+            <label>Exchange<select name="exchange"><option>NSE</option><option>BSE</option></select></label>
+            <label>UDiFF cash-equity report<input type="file" name="report" accept=".csv,.zip" required></label>
+            <button class="primary">Import report</button>
+          </form>
+          <p id="exchange-archive-status" class="empty" role="status"></p>
+          <div id="exchange-archive-table" class="table-scroll"></div>
+          <div id="exchange-archive-ranking" class="table-scroll"></div>
+        </section>
+        <p id="research-message" role="status"></p>
+      </section>
+      <section class="panel buddy-workspace" data-views="buddy" hidden>
+        <div class="buddy-history">
+          <div class="panel-head"><h2>Conversations</h2><button id="buddy-new" type="button">New</button></div>
+          <div class="panel-toolbar"><input id="buddy-search" type="search" placeholder="Search conversations" aria-label="Search conversations"></div>
+          <div id="buddy-chats" class="buddy-chat-list"></div>
+          <details class="buddy-evidence"><summary>Research alerts</summary><div id="buddy-alerts" class="buddy-chat-list"></div></details>
+        </div>
+        <div class="buddy-main">
+          <div class="panel-head"><h2 id="buddy-title">NEXUS AI Buddy</h2><div class="cluster">
+            <button id="buddy-rename" type="button" disabled>Rename</button><button id="buddy-delete" type="button" disabled>Delete</button>
+          </div></div>
+          <div id="buddy-messages" class="buddy-messages" aria-live="polite"></div>
+          <div class="panel-toolbar buddy-suggestions">
+            <button type="button" data-buddy-question="What are the best opportunities discovered today?">Market opportunities</button>
+            <button type="button" data-buddy-question="Analyze my paper portfolio">Paper portfolio</button>
+            <button type="button" data-buddy-question="What could ₹10,000 become in five years at −5%, 5%, or 10% annually?">Investment scenario</button>
+          </div>
+          <form id="buddy-form" class="buddy-composer">
+            <label class="sr-only" for="buddy-question">Investment research question</label>
+            <textarea id="buddy-question" maxlength="4000" rows="3" placeholder="Ask about a stock, compare companies, or review your portfolio" required></textarea>
+            <div class="cluster">
+              <label>Depth <select id="buddy-mode"><option value="auto" selected>Automatic</option><option value="quick">Quick Answer</option><option value="smart">Smart Research</option><option value="deep">Deep Investigation</option></select></label>
+              <button type="button" data-instrument-target="buddy">Add symbol</button>
+              <span id="buddy-symbols"></span>
+              <button id="buddy-send" class="primary">Research</button>
+              <button id="buddy-stop" type="button" disabled>Stop</button>
+            </div>
+          </form>
+          <p id="buddy-status" class="empty" role="status"></p>
+          <p class="empty">Investment research only. Local monitoring pauses when NEXUS is offline.</p>
+        </div>
+      </section>
+      <section class="intelligence-workspace" data-views="recovery" hidden>
+        <section class="panel">
+          <div class="panel-head"><h2>Recovery diagnostics</h2><button id="recovery-refresh">Refresh</button></div>
+          <div id="recovery-diagnostics" class="definition-list"></div><div id="recovery-checkpoints" class="table-scroll"></div>
+        </section>
+        <section class="panel">
+          <div class="panel-head"><h2>Verified SQLite backups</h2><button id="recovery-backup">Create backup</button></div>
+          <form class="backtest-form" id="recovery-settings-form">
+            <label>Schedule hours (0 = off)<input id="recovery-backup_hours" type="number" min="0" max="168" required></label>
+            <label>Keep verified backups<input id="recovery-retain_backups" type="number" min="2" max="100" required></label>
+            <label>Minimum free disk MB<input id="recovery-min_free_mb" type="number" min="1" max="4096" required></label>
+            <button class="primary">Save recovery settings</button>
+          </form>
+          <p id="recovery-message" class="empty" role="status"></p>
+          <div id="recovery-backups" class="table-scroll"></div>
+        </section>
+        <section class="panel">
+          <div class="panel-head"><h2>Persistent agent memory</h2></div>
+          <form class="panel-toolbar engine-actions" id="memory-form"><input id="memory-symbol" aria-label="Memory symbol" placeholder="Symbol">
+            <input id="memory-query" aria-label="Search memory text" placeholder="Search research summaries">
+            <select id="memory-agent" aria-label="Filter by agent"><option value="">All agents</option><option>Main Brain</option>
+              <option>Momentum</option><option>News</option><option>Fundamental Research</option><option>Quantitative</option><option>Critical Review</option></select>
+            <label>Since (IST)<input id="memory-since" type="date"></label><button>Search</button></form>
+          <div id="memory-results" class="table-scroll"></div>
+        </section>
+      </section>
+      <section class="panel" data-views="usage" hidden>
+        <div class="panel-head"><h2>AI usage by session and agent</h2><button id="usage-refresh">Refresh</button></div>
+        <p class="empty">Token counts are provider-reported where available. USD costs use configured rates and include reservations with unknown usage.</p>
+        <div id="usage-totals" class="definition-list"></div>
+        <div id="usage-results" class="table-scroll"></div>
+      </section>
+      <section class="panel" data-views="upstox" hidden>
+        <div class="panel-head"><h2>Upstox market-data connection</h2><span class="chip">READ ONLY</span></div>
+        <form id="upstox-form" class="backtest-form" autocomplete="off">
+          <label>Authentication<select id="upstox-auth"><option value="analytics">Analytics Token</option><option value="oauth">Standard OAuth access token</option></select></label>
+          <label class="backtest-file">Market-data credential<input id="upstox-token" type="password" autocomplete="off" spellcheck="false" maxlength="4096"></label>
+          <button type="button" id="upstox-show" aria-pressed="false">Show token</button>
+          <label>Creation date<input type="date" id="upstox-created"></label>
+          <label>Expiry date<input type="date" id="upstox-expires"></label>
+          <label>Equity universe<select id="upstox-exchange"><option>NSE</option><option>BSE</option><option>BOTH</option></select></label>
+          <label>Equity subscription cap<input type="number" id="upstox-universe" min="5" max="4900" required></label>
+          <label>Full-depth subscription cap<input type="number" id="upstox-depth-cap" min="0" max="500" required></label>
+          <label>Discovery batch size<input type="number" id="upstox-scan-batch" min="10" max="500" required></label>
+          <label>Seconds between quote batches<input type="number" id="upstox-scan-pace" min="2" max="60" required></label>
+          <label>Rotate WebSocket subscriptions<input type="checkbox" id="upstox-rotate"></label>
+          <label>Static IP registered with Upstox<input type="checkbox" id="upstox-static"></label>
+          <button type="submit" class="primary" id="upstox-save">Save &amp; connect</button>
+        </form>
+        <div class="settings-actions"><button id="upstox-test">Test connection</button><button id="upstox-reconnect">Reconnect</button><button id="upstox-disconnect">Disconnect</button><span id="upstox-message" role="status"></span></div>
+        <div id="upstox-status" class="definition-list"></div>
+        <details class="coverage-note"><summary>API errors</summary><div class="table-scroll" id="upstox-errors"></div></details>
+        <details class="coverage-note">
+          <summary>Advanced read-only market data explorer</summary>
+          <div class="panel-head"><h2>Read-only market data</h2></div>
+          <form id="upstox-query" class="backtest-form">
+            <label>Dataset<select id="upstox-dataset">
+              <option value="instruments">Instrument master</option><option value="quotes">Full quote / market depth</option><option value="ltp">Last traded price</option>
+              <option value="status">Market status</option><option value="timings">Market timings</option><option value="holidays">Market holidays</option>
+              <option value="profile">Company profile</option><option value="balance-sheet">Balance sheet</option><option value="cash-flow">Cash flow</option>
+              <option value="income-statement">Income statement</option><option value="share-holdings">Shareholdings</option><option value="key-ratios">Key ratios</option>
+              <option value="corporate-actions">Corporate actions</option><option value="competitors">Competitors</option><option value="news">News</option>
+              <option value="contract">Option contracts</option><option value="chain">Option chain</option><option value="fii">FII cash activity</option>
+              <option value="dii">DII cash activity</option><option value="brokerage">Brokerage estimate</option><option value="funds-margin">Account funds / margin</option>
+            </select></label>
+            <label>Instrument key<input id="upstox-key" value="NSE_INDEX|Nifty 50"></label>
+            <label>Search master<input id="upstox-search" type="search"></label>
+            <label>Exchange<select id="upstox-query-exchange"><option>NSE</option><option>BSE</option></select></label>
+            <label>Expiry or session date<input type="date" id="upstox-query-date"></label>
+            <label>Fee estimate price<input type="number" min=".01" step=".01" id="upstox-price" value="1"></label>
+            <label>Fee quantity<input type="number" min="1" id="upstox-qty" value="1"></label>
+            <label>Fee side<select id="upstox-quote-side"><option>BUY</option><option>SELL</option></select></label>
+            <label>Fee product<select id="upstox-fee-product"><option value="D">Delivery</option><option value="I">Intraday</option></select></label>
+            <button class="primary" id="upstox-query-run">Fetch dataset</button>
+          </form>
+          <pre id="upstox-result" class="query-result" role="status"></pre>
+        </details>
+      </section>
+      <section class="panel" data-views="providers" hidden>
+        <div class="panel-head"><h2>AI provider connections</h2><a href="#ai-router">Open AI Router</a></div>
+        <form id="provider-form" class="backtest-form" autocomplete="off">
+          <label>Provider<select id="provider-name"></select></label>
+          <label>Enable inference<input id="provider-enabled" type="checkbox"></label>
+          <label>Confirmed free project tier<input id="provider-free" type="checkbox"></label>
+          <label>Model<input id="provider-model" list="provider-models"><datalist id="provider-models"></datalist></label>
+          <label class="backtest-file">Base endpoint<input id="provider-endpoint" type="text" spellcheck="false"></label>
+          <label class="backtest-file">New API key<input id="provider-key" type="password" autocomplete="off" spellcheck="false"></label>
+          <label>Timeout (seconds)<input id="provider-timeout" type="number" min="3" max="90"></label>
+          <label id="provider-local-slots" hidden>Local requests at once<input id="provider-concurrency" type="number" min="1" max="2"></label>
+          <label>Daily tokens<input id="provider-daily" type="number" min="1000" max="10000000"></label>
+          <label>Daily request cap<input id="provider-request-cap" type="number" min="1" max="50000"></label>
+          <label>Monthly tokens<input id="provider-monthly" type="number" min="1000" max="100000000"></label>
+          <label>Input USD / 1M tokens<input id="provider-input-rate" type="number" min="0" step="any"></label>
+          <label>Output USD / 1M tokens<input id="provider-output-rate" type="number" min="0" step="any"></label>
+          <button class="primary">Save provider</button>
+        </form>
+        <div class="settings-actions"><button id="provider-test">Test and discover models</button><button id="provider-remove">Remove key</button><span id="provider-message" role="status"></span></div>
+        <div id="provider-status" class="definition-list"></div>
+      </section>
+      <section class="panel router-workspace" data-views="ai-router" hidden>
+        <div class="panel-head"><h2>Routing policy</h2><div class="cluster"><a href="#providers">Provider connections</a><span id="router-mode-pill" class="chip">—</span></div></div>
+        <p id="router-readiness" class="empty" role="status"></p>
+        <form id="router-settings" class="backtest-form">
+          <label>Operating mode<select id="router-mode"><option value="free">Free only</option><option value="balanced">Balanced</option><option value="quality">Best quality</option></select></label>
+          <label>Automatic routing<input id="router-auto" type="checkbox"></label>
+          <label>Authorize paid models<input id="router-paid" type="checkbox"></label>
+          <label>Maximum attempts<input id="router-attempts" type="number" min="1" max="6" required></label>
+          <button class="primary">Save routing policy</button>
+        </form>
+        <div class="router-columns">
+          <section><h3>Provider priority</h3><ul id="router-priority" class="router-priority"></ul></section>
+          <section><h3>Agent preferences</h3><div id="router-preferences" class="router-preferences"></div></section>
+        </div>
+        <div class="panel-head"><h2>Registered models</h2><button id="router-refresh">Refresh status</button></div>
+        <form id="router-model-form" class="backtest-form">
+          <label>Provider<select id="router-provider"></select></label>
+          <label class="backtest-file">Model ID<input id="router-model" maxlength="160" list="router-discovered" required><datalist id="router-discovered"></datalist></label>
+          <button id="router-discover" type="button">Discover model IDs</button>
+          <label>Model tier<select id="router-tier"><option value="unverified">Unverified</option><option value="free">Verified free or local</option><option value="paid">Paid</option></select></label>
+          <label>Complex analysis<input id="router-complex" type="checkbox"></label><label>Native JSON mode<input id="router-json" type="checkbox"></label>
+          <label>Enabled<input id="router-enabled" type="checkbox" checked></label>
+          <label>Context tokens<input id="router-context" type="number" value="8192" min="1024" max="4000000" required></label>
+          <label>Local request cap per day<input id="router-daily" type="number" value="30" min="1" max="10000" required></label>
+          <label>Input USD / 1M tokens<input id="router-input" type="number" value="0" min="0" step="any"></label>
+          <label>Output USD / 1M tokens<input id="router-output" type="number" value="0" min="0" step="any"></label>
+          <button class="primary">Save model</button>
+        </form>
+        <p class="empty">Verify free eligibility for each model in the provider’s account console. A diagnostic sends a small request to an eligible free or local model.</p>
+        <div class="settings-actions engine-actions" id="router-actions"><button id="router-probe">Test automatic routing</button>
+          <button id="router-failover">Test backup route</button><button id="router-reset">Reset cooldowns</button><span id="router-message" role="status"></span></div>
+        <div id="router-models" class="table-scroll"></div>
+        <div class="panel-head"><h2>Assignments and routing history</h2><a href="#usage">Token and spend totals</a></div>
+        <div id="router-assignments" class="definition-list"></div><div id="router-history" class="table-scroll"></div>
+        <div class="panel-head"><h2>Local Ollama</h2><button id="router-ollama">Check this computer</button></div>
+        <div id="router-resources" class="definition-list"></div>
+        <p class="empty"><a href="https://ollama.com/download/windows" target="_blank" rel="noopener noreferrer">Install Ollama for Windows</a>. Use <code>ollama pull &lt;model&gt;</code> to install a model that fits available memory and disk space.</p>
+      </section>
+      <section class="panel" data-views="engine" hidden>
+        <div class="panel-head"><h2>Autonomous engine</h2><span id="engine-state" class="chip">—</span></div>
+        <div class="settings-actions engine-actions"><a href="#session">Open session controls</a>
+          <button data-engine-action="scanner">Pause scanner</button>
+          <button data-engine-action="reconnect">Reconnect market feed</button><span id="engine-message" role="status"></span></div>
+        <div id="engine-status" class="definition-list"></div>
+        <div class="panel-head"><h2>Engine and agent configuration</h2></div>
+        <form id="engine-form" class="backtest-form">
+          <label>Default provider<select id="engine-provider"></select></label>
+          <label>Scan interval (seconds)<input type="number" id="engine-interval" min="15" max="900" required></label>
+          <label>Minimum score<input type="number" id="engine-minimum" min="0" max="100" required></label>
+          <label>Shortlist<input type="number" id="engine-shortlist" min="1" max="5" required></label>
+          <label>Cooldown (seconds)<input type="number" id="engine-cooldown" min="60" max="3600" required></label>
+          <label>Agent deadline (seconds)<input type="number" id="engine-timeout" min="3" max="90" required></label>
+          <label>Paper slippage (bps)<input type="number" id="engine-paper-slippage" min="0" max="50" required value="5"></label>
+          <label>Paper impact (bps)<input type="number" id="engine-paper-impact" min="0" max="50" required value="5"></label>
+          <label>Daily candidate cap<input type="number" id="engine-max-reviews" min="1" max="100" required></label>
+          <label>Clarification rounds<input type="number" id="engine-clarifications" min="0" max="1" required></label>
+          <label class="backtest-file">External processing authorized for projected market metrics<input type="checkbox" id="engine-cloud-market"></label>
+          <label class="backtest-file">Cloud fallback for projected News and Critical Review in independent research<input type="checkbox" id="engine-cloud-research" disabled></label>
+          <label class="backtest-file">Use free cloud backup for independent research if local models fail<input type="checkbox" id="engine-research-backup" disabled></label>
+          <div class="backtest-file" id="engine-agents"></div>
+          <button class="primary">Save engine settings</button>
+        </form>
+        <div class="panel-head"><h2>Decision activity</h2></div><div id="engine-events" class="table-scroll"></div>
+      </section>
+      <section class="panel" data-views="system" hidden>
+        <div class="panel-head"><h2>System health</h2><button id="refresh-system">Refresh</button></div>
+        <div id="system-details" class="definition-list"></div>
+        <div class="panel-head"><h2>Audit activity</h2><input id="activity-search" aria-label="Filter audit activity" type="search" placeholder="Filter audit events"></div>
+        <div id="activity" class="table-scroll"></div>
+      </section>
+      <section class="panel" data-views="settings" hidden>
+        <div class="panel-head"><h2>Configuration centre</h2><span id="config-version" class="mono"></span></div>
+        <form id="settings-form">
+          <div class="panel-toolbar"><input id="settings-search" type="search" placeholder="Search settings" aria-label="Search settings"></div>
+          <div id="settings-fields"></div>
+          <div class="settings-actions"><button type="button" id="restore-defaults">Load defaults</button><button type="submit" class="primary" id="apply-settings" disabled>Save & apply</button><span id="settings-message" role="status"></span></div>
+        </form>
+        <div class="settings-actions">
+          <button type="button" id="settings-export">Export settings</button>
+          <button type="button" id="settings-import-button">Import settings</button>
+          <input id="settings-import" type="file" accept=".json,application/json" hidden>
+        </div>
+        <details class="coverage-note"><summary>Configuration history</summary><div id="settings-history"></div></details>
+        <details class="coverage-note"><summary>Integrations</summary><p><a href="#upstox">Upstox market data</a> · <a href="#providers">AI integrations</a> · <a href="#engine">Autonomous engine</a> · <a href="#intelligence-settings">Corporate Intelligence</a></p></details>
+      </section>
+      </div>
+    </main>
+  </div>
+  <footer class="statusbar"><span id="connection" role="status"><i></i>Connecting to backend</span><span id="scanner-state">Scanner status unavailable</span><span>SQLite · Local workspace</span><span id="bottom-feed">Upstox disconnected</span></footer>
+  <dialog id="palette"><form method="dialog"><div class="panel-head"><h2>Global search</h2><button aria-label="Close search">×</button></div></form>
+    <div class="palette-query"><input id="palette-search" type="search" aria-label="Search instruments and workspaces" placeholder="Symbol, company, ISIN or workspace" autocomplete="off" maxlength="80"><kbd>↑ ↓ · Enter</kbd></div>
+    <div id="palette-results"><section><h3>Instruments</h3><p id="palette-status" role="status"></p><div id="palette-instruments"></div><button id="palette-more" type="button" hidden>More results</button></section>
+      <section><h3>Workspaces</h3><div id="palette-workspaces"></div></section></div>
+  </dialog>
+  <dialog id="confirm"><form method="dialog"><div class="panel-head"><h2 id="confirm-title"></h2></div><p id="confirm-message"></p><div class="dialog-actions"><button value="cancel">Cancel</button><button value="confirm" class="primary">Confirm</button></div></form></dialog>
+  <dialog id="live-decision" class="decision-drawer" aria-labelledby="live-decision-heading"></dialog>
+  <div id="toast" role="status" hidden></div>
+</body>
+</html>

@@ -1,0 +1,167 @@
+"""Local API for Upstox market-data settings and allowlisted research queries."""
+
+from datetime import date
+import json
+import re
+from urllib.parse import quote
+
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse
+from pydantic import ValidationError
+from typing import Literal
+
+from backend.upstox import INDEX_KEYS, MarketError, MarketSettings, load_settings, market_day, store_settings
+
+KEY = re.compile(r"[A-Z0-9_]{2,20}\|[a-zA-Z0-9 ._&-]{1,60}\Z")
+FUNDAMENTALS = {"profile", "balance-sheet", "cash-flow", "income-statement",
+                "share-holdings", "key-ratios", "corporate-actions", "competitors"}
+
+
+def validate_key(value):
+    if not KEY.fullmatch(value):
+        raise HTTPException(422, "Enter a valid Upstox instrument key")
+    return value
+
+
+def localhost_settings(request):
+    host = request.headers.get("host", "")
+    origin = request.headers.get("origin")
+    if (request.url.hostname not in {"localhost", "127.0.0.1", "::1"}
+            or (origin and origin != f"{request.url.scheme}://{host}")
+            or request.headers.get("sec-fetch-site") == "cross-site"):
+        raise HTTPException(403, "Open settings on the local Nexus address")
+
+
+def upstox_router(market, current_store):
+    router = APIRouter(prefix="/api/upstox")
+
+    def settings():
+        return load_settings(current_store())
+
+    def current_status(value):
+        result = market.status(value)
+        with current_store().connect() as conn:
+            stamp = conn.execute("SELECT value FROM settings WHERE key='upstox_last_connection_test'").fetchone()
+        result["last_test"] = stamp[0] if stamp else None
+        return result
+
+    @router.get("/status")
+    def status(request: Request):
+        localhost_settings(request)
+        return JSONResponse(current_status(settings()), headers={"Cache-Control": "no-store"})
+
+    @router.put("/settings", include_in_schema=False)
+    async def save(request: Request):
+        localhost_settings(request)
+        if request.headers.get("content-type", "").partition(";")[0] != "application/json":
+            raise HTTPException(415, "JSON is required")
+        try:
+            buffer = bytearray()
+            async for chunk in request.stream():
+                buffer.extend(chunk)
+                if len(buffer) > 16000:
+                    raise ValueError
+            body = json.loads(buffer)
+            if not isinstance(body, dict):
+                raise ValueError
+            secret = body.pop("token", "").strip()
+            value = MarketSettings.model_validate({**body, "enabled": True})
+            if secret and (not 20 <= len(secret) <= 4096 or not secret.isascii() or any(ord(c) <= 32 for c in secret)):
+                raise ValueError
+            if value.created and (value.created > market_day() or (value.expires and value.created > value.expires)):
+                raise ValueError
+            if value.expires and value.expires < market_day():
+                raise ValueError
+        except (ValueError, TypeError, AttributeError, ValidationError):
+            raise HTTPException(422, "Invalid market credential or validity dates") from None
+        old = await run_in_threadpool(settings)
+        if not secret and (old.auth_type != value.auth_type or not market.secrets.path.is_file()):
+            raise HTTPException(422, "Enter a credential for the selected authentication type")
+        try:
+            if secret:
+                await run_in_threadpool(market.secrets.save, secret)
+            await run_in_threadpool(store_settings, current_store(), value, credential_replaced=bool(secret))
+        except OSError:
+            raise HTTPException(503, "Windows could not save the credential securely") from None
+        await market.change_connection(value)
+        return JSONResponse(current_status(value), headers={"Cache-Control": "no-store"})
+
+    @router.post("/test")
+    def test(request: Request):
+        localhost_settings(request)
+        result = market.test_connection(settings())
+        current_store().set_setting("upstox_last_connection_test", result["checked_at"])
+        return result
+
+    @router.post("/connection/{action}")
+    async def connection(action: Literal["reconnect", "disconnect"], request: Request):
+        localhost_settings(request)
+        value = (await run_in_threadpool(settings)).model_copy(update={"enabled": action == "reconnect"})
+        if value.enabled:
+            await run_in_threadpool(market.token, value)
+        await run_in_threadpool(store_settings, current_store(), value)
+        await market.change_connection(value)
+        return current_status(value)
+
+    @router.get("/instruments")
+    def instruments(exchange: Literal["NSE", "BSE"] = "NSE", q: str = Query("", max_length=60), page: int = Query(1, ge=1)):
+        search = q.casefold()
+        matches = [row for row in market.master(exchange) if not search or search in
+                   " ".join(str(row.get(key, "")) for key in ("trading_symbol", "name", "instrument_key")).casefold()]
+        return {"total": len(matches), "page": page, "rows": matches[(page - 1) * 50:page * 50]}
+
+    @router.get("/data/{dataset}")
+    def data(dataset: str, request: Request, key: str = INDEX_KEYS["NIFTY 50"], symbol: str | None = None,
+             expiry: date | None = None, day: date | None = None, exchange: Literal["NSE", "BSE"] = "NSE",
+             page: int = Query(1, ge=1, le=100), quantity: int = Query(1, ge=1, le=10000),
+             price: float = Query(1, gt=0, le=1000000), side: Literal["BUY", "SELL"] = "BUY",
+             product: Literal["D", "I"] = "D"):
+        localhost_settings(request)
+        config = settings()
+        if symbol:
+            key = market.symbol_key(config, symbol)
+        validate_key(key)
+        params = None
+        if dataset in {"quotes", "ltp"}:
+            path = "/v3/market-quote/" + dataset
+            params = {"instrument_key": key}
+        elif dataset in FUNDAMENTALS:
+            isin = key.partition("|")[2]
+            if not re.fullmatch(r"IN[A-Z0-9]{10}", isin):
+                raise HTTPException(422, "This endpoint requires an equity ISIN")
+            path = f"/v2/fundamentals/{quote(isin, safe='')}/{dataset}"
+            if dataset in {"balance-sheet", "cash-flow", "income-statement"}:
+                params = {"type": "consolidated", "fs": "true"}
+                if dataset == "income-statement":
+                    params["time_period"] = "yearly"
+        elif dataset == "news":
+            path = "/v2/news"
+            params = {"category": "instrument_keys", "instrument_keys": key, "page_number": page}
+        elif dataset in {"chain", "contract"}:
+            path = "/v2/option/" + dataset
+            params = {"instrument_key": key}
+            if dataset == "chain" and expiry is None:
+                raise HTTPException(422, "Option chain requires an expiry date")
+            if expiry:
+                params["expiry_date"] = expiry.isoformat()
+        elif dataset in {"fii", "dii"}:
+            path = "/v2/market/" + dataset
+            params = {"data_type": "NSE_EQ|CASH", "interval": "1D"}
+        elif dataset in {"status", "timings", "holidays"}:
+            suffix = {"status": "/" + exchange, "timings": "/" + str(day or market_day()), "holidays": ""}
+            path = "/v2/market/" + dataset + suffix[dataset]
+        elif dataset == "brokerage":
+            path = "/v2/charges/brokerage"
+            params = {"instrument_token": key, "quantity": quantity, "price": price,
+                      "product": product, "transaction_type": side}
+        elif dataset == "funds-margin":
+            if not config.static_ip_registered:
+                raise HTTPException(403, "Account access requires a registered static IP")
+            path = "/v3/user/get-funds-and-margin"
+        else:
+            raise HTTPException(404, "Unknown read-only dataset")
+        result = market.get(config, path, params)
+        return JSONResponse({"source": "UPSTOX", "data": result}, headers={"Cache-Control": "no-store"})
+
+    return router

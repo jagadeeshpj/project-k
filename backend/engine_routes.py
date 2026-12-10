@@ -1,0 +1,305 @@
+import asyncio
+import ctypes
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+from typing import Literal
+
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import JSONResponse
+from fastapi.concurrency import run_in_threadpool
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from backend.ai_providers import ENDPOINTS, ProviderConfig, ProviderError, config_for, endpoint_for, local_inference
+from backend.ai_router import RouterSettings, settings_for
+from backend.engine import ROLES, EngineConfig, engine_config, local_evidence_required, save_engine
+from backend.lifecycle import active_session
+from backend.upstox_routes import localhost_settings
+
+
+class RouterProbe(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    agent: Literal["Momentum", "News", "Fundamental Research", "Quantitative", "Critical Review"] = "News"
+    model: str | None = Field(None, max_length=185)
+    skip_primary: bool = False
+
+
+class DiagnosticReply(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    verdict: Literal["CHECKED"]
+    references: list[Literal["test"]] = Field(min_length=1, max_length=1)
+
+
+def local_resources(path):
+    class Memory(ctypes.Structure):
+        _fields_ = [("length", ctypes.c_uint32), ("load", ctypes.c_uint32)] + [
+            (name, ctypes.c_uint64) for name in ("total", "available", "page", "page_available", "virtual", "virtual_available", "extended")]
+
+    memory = Memory(length=ctypes.sizeof(Memory))
+    measured = os.name == "nt" and ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(memory))
+    gpus = []
+    if os.name == "nt":
+        try:
+            response = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                "ConvertTo-Json -InputObject @((Get-CimInstance Win32_VideoController).Name) -Compress"],
+                capture_output=True, timeout=3, creationflags=subprocess.CREATE_NO_WINDOW, check=True)
+            gpus = [name for name in json.loads(response.stdout) if isinstance(name, str)]
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError):
+            pass
+    return {"logical_cpus": os.cpu_count(), "disk_free": shutil.disk_usage(Path(path).resolve().parent).free,
+            "ram_total": memory.total if measured else None, "ram_available": memory.available if measured else None,
+            "memory_load": memory.load if measured else None, "gpu_adapters": gpus}
+
+
+def engine_router(engine, providers, current_store, ai_router):
+    router = APIRouter(prefix="/api")
+
+    @router.get("/engine")
+    def engine_status(request: Request):
+        localhost_settings(request)
+        return engine.status(current_store())
+
+    @router.put("/engine")
+    def configure_engine(config: EngineConfig, request: Request):
+        localhost_settings(request)
+        try:
+            save_engine(current_store(), config)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from None
+        return engine.status(current_store())
+
+    @router.get("/providers")
+    def provider_list(request: Request):
+        localhost_settings(request)
+        store = current_store()
+        return JSONResponse({name: {
+            "settings": config_for(store, name).model_dump(), "default_endpoint": endpoint,
+            "credential_saved": providers.secret(name).path.is_file(),
+            "health": providers.health.get(name, {"status": "UNTESTED"}), "usage": providers.usage(store, name),
+        } for name, endpoint in ENDPOINTS.items()}, headers={"Cache-Control": "no-store"})
+
+    def verify_name(name):
+        if name not in ENDPOINTS:
+            raise HTTPException(404, "Unknown AI provider")
+
+    @router.put("/providers/{name}", include_in_schema=False)
+    async def provider_save(name: str, request: Request):
+        localhost_settings(request)
+        verify_name(name)
+        if request.headers.get("content-type", "").partition(";")[0] != "application/json":
+            raise HTTPException(415, "JSON is required")
+        store = current_store()
+        previous = config_for(store, name).model_dump()
+        prior_endpoint = previous["endpoint"]
+        try:
+            buffer = bytearray()
+            async for chunk in request.stream():
+                buffer.extend(chunk)
+                if len(buffer) > 16000:
+                    raise ValueError
+            body = json.loads(buffer)
+            if not isinstance(body, dict):
+                raise ValueError
+            token = body.pop("token", "")
+            if not isinstance(token, str):
+                raise HTTPException(422, "Enter the API key as text")
+            token = token.strip()
+            if token and (len(token) > 4096 or not token.isascii() or any(ord(char) <= 32 for char in token)):
+                raise HTTPException(422, "The API key must contain only printable ASCII characters with no spaces")
+            defaults = ProviderConfig().model_dump()
+            for field, value in body.items():
+                if field in {"timeout", "daily_requests", "daily_tokens", "monthly_tokens", "input_usd_per_million", "output_usd_per_million", "concurrency"} and value in (None, ""):
+                    value = defaults[field]
+                previous[field] = value
+            config = ProviderConfig.model_validate(previous)
+            if config.enabled or config.endpoint:
+                config.endpoint = endpoint_for(name, config)
+            if name == "gemini":
+                config.model = config.model.removeprefix("models/")
+            if token and (token == config.model or token in config.endpoint):
+                raise HTTPException(422, "Enter the credential only in the API key field")
+        except ValidationError as error:
+            fields = ProviderConfig.model_fields
+            messages = [f"{entry['loc'][0].replace('_', ' ')}: {entry['msg']}" for entry in error.errors(include_input=False)
+                        if entry["loc"] and entry["loc"][0] in fields]
+            raise HTTPException(422, "; ".join(messages) or "Unrecognized provider setting") from None
+        except ProviderError as error:
+            raise HTTPException(422, str(error)) from None
+        except (ValueError, TypeError):
+            raise HTTPException(422, "Provider settings must be a JSON object within 16 KB") from None
+        try:
+            if token:
+                providers.secret(name).save(token)
+            with store.connect() as conn:
+                conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES (?,?)",
+                             ("ai_provider:" + name, config.model_dump_json()))
+                store.audit("provider_settings_applied", {"provider": name, "enabled": config.enabled}, conn)
+                if token or config.endpoint != prior_endpoint:
+                    conn.execute("DELETE FROM ai_router_circuits WHERE provider=?", (name,))
+        except OSError:
+            raise HTTPException(503, "Windows could not save the AI credential securely") from None
+        if token or config.endpoint != prior_endpoint:
+            providers.health.pop(name, None)
+        return {"saved": True}
+
+    @router.delete("/providers/{name}/credential")
+    def provider_remove(name: str, request: Request):
+        localhost_settings(request)
+        verify_name(name)
+        try:
+            providers.secret(name).path.unlink(missing_ok=True)
+        except OSError:
+            raise HTTPException(503, "Windows could not remove the AI credential") from None
+        current_store().audit("provider_credential_removed", {"provider": name})
+        return {"removed": True}
+
+    @router.post("/providers/{name}/test")
+    async def provider_test(name: str, request: Request):
+        localhost_settings(request)
+        verify_name(name)
+        try:
+            catalog = await providers.catalog(name, config_for(current_store(), name))
+        except ProviderError as error:
+            raise HTTPException(502, str(error)) from None
+        return {"models": [item["id"] for item in catalog], "catalog": catalog, "health": providers.health[name]}
+
+    @router.get("/ai-router")
+    def router_status(request: Request):
+        localhost_settings(request)
+        return ai_router.status(current_store())
+
+    @router.get("/ai-router/readiness")
+    async def router_readiness(request: Request):
+        localhost_settings(request)
+        store = current_store()
+        config = settings_for(store)
+        policy = engine_config(store)
+        session = active_session(store)
+        installed = set()
+        reachable = False
+        try:
+            async with asyncio.timeout(1.5):
+                models = await providers.installed_models(config_for(store, "ollama"), refresh=True)
+                installed = {row["name"] for row in models}
+                reachable = True
+        except (TimeoutError, ProviderError):
+            pass
+
+        compatible = config_for(store, "compatible")
+        local_backup = set()
+        if compatible.enabled and local_inference("compatible", compatible) and "compatible" not in config.providers_disabled and any(
+                profile.enabled and profile.provider == "compatible" for profile in config.profiles):
+            try:
+                async with asyncio.timeout(1.5):
+                    local_backup = set(await providers.models("compatible", compatible))
+            except (TimeoutError, ProviderError):
+                pass
+
+        blocked = []
+        eligible = set()
+        local = False
+        for role in ROLES:
+            local_only = local_evidence_required(policy, role, independent=True)
+            provider = policy.agent_providers.get(role, policy.provider)
+            preferred = policy.agent_models.get(role) or config_for(store, provider).model
+            candidates = ai_router.ranked(store, role, 1024, session=session, local_only=local_only,
+                                          preferred=f"{provider}/{preferred}" if preferred else None,
+                                          free_backup_only=policy.research_cloud_backup)
+            usable = []
+            for route in candidates:
+                profile = route.profile
+                if profile.provider == "ollama" and profile.model not in installed:
+                    continue
+                if profile.provider == "compatible" and local_inference(profile.provider, route.config) and profile.model not in local_backup:
+                    continue
+                if profile.provider not in {"ollama", "compatible"} and not providers.secret(profile.provider).path.is_file():
+                    continue
+                model = (profile.provider, profile.model)
+                usable.append(model)
+                eligible.add(model)
+                local = local or local_inference(profile.provider, route.config)
+            if not usable:
+                if local_only:
+                    reason = "Requires local inference. Enable a capable Ollama or loopback-compatible model, or review the external evidence permissions."
+                elif not config.profiles:
+                    reason = "Register a model and confirm its provider and pricing eligibility."
+                else:
+                    reason = "No eligible route with available credentials, model capabilities and quota."
+                blocked.append({"agent": role, "reason": reason})
+        suggestion = ("Register a free Gemini or Groq profile for permitted cloud evidence. Enable Ollama and register a local model for restricted evidence."
+                      if not config.profiles else "Check the listed specialist routes in AI Router." if blocked else
+                      "All specialists have a configured route. Each run still checks evidence and provider responses.")
+        return JSONResponse({"eligible_models": len(eligible), "registered_models": len(config.profiles),
+                             "can_run_full_research": bool(eligible) and not blocked, "agents_blocked": blocked,
+                             "suggestion": suggestion, "local_inference_available": local, "ollama_reachable": reachable},
+                            headers={"Cache-Control": "no-store"})
+
+    @router.put("/ai-router")
+    def save_router(config: RouterSettings, request: Request):
+        localhost_settings(request)
+        store = current_store()
+        with store.connect() as conn:
+            conn.execute("INSERT OR REPLACE INTO settings VALUES('ai_router',?)", (config.model_dump_json(),))
+            store.audit("ai_routing_settings_applied", {"mode": config.mode, "paid": config.paid_authorized,
+                                                       "models": len(config.profiles)}, conn)
+        return config
+
+    @router.post("/ai-router/reset")
+    def reset_circuits(request: Request):
+        localhost_settings(request)
+        store = current_store()
+        with store.connect() as conn:
+            conn.execute("DELETE FROM ai_router_circuits")
+            store.audit("ai_router_circuits_reset", {}, conn)
+        return {"reset": True}
+
+    @router.post("/ai-router/test")
+    async def test_router(probe: RouterProbe, request: Request):
+        localhost_settings(request)
+        store = current_store()
+
+        def validate(raw):
+            value = json.loads(raw)
+            if value != {"verdict": "CHECKED", "references": ["test"]}:
+                raise ValueError("Invalid diagnostic response")
+            return value
+
+        exclude = None
+        if probe.skip_primary:
+            choices = ai_router.ranked(store, probe.agent, 1024, diagnostic=True)
+            if len(choices) < 2:
+                raise HTTPException(409, "Configure two eligible free or local models to test the backup route")
+            first = choices[0].profile
+            exclude = f"{first.provider}/{first.model}"
+        try:
+            _, route = await ai_router.complete(store, probe.agent,
+                'Return only this JSON object exactly: {"verdict":"CHECKED","references":["test"]}.',
+                {"symbol": "ROUTER_TEST"}, validate, diagnostic=True, only=probe.model, exclude=exclude,
+                max_tokens=128, output_schema=DiagnosticReply.model_json_schema())
+        except ProviderError as error:
+            raise HTTPException(409, str(error)) from None
+        return {"route": route, "excluded_primary": exclude}
+
+    @router.get("/ai-router/ollama")
+    async def ollama_status(request: Request):
+        localhost_settings(request)
+        store = current_store()
+        config = config_for(store, "ollama")
+        resources = await run_in_threadpool(local_resources, store.path)
+        status = {"host": resources, "installed": [], "loaded": [], "running": False}
+        try:
+            async with asyncio.timeout(4):
+                installed = await providers.installed_models(config, refresh=True)
+                status.update(running=True, installed=installed)
+                running = await providers.request("ollama", config, "/api/ps", native=True)
+                status["loaded"] = [{key: item.get(key) for key in ("name", "size", "size_vram", "context_length")}
+                                    for item in running.get("models", [])[:20] if isinstance(item, dict)]
+        except (TimeoutError, ProviderError) as error:
+            status["error"] = str(error) or "Local Ollama did not respond within four seconds"
+        capacity = resources["ram_available"] or 0
+        status["fits_available_memory"] = [item["name"] for item in status["installed"] if item["size"] * 1.5 <= capacity]
+        return status
+
+    return router

@@ -1,0 +1,221 @@
+"""Universe policy, durable market coverage and subscription priorities."""
+
+from hashlib import sha256
+from heapq import nsmallest
+import json
+import re
+from time import time
+from typing import Literal
+
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from backend.lifecycle import UNIVERSE_SYMBOL, day_key
+from backend.upstox import load_settings
+from backend.upstox_routes import localhost_settings
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS discovery_catalog (
+    instrument_key TEXT PRIMARY KEY, symbol TEXT NOT NULL, exchange TEXT NOT NULL, eligible INTEGER NOT NULL,
+    active INTEGER NOT NULL, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS discovery_visits (
+    day TEXT NOT NULL, instrument_key TEXT NOT NULL, symbol TEXT NOT NULL, ordinal INTEGER NOT NULL,
+    observed INTEGER NOT NULL, quote TEXT, reason TEXT, PRIMARY KEY(day,instrument_key)
+);
+CREATE INDEX IF NOT EXISTS discovery_visits_day ON discovery_visits(day,ordinal);
+CREATE TABLE IF NOT EXISTS discovery_checkpoints (
+    day TEXT PRIMARY KEY, ordinal INTEGER NOT NULL, batch TEXT NOT NULL, completed_at INTEGER, next_at INTEGER,
+    updated INTEGER NOT NULL, eligible INTEGER NOT NULL, policy TEXT NOT NULL, observed_seconds REAL NOT NULL DEFAULT 0
+);
+"""
+
+
+class DiscoveryPolicy(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    exchange: Literal["BOTH", "NSE", "BSE"] = "BOTH"
+    sector: str = Field("", max_length=100)
+    watchlist_id: int | None = Field(None, ge=1)
+    min_price: float = Field(0, ge=0, le=1_000_000, allow_inf_nan=False)
+    max_price: float | None = Field(None, gt=0, le=1_000_000, allow_inf_nan=False)
+    min_turnover: int = Field(500_000, ge=0, le=10**12)
+    min_change_pct: float | None = Field(None, ge=-100, le=100, allow_inf_nan=False)
+    horizon: Literal["trading", "long_term"] = "trading"
+
+    @model_validator(mode="after")
+    def range(self):
+        if self.max_price is not None and self.max_price < self.min_price:
+            raise ValueError("Maximum price must be at least the minimum price")
+        return self
+
+
+class Focus(BaseModel):
+    symbol: str = Field(max_length=54, pattern="^" + UNIVERSE_SYMBOL.pattern.removesuffix(r"\Z") + "$")
+
+
+def policy_for(conn):
+    record = conn.execute("SELECT value FROM settings WHERE key='market_discovery_policy'").fetchone()
+    return DiscoveryPolicy.model_validate_json(record[0]) if record else DiscoveryPolicy()
+
+
+def roster(conn, catalog, policy):
+    sectors = dict(conn.execute("SELECT instrument_key,sector FROM instrument_sectors")) if policy.sector else {}
+    allowed = {row[0] for row in conn.execute("SELECT instrument_key FROM watchlist_members WHERE watchlist_id=?", (policy.watchlist_id,))}
+    return {symbol: item for symbol, item in catalog.items()
+            if (policy.exchange == "BOTH" or item["instrument_key"].startswith(policy.exchange + "_EQ|"))
+            and (not policy.sector or (item.get("sector") or sectors.get(item["instrument_key"]) or "").casefold() == policy.sector.casefold())
+            and (policy.watchlist_id is None or item["instrument_key"] in allowed)}
+
+
+def primary_listings(catalog, exchange="BOTH"):
+    """Choose one eligible venue per ISIN while retaining all listings for discovery."""
+    by_issuer = {}
+    for symbol, item in catalog.items():
+        key = item["instrument_key"]
+        venue, _, isin = key.partition("|")
+        if not item.get("autonomous_eligible", True) or exchange != "BOTH" and venue != exchange + "_EQ":
+            continue
+        issuer = isin if re.fullmatch(r"IN[A-Z0-9]{10}", isin) else key
+        current = by_issuer.get(issuer)
+        if not current or (venue != "NSE_EQ", key, symbol) < current:
+            by_issuer[issuer] = (venue != "NSE_EQ", key, symbol)
+    return {item[1] for item in by_issuer.values()}
+
+
+UNAVAILABLE_REASONS = {"Quote unavailable": "API_QUOTE_MISSING", "Quote price or timestamp unavailable": "INVALID_PRICE_OR_LTT"}
+
+
+def quote_state(fetched, traded, volume, now, reason=None, ttl=60):
+    if fetched is None or traded is None or reason in UNAVAILABLE_REASONS:
+        return "UNAVAILABLE"
+    if not -5 <= now - fetched <= ttl:
+        return "FEED_STALE"
+    if volume == 0 or not -5 <= now - traded <= 60:
+        return "ILLIQUID_NO_RECENT_TRADE"
+    return "ACTIVE"
+
+
+def next_batch(conn, catalog, day, limit):
+    order = dict(conn.execute("SELECT instrument_key,ordinal FROM discovery_visits WHERE day=?", (day,)))
+    unseen = [symbol for symbol, item in catalog.items() if item["instrument_key"] not in order]
+    if unseen:
+        # Stable day-specific order prioritizes unseen listings without favouring alphabetical order.
+        return nsmallest(limit, unseen, key=lambda symbol: sha256(f"{day}:{catalog[symbol]['instrument_key']}".encode()).digest())
+    return nsmallest(limit, catalog, key=lambda symbol: order[catalog[symbol]["instrument_key"]])
+
+
+def filter_quote(policy, quote, reason):
+    if reason or not quote:
+        return reason
+    if quote["price"] < policy.min_price or policy.max_price is not None and quote["price"] > policy.max_price:
+        return "Price outside discovery range"
+    if quote["turnover"] < policy.min_turnover:
+        return "Turnover below discovery threshold"
+    if policy.min_change_pct is not None and quote["change_pct"] < policy.min_change_pct:
+        return "Momentum below discovery threshold"
+    if policy.horizon == "long_term":
+        return "Long-term policy · research only"
+    return None
+
+
+def synchronize(conn, catalog, day):
+    conn.execute("UPDATE discovery_catalog SET active=0 WHERE active=1")
+    conn.executemany("""INSERT INTO discovery_catalog VALUES(?,?,?,?,1,?,?)
+        ON CONFLICT(instrument_key) DO UPDATE SET symbol=excluded.symbol,exchange=excluded.exchange,
+        eligible=excluded.eligible,active=1,last_seen=excluded.last_seen""",
+        [(item["instrument_key"], symbol, item["instrument_key"].split("_", 1)[0],
+          int(item.get("autonomous_eligible", True)), day, day) for symbol, item in catalog.items()])
+
+
+def coverage(conn, market, now=None):
+    now = int(time()) if now is None else int(now)
+    today = day_key(now)
+    record = conn.execute("SELECT * FROM discovery_checkpoints WHERE day=?", (today,)).fetchone()
+    totals = conn.execute("""SELECT COUNT(*),COUNT(DISTINCT substr(instrument_key,instr(instrument_key,'|')+1))
+                            FROM discovery_catalog WHERE active=1""").fetchone()
+    policy = policy_for(conn)
+    known = {row["symbol"]: dict(row) for row in conn.execute("SELECT symbol,instrument_key,eligible AS autonomous_eligible FROM discovery_catalog WHERE active=1")}
+    with market.lock:
+        known.update(market.catalog)
+        subscribed = len([name for name in market.subscribed if name in known])
+        priority = dict(getattr(market, "stream_reasons", {}))
+        changes = list(getattr(market, "subscription_changes", []))
+        venue_status = [market.segments.get(venue + "_EQ") for venue in ("NSE", "BSE")
+                        if policy.exchange in (venue, "BOTH")]
+    selected = roster(conn, known, policy)
+    execution = primary_listings(selected, policy.exchange)
+    counts = dict.fromkeys(("ACTIVE", "ILLIQUID_NO_RECENT_TRADE", "FEED_STALE", "UNAVAILABLE"), 0)
+    candidates = 0
+    unavailable_reasons = {}
+    eligible = {item["instrument_key"] for item in selected.values()}
+    checkpoint = record or conn.execute("SELECT * FROM discovery_checkpoints WHERE updated>0 ORDER BY day DESC LIMIT 1").fetchone()
+    snapshot_day = checkpoint["day"] if checkpoint else today
+    for row in conn.execute("""SELECT instrument_key, reason, quote->>'trade_time' AS traded, quote->>'volume' AS volume,
+                    CASE WHEN quote IS NOT NULL THEN COALESCE(quote->>'fetched_at',observed) END AS fetched
+                    FROM discovery_visits WHERE day=?""", (snapshot_day,)):
+        if row["instrument_key"] not in eligible:
+            continue
+        state = quote_state(row["fetched"], row["traded"], row["volume"], now, row["reason"])
+        counts[state] += 1
+        candidates += int(state == "ACTIVE" and row["reason"] is None and row["instrument_key"] in execution)
+        if state == "UNAVAILABLE":
+            reason = UNAVAILABLE_REASONS.get(row["reason"], "NO_VALID_SNAPSHOT")
+            unavailable_reasons[reason] = unavailable_reasons.get(reason, 0) + 1
+    visited = sum(counts.values())
+    limit = len(eligible)
+    remaining = max(0, limit - visited)
+    pace = visited / record["observed_seconds"] if record and record["observed_seconds"] and visited else None
+    completed = conn.execute("SELECT MAX(completed_at) FROM discovery_checkpoints").fetchone()[0]
+    session = conn.execute("SELECT state FROM trading_sessions WHERE state IN ('ACTIVE','PAUSED','WIND_DOWN','ENDING') ORDER BY started DESC LIMIT 1").fetchone()
+    market_phase = "MARKET_OPEN" if "NORMAL_OPEN" in venue_status else "MARKET_CLOSED" if all(venue_status) else "MARKET_STATUS_UNKNOWN"
+    session_phase = session[0] if session else "SESSION_IDLE"
+    fresh, illiquid, feed_stale, unavailable = counts.values()
+    return {"day": today, "universe": totals[0] or len(known), "companies": totals[1] or None,
+            "eligible": limit, "subscribed": subscribed, "scanned": visited, "unscanned": remaining,
+            "coverage_pct": round(100 * visited / limit, 2) if limit else None, "fresh": fresh, "stale": illiquid + feed_stale,
+            "unavailable": unavailable, "candidates": candidates, "batch": json.loads(record["batch"]) if record else [],
+            "total_catalogue_listings": totals[0] or len(known), "eligible_tradable_universe": len(execution),
+            "unique_listings_attempted": visited, "quotes_fetched_ok": fresh + illiquid,
+            "quotes_fresh_active": fresh, "quotes_illiquid_no_recent_trade": illiquid, "quotes_feed_stale": feed_stale,
+            "quotes_unavailable": unavailable, "unavailable_reasons": unavailable_reasons,
+            "ws_subscribed_count": subscribed, "executable_candidates_count": candidates if market_phase == "MARKET_OPEN" else 0,
+            "market_phase": market_phase, "session_phase": session_phase, "snapshot_at": checkpoint["updated"] if checkpoint else None,
+            "snapshot_day": snapshot_day,
+            "last_full_at": completed, "next_rotation": record["next_at"] if record else None,
+            "estimated_seconds": round(remaining / pace) if pace else None,
+            "watchlists": conn.execute("SELECT COUNT(*) FROM watchlists").fetchone()[0],
+            "positions": conn.execute("SELECT COUNT(*) FROM positions").fetchone()[0], "subscription_reasons": priority,
+            "subscription_changes": changes}
+
+
+def discovery_router(current_store, market):
+    router = APIRouter(prefix="/api/discovery")
+
+    @router.get("")
+    def status(request: Request):
+        localhost_settings(request)
+        store = current_store()
+        with store.connect() as conn:
+            return {"policy": policy_for(conn), "coverage": coverage(conn, market),
+                    "watchlists": [dict(row) for row in conn.execute("SELECT id,name FROM watchlists ORDER BY name")],
+                    "quota": market.status(load_settings(store))["read_budget"]}
+
+    @router.put("/policy")
+    def save(body: DiscoveryPolicy, request: Request):
+        localhost_settings(request)
+        store = current_store()
+        with store.connect() as conn:
+            if body.watchlist_id and not conn.execute("SELECT 1 FROM watchlists WHERE id=?", (body.watchlist_id,)).fetchone():
+                raise HTTPException(422, "Select an existing watchlist")
+            conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES ('market_discovery_policy',?)", (body.model_dump_json(),))
+            store.audit("discovery_policy_saved", body.model_dump(mode="json"), conn)
+        return body
+
+    @router.post("/focus")
+    def focus(body: Focus, request: Request):
+        localhost_settings(request)
+        market.symbol_key(load_settings(current_store()), body.symbol)
+        market.focus_instrument(body.symbol)
+        return {"focused": body.symbol}
+
+    return router

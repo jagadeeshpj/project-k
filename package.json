@@ -1,0 +1,12 @@
+{
+  "private": true,
+  "scripts": {
+    "test:e2e": "node tests/terminal.e2e.mjs"
+  },
+  "dependencies": {
+    "lightweight-charts": "5.3.0"
+  },
+  "devDependencies": {
+    "playwright": "1.65.2"
+  }
+}

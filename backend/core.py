@@ -1,0 +1,623 @@
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
+from math import isfinite
+from pathlib import Path
+from time import perf_counter
+from typing import Literal
+from uuid import uuid4
+
+from backend.intelligence import SCHEMA as INTEL_SCHEMA, held as intelligence_hold
+from backend.activity import SCHEMA as ACTIVITY_SCHEMA, project_audit
+from backend.cash_equity_costs import (LEGACY_FEE_RATE, SCHEMA as FILL_COST_SCHEMA, Charges, PaperTerms, affordable_shares,
+                                       brokerage_for, legacy_charges, paper_charges, record_paper_cost, stored_terms, target_envelope)
+from backend.execution_trace import SCHEMA as TRACE_SCHEMA, managed_candidate, record_stage
+from backend.lifecycle import (SCHEMA as LIFECYCLE_SCHEMA, active as open_session, day_key, entry_cutoff,
+                               guard_entry, guard_manual_order, guard_order_window, intraday_positions_to_close, liquidation_cutoff,
+                               migration, paise, round_div, settings_of)
+
+SCHEMA_VERSION = 14
+
+INSTRUMENTS = {
+    "RELIANCE": {"price": 2980.0, "volume_ratio": 1.8, "change_pct": 1.3},
+    "TCS": {"price": 4125.0, "volume_ratio": 1.1, "change_pct": -0.2},
+    "INFY": {"price": 1850.0, "volume_ratio": 2.1, "change_pct": 2.4},
+    "HDFCBANK": {"price": 1710.0, "volume_ratio": 1.4, "change_pct": 0.8},
+    "ICICIBANK": {"price": 1360.0, "volume_ratio": 2.3, "change_pct": 1.9},
+}
+FEE_RATE = LEGACY_FEE_RATE
+PAPER_BUY_CAP = 2500
+STARTING_CAPITAL = 10000
+
+
+def momentum_score(quote: dict) -> float:
+    raw = 50 + quote["change_pct"] * 15 + (quote["volume_ratio"] - 1) * 20
+    return round(max(0, min(100, raw)), 1)
+
+
+def utcnow() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+class ClosingConnection(sqlite3.Connection):
+    def __exit__(self, *args):
+        try:
+            return super().__exit__(*args)
+        finally:
+            self.close()
+
+
+class Store:
+    def __init__(self, path: str | None = None):
+        db_path = Path(path or os.getenv("NEXUS_DATABASE_PATH", "data/nexus.db"))
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.path = str(db_path)
+        if self.needs_backup(db_path):
+            from backend.recovery import DatabaseLock, backup, index_backups
+
+            with DatabaseLock(self.path):
+                if self.needs_backup(db_path):
+                    backup(self.path, keep=max(7, len(index_backups(self.path)) + 1), label=f"pre-schema-{SCHEMA_VERSION}")
+                    self.init()
+                    return
+        self.init()
+
+    @staticmethod
+    def needs_backup(path):
+        if not path.is_file() or path.stat().st_size == 0:
+            return False
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+            return (conn.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION
+                    and conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='orders'").fetchone() is not None)
+
+    def connect(self):
+        conn = sqlite3.connect(self.path, factory=ClosingConnection, timeout=10)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA synchronous=FULL")
+        return conn
+
+    def init(self):
+        from backend.candle_cache import SCHEMA as CANDLE_CACHE_SCHEMA
+        from backend.holdings import SCHEMA as HOLDINGS_SCHEMA
+        from backend.setup_score import SCHEMA as SETUP_SCHEMA
+        from backend.watchlists import SCHEMA as WATCHLIST_SCHEMA
+        from backend.trade_plan import SCHEMA as TRADE_PLAN_SCHEMA
+        from backend.rotation import SCHEMA as ROTATION_SCHEMA
+        from backend.portfolio_tools import JOURNAL_SCHEMA
+        from backend.exchange_archive import SCHEMA as ARCHIVE_SCHEMA
+        from backend.discovery_policy import SCHEMA as DISCOVERY_SCHEMA
+        from backend.buddy import SCHEMA as BUDDY_SCHEMA
+        from backend.market_intelligence import SCHEMA as MARKET_SCHEMA
+        from backend.research_state import FEATURE_SCHEMA, JOB_SCHEMA, SCHEMA as RESEARCH_SCHEMA
+        from backend.walkforward import SCHEMA as STRATEGY_SCHEMA
+        with self.connect() as c:
+            c.execute("PRAGMA journal_mode=WAL")
+            c.executescript("""
+            CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS positions (symbol TEXT PRIMARY KEY, quantity INTEGER NOT NULL, average_price REAL NOT NULL, updated_at TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT NOT NULL, side TEXT NOT NULL, quantity INTEGER NOT NULL, price REAL NOT NULL, fee REAL NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS order_requests (request_id TEXT PRIMARY KEY, order_id INTEGER NOT NULL REFERENCES orders(id));
+            CREATE TABLE IF NOT EXISTS ai_usage (id INTEGER PRIMARY KEY AUTOINCREMENT, provider TEXT NOT NULL, day TEXT NOT NULL, tokens INTEGER NOT NULL, cost REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS managed_positions (symbol TEXT PRIMARY KEY, stop REAL NOT NULL, target REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS decisions (id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT NOT NULL, score REAL NOT NULL, action TEXT NOT NULL, reports TEXT NOT NULL, created_at TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, event TEXT NOT NULL, detail TEXT NOT NULL, created_at TEXT NOT NULL);
+            """)
+            c.executescript(INTEL_SCHEMA)
+            c.executescript(LIFECYCLE_SCHEMA)
+            c.execute("BEGIN IMMEDIATE")
+            migration(c)
+            if c.execute("PRAGMA user_version").fetchone()[0] < 2:
+                for statement in (ACTIVITY_SCHEMA + MARKET_SCHEMA).split(";"):
+                    if statement.strip():
+                        c.execute(statement)
+                c.execute("PRAGMA user_version=2")
+            if c.execute("PRAGMA user_version").fetchone()[0] < 3:
+                for statement in STRATEGY_SCHEMA.split(";"):
+                    if statement.strip():
+                        c.execute(statement)
+                c.execute("PRAGMA user_version=3")
+            if c.execute("PRAGMA user_version").fetchone()[0] < 4:
+                for statement in RESEARCH_SCHEMA.split(";"):
+                    if statement.strip():
+                        c.execute(statement)
+                c.execute("PRAGMA user_version=4")
+            if c.execute("PRAGMA user_version").fetchone()[0] < 5:
+                for statement in FEATURE_SCHEMA.split(";"):
+                    if statement.strip():
+                        c.execute(statement)
+                c.execute("PRAGMA user_version=5")
+            if c.execute("PRAGMA user_version").fetchone()[0] < 6:
+                for statement in JOB_SCHEMA.split(";"):
+                    if statement.strip():
+                        c.execute(statement)
+                if "dispatched_at" not in {column["name"] for column in c.execute("PRAGMA table_info(research_ai_requests)")}:
+                    c.execute("ALTER TABLE research_ai_requests ADD COLUMN dispatched_at INTEGER")
+                c.execute("PRAGMA user_version=6")
+            if c.execute("PRAGMA user_version").fetchone()[0] < 7:
+                for statement in HOLDINGS_SCHEMA.split(";"):
+                    if statement.strip():
+                        c.execute(statement)
+                c.execute("PRAGMA user_version=7")
+            if c.execute("PRAGMA user_version").fetchone()[0] < 8:
+                for statement in (FILL_COST_SCHEMA + TRACE_SCHEMA).split(";"):
+                    if statement.strip():
+                        c.execute(statement)
+                c.execute("PRAGMA user_version=8")
+            if c.execute("PRAGMA user_version").fetchone()[0] < 9:
+                c.execute(SETUP_SCHEMA)
+                c.execute("PRAGMA user_version=9")
+            if c.execute("PRAGMA user_version").fetchone()[0] < 10:
+                for statement in (WATCHLIST_SCHEMA + TRADE_PLAN_SCHEMA + CANDLE_CACHE_SCHEMA).split(";"):
+                    if statement.strip():
+                        c.execute(statement)
+                c.execute("""CREATE TABLE IF NOT EXISTS paper_order_sizing (
+                    order_id INTEGER PRIMARY KEY REFERENCES orders(id), details TEXT NOT NULL
+                )""")
+                c.execute("PRAGMA user_version=10")
+            if c.execute("PRAGMA user_version").fetchone()[0] < 11:
+                for statement in (ROTATION_SCHEMA + JOURNAL_SCHEMA).split(";"):
+                    if statement.strip():
+                        c.execute(statement)
+                c.execute("PRAGMA user_version=11")
+            if c.execute("PRAGMA user_version").fetchone()[0] < 12:
+                for statement in ARCHIVE_SCHEMA.split(";"):
+                    if statement.strip():
+                        c.execute(statement)
+                c.execute("PRAGMA user_version=12")
+            if c.execute("PRAGMA user_version").fetchone()[0] < 13:
+                for statement in (DISCOVERY_SCHEMA + BUDDY_SCHEMA).split(";"):
+                    if statement.strip():
+                        c.execute(statement)
+                c.execute("PRAGMA user_version=13")
+            if c.execute("PRAGMA user_version").fetchone()[0] < 14:
+                if "dispatched_at" not in {row["name"] for row in c.execute("PRAGMA table_info(ai_requests)")}:
+                    c.execute("ALTER TABLE ai_requests ADD COLUMN dispatched_at INTEGER")
+                c.execute("PRAGMA user_version=14")
+            c.executemany("INSERT OR IGNORE INTO settings(key,value) VALUES (?,?)", [
+                ("cash", str(STARTING_CAPITAL)), ("emergency_stop", "false"), ("mode", "PAPER"),
+                ("shutdown_prepared", "false"),
+            ])
+
+    def setting(self, key: str) -> str:
+        with self.connect() as c:
+            return c.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()[0]
+
+    def set_setting(self, key: str, value: str) -> None:
+        with self.connect() as c:
+            c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES (?,?)", (key, value))
+
+    def audit(self, event: str, detail: dict, conn: sqlite3.Connection | None = None) -> None:
+        if conn is not None:
+            cursor = conn.execute("INSERT INTO audit_log(event,detail,created_at) VALUES (?,?,?)", (event, json.dumps(detail), utcnow()))
+            project_audit(conn, event, detail, cursor.lastrowid)
+            return
+        with self.connect() as c:
+            self.audit(event, detail, c)
+
+    def positions(self) -> list[dict]:
+        with self.connect() as c:
+            return [dict(r) for r in c.execute("SELECT * FROM positions ORDER BY symbol")]
+
+    def orders(self) -> list[dict]:
+        with self.connect() as c:
+            return [dict(r) for r in c.execute("SELECT * FROM orders ORDER BY id DESC LIMIT 50")]
+
+    def decisions(self) -> list[dict]:
+        with self.connect() as c:
+            return [{**dict(row), "reports": json.loads(row["reports"])} for row in c.execute(
+                "SELECT * FROM decisions ORDER BY id DESC LIMIT 50"
+            )]
+
+    def activity(self) -> list[dict]:
+        with self.connect() as c:
+            return [{**dict(row), "detail": json.loads(row["detail"])} for row in c.execute(
+                "SELECT * FROM audit_log ORDER BY id DESC LIMIT 25"
+            )]
+
+
+@dataclass
+class AgentReport:
+    agent: str
+    score: float
+    verdict: Literal["BUY", "HOLD", "REJECT"]
+    rationale: str
+    source: str
+    duration_ms: float
+
+
+def analyse(symbol: str) -> list[AgentReport]:
+    quote = INSTRUMENTS[symbol]
+    checks = {
+        "Momentum": lambda: (momentum_score(quote), "Price change and relative volume"),
+        "News": lambda: (0, "No verified news provider is connected"),
+        "Fundamental Research": lambda: (0, "Verified company financials are unavailable"),
+        "Quantitative": lambda: (min(90, 45 + quote["volume_ratio"] * 18), "Relative volume confirmation"),
+        "Critical Review": lambda: (65 if quote["change_pct"] > 0 else 40, "Positive price-change check"),
+    }
+
+    def run(agent):
+        start = perf_counter()
+        score, reason = checks[agent]()
+        verdict = "BUY" if score >= 60 else "HOLD" if score >= 45 else "REJECT"
+        source = "Unavailable" if agent in {"News", "Fundamental Research"} else "Simulation quote"
+        return AgentReport(agent, round(score, 1), verdict, reason, source, round((perf_counter() - start) * 1000, 3))
+
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        return list(pool.map(run, checks))
+
+
+def consensus(symbol: str, store: Store) -> dict:
+    reports = analyse(symbol)
+    score = round(sum(r.score for r in reports) / len(reports), 1)
+    buys = sum(r.verdict == "BUY" for r in reports)
+    action = "BUY" if buys == len(reports) and score >= 60 else "HOLD"
+    payload = {"symbol": symbol, "score": score, "action": action, "reports": [asdict(r) for r in reports], "created_at": utcnow()}
+    with store.connect() as c:
+        cursor = c.execute("INSERT INTO decisions(symbol,score,action,reports,created_at) VALUES (?,?,?,?,?)", (symbol, score, action, json.dumps(payload["reports"]), payload["created_at"]))
+        payload["id"] = cursor.lastrowid
+        store.audit("decision_created", {"symbol": symbol, "action": action, "score": score}, c)
+    return payload
+
+
+class RiskEngine:
+    def validate(self, conn: sqlite3.Connection, symbol: str, side: str, quantity: int, price: float, *, protective=False,
+                 fees=None) -> tuple[bool, str]:
+        if not protective and conn.execute("SELECT value FROM settings WHERE key='emergency_stop'").fetchone()[0] == "true": return False, "Emergency stop is active"
+        if not symbol or len(symbol) > 80: return False, "Instrument is not eligible"
+        if side not in {"BUY", "SELL"}: return False, "Invalid side"
+        if quantity <= 0 or quantity > 10000: return False, "Quantity must be between 1 and 10,000"
+        if not isfinite(price) or price <= 0: return False, "Invalid price"
+        position = conn.execute("SELECT quantity FROM positions WHERE symbol=?", (symbol,)).fetchone()
+        if side == "BUY":
+            gross = paise(price) * quantity
+            cost = gross + (legacy_charges(gross).total if fees is None else fees)
+            if cost > paise(conn.execute("SELECT value FROM settings WHERE key='cash'").fetchone()[0]): return False, "Insufficient paper cash"
+            if cost > PAPER_BUY_CAP * 100: return False, "Per-trade risk cap of ₹2,500 exceeded"
+        elif not position or position["quantity"] < quantity: return False, "Cannot sell more than held quantity"
+        return True, "Approved"
+
+
+def size_managed_buy(conn, session, config, ticks, stop_ticks, volume, terms, day, *, rotation=None, requested=None):
+    from backend.rotation import cash_reserved
+
+    if type(volume) is not int or volume <= 0:
+        raise ValueError("Verified intraday volume is required for position sizing")
+    if not 0 < stop_ticks < ticks:
+        raise ValueError("No valid protective stop for position sizing")
+    cash = paise(conn.execute("SELECT value FROM settings WHERE key='cash'").fetchone()[0])
+    committed = conn.execute("SELECT COALESCE(SUM(cost_paise),0) FROM positions").fetchone()[0]
+    realized = conn.execute("SELECT COALESCE(SUM(realized_paise),0) FROM orders WHERE trading_day=?",
+                            (session["trading_day"],)).fetchone()[0]
+    open_loss = 0
+    for row in conn.execute("""SELECT symbol,quantity,cost_paise,stop FROM positions JOIN managed_positions USING(symbol)"""):
+        stop_value = row["quantity"] * paise(row["stop"])
+        open_loss += max(0, row["cost_paise"] - stop_value)
+        if stop_value > 0:
+            open_loss += paper_charges(conn, stored_terms(conn, row["symbol"]), day, "SELL", stop_value).total
+    reserved = cash_reserved(conn, rotation["id"] if rotation else None)
+    available = min(cash, config.capital_rupees * 100 - committed) - reserved
+    if rotation:
+        available = min(available, rotation["reserved_paise"])
+    buying_power = min(available, PAPER_BUY_CAP * 100)
+    daily_headroom = config.max_daily_loss_rupees * 100 + min(realized, 0) - open_loss
+    loss_budget = min(config.max_position_risk_rupees * 100, daily_headroom, available // 100)
+    maximum = min(volume // 1000, 10_000)
+    safe_cap = affordable_shares(buying_power, ticks, lambda gross: paper_charges(conn, terms, day, "BUY", gross), maximum=maximum)
+    # Treat entry and stop-side fees as an additional use of the same loss budget.
+    def stop_fees(gross):
+        units = gross // (ticks - stop_ticks)
+        entry = paper_charges(conn, terms, day, "BUY", units * ticks)
+        exit_fee = paper_charges(conn, terms, day, "SELL", units * stop_ticks)
+        return Charges(legacy=entry.total + exit_fee.total)
+    quantity = affordable_shares(loss_budget, ticks - stop_ticks, stop_fees, maximum=safe_cap)
+    if quantity < 1:
+        raise ValueError("One share exceeds the remaining capital, stop-risk or participation limit")
+    if requested is not None:
+        if not 1 <= requested <= quantity:
+            raise ValueError("Rotation quantities exceed independently calculated protection or capital limits")
+        quantity = requested
+    settlement = ticks * quantity
+    distance = ticks - stop_ticks
+    return {"sizing_method": "risk_based", "entry_paise": ticks, "stop_paise": stop_ticks,
+            "stop_distance_paise": distance, "estimated_stop_loss_paise": quantity * distance + stop_fees(quantity * distance).total,
+            "loss_budget_paise": loss_budget, "quantity": quantity, "gross_paise": settlement,
+            "settlement_paise": settlement + paper_charges(conn, terms, day, "BUY", settlement).total}
+
+
+def paper_order_terms(conn, symbol, instrument, *, managed=False, session=None):
+    if conn.execute("SELECT 1 FROM positions WHERE symbol=?", (symbol,)).fetchone():
+        return stored_terms(conn, symbol)
+    if not instrument:
+        return None
+    product = "intraday" if managed and session and settings_of(session).end_policy == "close_intraday" else "delivery"
+    return PaperTerms(**instrument.model_dump(), product=product, plan=brokerage_for(conn))
+
+
+def precheck_paper_costs(store, session, symbol, instrument, mark, spread_bps, *, replacement_budget=None):
+    config = settings_of(session)
+    with store.connect() as conn:
+        if conn.execute("SELECT 1 FROM positions WHERE symbol=?", (symbol,)).fetchone():
+            return {"conclusion": "WAIT", "reason": "A paper position is already open for this instrument"}
+        terms = paper_order_terms(conn, symbol, instrument, managed=True, session=session)
+        cash = paise(conn.execute("SELECT value FROM settings WHERE key='cash'").fetchone()[0])
+        committed = conn.execute("SELECT COALESCE(SUM(cost_paise),0) FROM positions").fetchone()[0]
+        budget = (min(cash, config.capital_rupees * 100 - committed, PAPER_BUY_CAP * 100)
+                  if replacement_budget is None else min(replacement_budget, PAPER_BUY_CAP * 100))
+        day = day_key()
+        return target_envelope(budget, mark, round_div(mark * 104, 100), spread_bps,
+                               lambda side, gross: paper_charges(conn, terms, day, side, gross))
+
+
+def execute(store: Store, symbol: str, side: str, quantity: int | None, price: float, request_id: str | None = None,
+            *, managed: tuple[float, float] | None = None, protective=False, issuer=None,
+            session_id=None, liquidation=False, require_manual_authorization=False, sizing_volume=None, instrument=None,
+            quote_observed_at=None, trade_plan_id=None, require_trade_plan=False, execution_book=None) -> dict:
+    if not isfinite(price) or price <= 0:
+        raise ValueError("Invalid price")
+    request_id = request_id or str(uuid4())
+    ticks = paise(price)
+    if ticks <= 0:
+        raise ValueError("Invalid price")
+    if quantity is None and (not managed or side != "BUY" or protective or require_manual_authorization):
+        raise ValueError("Automatic sizing applies only to managed paper buys")
+    try:
+        return commit_paper_order(store, symbol, side, quantity, ticks, request_id, managed,
+                                  protective, issuer, session_id, liquidation, require_manual_authorization, sizing_volume, instrument,
+                                  quote_observed_at, trade_plan_id, require_trade_plan, execution_book)
+    except ValueError as error:
+        if quantity is None:
+            raise
+        with store.connect() as conn:
+            session = open_session(conn)
+            recorded = conn.execute("""INSERT OR IGNORE INTO execution_intents(id,session_id,symbol,side,quantity,price_paise,created,state)
+                            VALUES(?,?,?,?,?,?,unixepoch(),'REJECTED')""",
+                         (request_id, session["id"] if session else None, symbol, side, quantity, ticks))
+            if recorded.rowcount:
+                conn.execute("INSERT INTO paper_order_rejections VALUES(?,?)", (request_id, str(error)[:300]))
+        raise
+
+
+def commit_paper_order(store, symbol, side, quantity, ticks, request_id, managed, protective, issuer,
+                       session_id, liquidation, require_manual_authorization, sizing_volume, instrument, quote_observed_at,
+                       trade_plan_id, require_trade_plan, execution_book=None):
+    with store.connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        return commit_paper_fill(store, c, symbol, side, quantity, ticks, request_id, managed=managed,
+                                 protective=protective, issuer=issuer, session_id=session_id, liquidation=liquidation,
+                                 require_manual_authorization=require_manual_authorization, sizing_volume=sizing_volume,
+                                 instrument=instrument, quote_observed_at=quote_observed_at,
+                                 trade_plan_id=trade_plan_id, require_trade_plan=require_trade_plan, execution_book=execution_book)
+
+
+def commit_paper_fill(store, c, symbol, side, quantity, ticks, request_id, *, managed=None, protective=False,
+                      issuer=None, session_id=None, liquidation=False, require_manual_authorization=False,
+                      sizing_volume=None, instrument=None, quote_observed_at=None, trade_plan_id=None,
+                      require_trade_plan=False, rotation=None, approved_quote_paise=None, execution_book=None):
+    """Write a simulated fill inside the caller's immediate SQLite transaction."""
+    from backend.rotation import guard_book
+
+    price = ticks / 100
+    if request_id is not None:
+        prior = c.execute(
+            "SELECT orders.* FROM order_requests JOIN orders ON orders.id=order_requests.order_id WHERE request_id=?",
+            (request_id,),
+        ).fetchone()
+        if prior is not None:
+            if (symbol, side) != (prior["symbol"], prior["side"]) or quantity is not None and quantity != prior["quantity"]:
+                raise ValueError("Order request ID already used for a different order")
+            result = {key: prior[key] for key in ("id", "symbol", "side", "quantity", "price", "fee", "status")}
+            recorded_sizing = c.execute("SELECT details FROM paper_order_sizing WHERE order_id=?", (prior["id"],)).fetchone()
+            if recorded_sizing:
+                result["sizing"] = json.loads(recorded_sizing[0])
+            return result
+    if c.execute("SELECT 1 FROM execution_intents WHERE id=?", (request_id,)).fetchone():
+        raise ValueError("Order intent was already recorded without a fill")
+    session = open_session(c)
+    now_exact = c.execute("SELECT unixepoch('subsec')").fetchone()[0]
+    if quote_observed_at is not None and not -5 <= now_exact - quote_observed_at <= (45 if managed else 60):
+        raise ValueError("Market observation expired before the paper order transaction")
+    now = int(now_exact)
+    day = day_key(now)
+    policy = c.execute("SELECT stop,target FROM managed_positions WHERE symbol=?", (symbol,)).fetchone()
+    held = c.execute("SELECT quantity,cost_paise FROM positions WHERE symbol=?", (symbol,)).fetchone()
+    accepted_plan = None
+    if require_manual_authorization:
+        guard_manual_order(c, session, symbol, side, now)
+        if policy and side == "SELL":
+            owner = c.execute("SELECT origin FROM paper_position_terms WHERE symbol=?", (symbol,)).fetchone()
+            if not owner or owner[0] != "MANUAL":
+                raise ValueError("This managed paper position can only exit through its existing protection or authorized wind-down")
+    if liquidation and (not session or session["id"] != session_id or now < liquidation_cutoff(session) or not protective
+                        or symbol not in intraday_positions_to_close(c, session)):
+        raise ValueError("No authorized session liquidation")
+    trigger_price = price
+    if protective and execution_book is not None:
+        if not 0 <= now_exact - execution_book["fetched_at"] <= 5:
+            raise ValueError("Executable protective bid expired before the ledger transaction")
+        trigger_price = execution_book["trigger_paise"] / 100
+    if protective and (not policy or side != "SELL" or not held or quantity != held[0]
+                       or not liquidation and policy["stop"] < trigger_price < policy["target"]):
+        raise ValueError("Protective exit requires a triggered managed position")
+    if managed and (side != "BUY" or held or not 0 < managed[0] < price < managed[1]):
+        raise ValueError("Managed entries require a new position and valid protection levels")
+    terms = paper_order_terms(c, symbol, instrument, managed=bool(managed) or require_trade_plan, session=session)
+    if require_trade_plan and side == "BUY":
+        from backend.trade_plan import verified_plan
+        accepted_plan = verified_plan(c, trade_plan_id, session, symbol, ticks, quantity, now, terms)
+        if held:
+            raise ValueError("A protected manual entry requires a new position")
+        if intelligence_hold(c, symbol, instrument.isin if instrument else None):
+            raise ValueError("Corporate intelligence compliance hold pending review")
+    sizing = None
+    if quantity is None or rotation and side == "BUY":
+        config = guard_order_window(session, session_id, symbol, now)
+        stop = paise(managed[0])
+        if execution_book is not None:
+            from backend.cash_equity_costs import adverse_price
+
+            if not 0 <= now_exact - execution_book["fetched_at"] <= 5 or execution_book["ask_quantity"] < 1:
+                raise ValueError("Executable ask depth is unavailable or expired")
+            sizing_volume = min(sizing_volume, execution_book["ask_quantity"] * 1000)
+            friction = {"spread_bps": execution_book["spread_bps"], "slippage_bps": execution_book.get("slippage_bps", 5),
+                        "impact_bps": execution_book.get("impact_bps", 5)}
+            stop = adverse_price(stop, "SELL", **friction)
+        sizing = size_managed_buy(c, session, config, ticks, stop, sizing_volume, terms, day,
+                                  rotation=rotation, requested=quantity)
+        quantity = sizing["quantity"]
+        if execution_book is not None:
+            from backend.trade_plan import price_economics
+
+            target = adverse_price(paise(managed[1]), "SELL", **friction)
+            *_, net_loss, net_reward, ratio = price_economics(c, terms, day, ticks, stop, target, quantity)
+            if target <= ticks or net_reward * 2 < net_loss * 3:
+                raise ValueError("Net reward-to-risk below 1.5 after estimated execution costs and charges")
+            sizing.update(net_reward_paise=net_reward, net_risk_paise=net_loss, net_reward_risk=float(ratio),
+                          modeled_stop_fill_paise=stop, modeled_target_fill_paise=target,
+                          observed_ask_paise=execution_book["ask_paise"], observed_ask_quantity=execution_book["ask_quantity"])
+    gross = ticks * quantity
+    if gross <= 0:
+        raise ValueError("Order quantity must be positive")
+    fees = paper_charges(c, terms, day, side, gross)
+    charge = fees.total
+    task_id = rotation["candidate"] if rotation and side == "BUY" else request_id
+    if managed:
+        if intelligence_hold(c, symbol, issuer):
+            raise ValueError("Corporate intelligence compliance hold pending review")
+        guard_entry(c, session_id, symbol, gross + charge, now=now, rotation_id=rotation["id"] if rotation else None)
+        task = c.execute("SELECT session_id,state,expires,lease_until FROM research_tasks WHERE id=?", (task_id,)).fetchone()
+        if task and (task["session_id"] != session_id or task["state"] != "running"
+                     or task["expires"] <= now or task["lease_until"] <= now):
+            raise ValueError("Proposal has expired or the research lease ended")
+        if task:
+            from backend.lifecycle import reconcile
+            proposal = c.execute("""SELECT state,expires,execution_check_at,execution_price_paise FROM opportunity_records
+                                WHERE id=?""", (task_id,)).fetchone()
+            associated = c.execute("SELECT 1 FROM session_scan_state WHERE session_id=?", (session_id,)).fetchone()
+            if (associated or rotation) and (not proposal or proposal["state"] != "VALIDATED" or proposal["expires"] <= now
+                               or not 0 <= now - (proposal["execution_check_at"] or 0) <= 5
+                               or proposal["execution_price_paise"] != (approved_quote_paise if rotation else ticks)):
+                raise ValueError("Independent market validation is missing or expired")
+            if reconcile(c)["unresolved"]:
+                raise ValueError("Local order reconciliation is blocked")
+        elif rotation:
+            raise ValueError("Rotation replacement requires a current research task")
+        positions = c.execute("SELECT COUNT(*) FROM positions").fetchone()[0]
+        if positions >= 3:
+            raise ValueError("Autonomous portfolio exposure limit")
+    elif side == "BUY":
+        if session:
+            guard_entry(c, session["id"], symbol, gross + charge, now=now)
+        paused = c.execute("SELECT value FROM settings WHERE key='shutdown_prepared'").fetchone()
+        if paused and paused[0] == "true":
+            raise ValueError("New entries are locked for shutdown")
+    if policy and not protective and side == "BUY":
+        raise ValueError("A managed position cannot be increased manually")
+    ok, reason = RiskEngine().validate(c, symbol, side, quantity, price, protective=protective, fees=charge)
+    if not ok:
+        raise ValueError(reason)
+    guard_book(store, c, symbol, side, quantity, gross + charge, now, protective=protective, rotation=rotation)
+    cash = paise(c.execute("SELECT value FROM settings WHERE key='cash'").fetchone()[0])
+    if side == "SELL" and cash + gross < charge:
+        raise ValueError("Settlement charges exceed paper cash and proceeds")
+    old = held
+    realized = -charge
+    tracking = task_id if managed else managed_candidate(c, symbol) if protective else None
+    if managed:
+        record_stage(c, tracking, "SUBMISSION", {"price": price, "trade_time": quote_observed_at, "source": "PAPER_INTENT"})
+    if side == "BUY":
+        new_qty = quantity + (old[0] if old else 0)
+        cost = (old[1] if old else 0) + gross
+        c.execute("""INSERT INTO positions(symbol,quantity,average_price,updated_at,cost_paise) VALUES (?,?,?,?,?)
+                  ON CONFLICT(symbol) DO UPDATE SET quantity=excluded.quantity,average_price=excluded.average_price,
+                  updated_at=excluded.updated_at,cost_paise=excluded.cost_paise""",
+                  (symbol, new_qty, cost / new_qty / 100, utcnow(), cost))
+        if terms and not old:
+            c.execute("INSERT INTO paper_position_terms VALUES(?,?,?,?,?,?)", (symbol, terms.model_dump_json(),
+                      "AGENT" if managed else "MANUAL", "verified-momentum" if managed else None,
+                      session["id"] if session else None, now))
+        if managed:
+            c.execute("INSERT INTO managed_positions(symbol,stop,target) VALUES (?,?,?)", (symbol, *managed))
+        elif accepted_plan:
+            c.execute("INSERT INTO managed_positions(symbol,stop,target) VALUES (?,?,?)",
+                      (symbol, accepted_plan["stop_paise"] / 100, accepted_plan["target_paise"] / 100))
+        cash -= gross + charge
+    else:
+        new_qty = old[0] - quantity
+        exit_basis = round_div(old[1] * quantity, old[0])
+        realized += gross - exit_basis
+        if new_qty:
+            remaining = old[1] - exit_basis
+            c.execute("UPDATE positions SET quantity=?,average_price=?,cost_paise=?,updated_at=? WHERE symbol=?",
+                      (new_qty, remaining / new_qty / 100, remaining, utcnow(), symbol))
+        else:
+            c.execute("DELETE FROM positions WHERE symbol=?", (symbol,))
+            c.execute("DELETE FROM managed_positions WHERE symbol=?", (symbol,))
+        cash += gross - charge
+    c.execute("UPDATE settings SET value=? WHERE key='cash'", (f"{cash // 100}.{cash % 100:02d}",))
+    current_session = session["id"] if session else None
+    c.execute("""INSERT INTO orders(symbol,side,quantity,price,fee,status,created_at,price_paise,fee_paise,
+                 realized_paise,session_id,trading_day) VALUES (?,?,?,?,?,'FILLED',?,?,?,?,?,?)""",
+              (symbol, side, quantity, price, charge / 100, utcnow(), ticks, charge, realized, current_session, day))
+    order_id = c.execute("SELECT last_insert_rowid()").fetchone()[0]
+    if terms:
+        record_paper_cost(c, order_id, terms, day, fees)
+    if sizing:
+        c.execute("INSERT INTO paper_order_sizing VALUES (?,?)", (order_id, json.dumps(sizing)))
+    if tracking:
+        record_stage(c, tracking, "EXIT_FILL" if protective else "ENTRY_FILL", {"price": price, "source": "PAPER_FILL"})
+    c.execute("""INSERT INTO execution_intents(id,session_id,symbol,side,quantity,price_paise,created,state,order_id)
+                 VALUES (?,?,?,?,?,?,?,'FILLED',?)""", (request_id, current_session, symbol, side, quantity, ticks, now, order_id))
+    c.execute("UPDATE trading_days SET realized_paise=realized_paise+? WHERE trading_day=?", (realized, day))
+    if request_id is not None:
+        c.execute("INSERT INTO order_requests(request_id,order_id) VALUES (?,?)", (request_id, order_id))
+    if managed:
+        c.execute("INSERT INTO paper_entry_policies VALUES(?,?,?)", (order_id, paise(managed[0]), paise(managed[1])))
+        c.execute("UPDATE opportunity_records SET state='FILLED' WHERE id=?", (task_id,))
+    elif accepted_plan:
+        c.execute("INSERT INTO paper_entry_policies VALUES(?,?,?)", (order_id, accepted_plan["stop_paise"], accepted_plan["target_paise"]))
+        c.execute("UPDATE paper_trade_plans SET order_id=? WHERE id=?", (order_id, accepted_plan["id"]))
+    result = {"id": order_id, "symbol": symbol, "side": side, "quantity": quantity, "price": price, "fee": charge / 100, "status": "FILLED"}
+    if sizing:
+        result["sizing"] = sizing
+    trigger = "stop" if protective and not liquidation and trigger_price <= policy["stop"] else "target" if protective and not liquidation else None
+    store.audit("paper_order_filled", {**result, "trigger": trigger, "session_id": current_session, "remaining": new_qty}, c)
+    return result
+
+
+def snapshot(store: Store, quotes: dict | None = None) -> dict:
+    from backend.rotation import cash_reserved
+
+    with store.connect() as connection:
+        connection.execute("BEGIN")
+        settings = dict(connection.execute("SELECT key,value FROM settings WHERE key IN ('cash','mode','emergency_stop')").fetchall())
+        positions = [dict(row) for row in connection.execute("SELECT * FROM positions ORDER BY symbol")]
+        orders = [dict(row) for row in connection.execute("""SELECT o.*,c.product,c.charges,s.details AS sizing FROM orders o
+                  LEFT JOIN paper_fill_costs c ON c.order_id=o.id LEFT JOIN paper_order_sizing s ON s.order_id=o.id
+                  ORDER BY o.id DESC LIMIT 50""")]
+        totals = connection.execute("""SELECT COALESCE(SUM(realized_paise),0),COALESCE(SUM(fee_paise),0)
+                                    FROM orders WHERE status='FILLED'""").fetchone()
+        reserved = cash_reserved(connection)
+    for order in orders:
+        order["charges"] = json.loads(order["charges"]) if order["charges"] else {"legacy": order["fee_paise"]}
+        order["sizing"] = json.loads(order["sizing"]) if order["sizing"] else None
+    quotes = INSTRUMENTS if quotes is None else quotes
+    for position in positions:
+        tick = quotes.get(position["symbol"])
+        position["mark"] = tick["price"] if tick and tick.get("source", "SIMULATED") != "STALE" else None
+    market_value = (sum(p["quantity"] * p["mark"] for p in positions)
+                    if all(p["mark"] is not None for p in positions) else None)
+    cash = float(settings["cash"])
+    return {"mode": settings["mode"], "cash": round(cash, 2), "reserved_cash_paise": reserved,
+            "available_cash_paise": paise(cash) - reserved,
+            "market_value": round(market_value, 2) if market_value is not None else None,
+            "equity": round(cash + market_value, 2) if market_value is not None else None,
+            "realized_net_paise": totals[0], "realized_before_charges_paise": totals[0] + totals[1], "total_fees_paise": totals[1],
+            "emergency_stop": settings["emergency_stop"] == "true",
+            "positions": positions, "orders": orders, "quotes": quotes}
