@@ -170,11 +170,12 @@ def coverage(conn, market, now=None):
     market_phase = "MARKET_OPEN" if "NORMAL_OPEN" in venue_status else "MARKET_CLOSED" if all(venue_status) else "MARKET_STATUS_UNKNOWN"
     session_phase = session[0] if session else "SESSION_IDLE"
     fresh, illiquid, feed_stale, unavailable = counts.values()
-    return {"day": today, "universe": totals[0] or len(known), "companies": totals[1] or None,
+    universe = max(totals[0] or len(known), limit)  # eligible is drawn from `known` (DB catalogue plus live market catalogue), so the universe can never be smaller
+    return {"day": today, "universe": universe, "companies": totals[1] or None,
             "eligible": limit, "subscribed": subscribed, "scanned": visited, "unscanned": remaining,
             "coverage_pct": round(100 * visited / limit, 2) if limit else None, "fresh": fresh, "stale": illiquid + feed_stale,
             "unavailable": unavailable, "candidates": candidates, "batch": json.loads(record["batch"]) if record else [],
-            "total_catalogue_listings": totals[0] or len(known), "eligible_tradable_universe": len(execution),
+            "total_catalogue_listings": universe, "eligible_tradable_universe": len(execution),
             "unique_listings_attempted": visited, "quotes_fetched_ok": fresh + illiquid,
             "quotes_fresh_active": fresh, "quotes_illiquid_no_recent_trade": illiquid, "quotes_feed_stale": feed_stale,
             "quotes_unavailable": unavailable, "unavailable_reasons": unavailable_reasons,

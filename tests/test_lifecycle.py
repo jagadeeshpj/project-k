@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from backend import app as server
 from backend.ai_providers import ProviderConfig, ProviderError, Providers
+from tests.gate_helpers import seed_pass
 from backend.core import Store, execute
 from backend.lifecycle import (SessionSettings, active_session, authorize, cached, claim, enqueue, entry_cutoff,
                                finish_session, memories, reconcile, recover, remember, task_result, transition)
@@ -31,8 +32,9 @@ def test_authorization_wind_down_and_daily_losses_survive_multiple_sessions(stor
     with pytest.raises(ValueError, match="active session"):
         session(store)
     trade = str(uuid4())
-    fill = execute(store, "INFY", "BUY", 1, 100.05, trade, managed=(90, 120), session_id=first)
-    assert fill == execute(store, "INFY", "BUY", 1, 100.05, trade, managed=(90, 120), session_id=first)
+    seed_pass(store, "INFY", trade)  # seed: test bypasses engine evaluation
+    fill = execute(store, "INFY", "BUY", 1, 100.05, trade, issuer="INE000TEST01", managed=(90, 120), session_id=first)
+    assert fill == execute(store, "INFY", "BUY", 1, 100.05, trade, issuer="INE000TEST01", managed=(90, 120), session_id=first)
     assert sqlite3.connect(store.path).execute("PRAGMA journal_mode").fetchone()[0] == "wal"
     transition(store, first, "pause")
     execute(store, "INFY", "SELL", 1, 80, protective=True)
@@ -40,8 +42,8 @@ def test_authorization_wind_down_and_daily_losses_survive_multiple_sessions(stor
     assert finish_session(store) == first
     second = session(store, max_daily_loss_rupees=1)
     assert first != second
-    with pytest.raises(ValueError, match="Daily realized loss"):
-        execute(store, "INFY", "BUY", 1, 100, managed=(90, 120), session_id=second)
+    with pytest.raises(ValueError, match="daily loss limit"):
+        execute(store, "INFY", "BUY", 1, 100, issuer="INE000TEST01", managed=(90, 120), session_id=second)
     with store.connect() as conn:
         assert conn.execute("SELECT COUNT(*) FROM trading_days").fetchone()[0] == 1
         assert sum(row["realized_paise"] for row in store.orders()) == -2012
@@ -56,12 +58,12 @@ def test_stale_lease_and_winddown_block_new_entries(store):
     with store.connect() as conn:
         conn.execute("UPDATE research_tasks SET expires=unixepoch()-1 WHERE id=?", (intent["id"],))
     with pytest.raises(ValueError, match="Proposal has expired"):
-        execute(store, "INFY", "BUY", 1, 100, intent["id"], managed=(90, 120), session_id=identifier)
+        execute(store, "INFY", "BUY", 1, 100, intent["id"], issuer="INE000TEST01", managed=(90, 120), session_id=identifier)
     with store.connect() as conn:
         current = int(time())
         conn.execute("UPDATE trading_sessions SET ends=? WHERE id=?", (current + 30, identifier))
     with pytest.raises(ValueError, match="entry window has expired"):
-        execute(store, "INFY", "BUY", 1, 100, managed=(90, 120), session_id=identifier)
+        execute(store, "INFY", "BUY", 1, 100, issuer="INE000TEST01", managed=(90, 120), session_id=identifier)
     assert not store.orders()
 
 
@@ -141,6 +143,7 @@ def test_shutdown_stays_blocked_for_positions_then_verifies_backup(store, monkey
     monkeypatch.setenv("NEXUS_MARKET_MODE", "fixture")
     monkeypatch.setattr(server, "store", store)
     with TestClient(server.app, base_url="http://localhost") as client:
+        seed_pass(store, "INFY")
         client.post("/api/orders", json={"symbol": "INFY", "side": "BUY", "quantity": 1}).raise_for_status()
         assert client.post("/api/recovery/prepare").json()["shutdown"] == "BLOCKED"
         client.post("/api/orders", json={"symbol": "INFY", "side": "SELL", "quantity": 1}).raise_for_status()

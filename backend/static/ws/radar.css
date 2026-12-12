@@ -1,0 +1,15 @@
+/* radar: Opportunity Radar workspace (tokens only) */
+#ws-radar .radar-note { margin: 6px 0 0; color: var(--muted); font-size: 12px; }
+#ws-radar .radar-form { display: flex; flex-wrap: wrap; gap: var(--gap); align-items: center; }
+#ws-radar .radar-table .radar-row { cursor: pointer; }
+#ws-radar .radar-table td { overflow-wrap: anywhere; }
+#ws-radar .radar-actions { display: inline-flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+#ws-radar .radar-actions a { color: var(--accent); }
+#ws-radar .radar-sym, #ws-radar .radar-sort { background: none; border: 0; color: var(--text); font: inherit; font-weight: 600; cursor: pointer; padding: 0 2px; min-height: var(--target-min); }
+#ws-radar .radar-sort { color: inherit; text-transform: inherit; letter-spacing: inherit; }
+#ws-radar .radar-sym { color: var(--accent); }
+#ws-radar input[type="search"] { margin-bottom: var(--gap); width: min(100%, 320px); background: var(--raised); color: var(--text); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); padding: 0 8px; }
+#ws-radar .radar-form input { background: var(--raised); color: var(--text); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); padding: 0 8px; }
+#ws-radar button:not(.radar-sym):not(.radar-sort) { background: var(--raised); color: var(--text); border: 1px solid var(--control); border-radius: var(--radius-sm); padding: 0 10px; cursor: pointer; }
+#ws-radar .ws-primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+#ws-radar .pos { color: var(--pos); } #ws-radar .neg { color: var(--neg); }

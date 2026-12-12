@@ -21,8 +21,10 @@ from backend.execution_trace import SCHEMA as TRACE_SCHEMA, managed_candidate, r
 from backend.lifecycle import (SCHEMA as LIFECYCLE_SCHEMA, active as open_session, day_key, entry_cutoff,
                                guard_entry, guard_manual_order, guard_order_window, intraday_positions_to_close, liquidation_cutoff,
                                migration, paise, round_div, settings_of)
+from backend import daily_loss, strategy_book
+from backend.strategy_book import SCHEMA as STRATEGY_BOOK_SCHEMA
 
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 16
 
 INSTRUMENTS = {
     "RELIANCE": {"price": 2980.0, "volume_ratio": 1.8, "change_pct": 1.3},
@@ -111,6 +113,7 @@ class Store:
             """)
             c.executescript(INTEL_SCHEMA)
             c.executescript(LIFECYCLE_SCHEMA)
+            c.executescript(STRATEGY_BOOK_SCHEMA)
             c.execute("BEGIN IMMEDIATE")
             migration(c)
             if c.execute("PRAGMA user_version").fetchone()[0] < 2:
@@ -180,6 +183,18 @@ class Store:
                 if "dispatched_at" not in {row["name"] for row in c.execute("PRAGMA table_info(ai_requests)")}:
                     c.execute("ALTER TABLE ai_requests ADD COLUMN dispatched_at INTEGER")
                 c.execute("PRAGMA user_version=14")
+            if c.execute("PRAGMA user_version").fetchone()[0] < 15:
+                from backend.investor_gate import SCHEMA as INVESTOR_GATE_SCHEMA
+                for statement in INVESTOR_GATE_SCHEMA.split(";"):
+                    if statement.strip():
+                        c.execute(statement)
+                c.execute("PRAGMA user_version=15")
+            if c.execute("PRAGMA user_version").fetchone()[0] < 16:
+                from backend.real_ledger import SCHEMA as REAL_LEDGER_SCHEMA
+                for statement in REAL_LEDGER_SCHEMA.split(";"):
+                    if statement.strip():
+                        c.execute(statement)
+                c.execute("PRAGMA user_version=16")
             c.executemany("INSERT OR IGNORE INTO settings(key,value) VALUES (?,?)", [
                 ("cash", str(STARTING_CAPITAL)), ("emergency_stop", "false"), ("mode", "PAPER"),
                 ("shutdown_prepared", "false"),
@@ -284,7 +299,8 @@ class RiskEngine:
         return True, "Approved"
 
 
-def size_managed_buy(conn, session, config, ticks, stop_ticks, volume, terms, day, *, rotation=None, requested=None):
+def size_managed_buy(conn, session, config, ticks, stop_ticks, volume, terms, day, *, rotation=None, requested=None,
+                     strategy=None, marks=None):
     from backend.rotation import cash_reserved
 
     if type(volume) is not int or volume <= 0:
@@ -293,8 +309,8 @@ def size_managed_buy(conn, session, config, ticks, stop_ticks, volume, terms, da
         raise ValueError("No valid protective stop for position sizing")
     cash = paise(conn.execute("SELECT value FROM settings WHERE key='cash'").fetchone()[0])
     committed = conn.execute("SELECT COALESCE(SUM(cost_paise),0) FROM positions").fetchone()[0]
-    realized = conn.execute("SELECT COALESCE(SUM(realized_paise),0) FROM orders WHERE trading_day=?",
-                            (session["trading_day"],)).fetchone()[0]
+    # realized + unrealized - charges for the IST day; held symbols without a mark stay at their day basis
+    day_pnl = daily_loss.daily_pnl(conn, "paper", day, marks)["total"]
     open_loss = 0
     for row in conn.execute("""SELECT symbol,quantity,cost_paise,stop FROM positions JOIN managed_positions USING(symbol)"""):
         stop_value = row["quantity"] * paise(row["stop"])
@@ -305,9 +321,13 @@ def size_managed_buy(conn, session, config, ticks, stop_ticks, volume, terms, da
     available = min(cash, config.capital_rupees * 100 - committed) - reserved
     if rotation:
         available = min(available, rotation["reserved_paise"])
+    risk_cap = config.max_position_risk_rupees * 100
+    if strategy:  # per-strategy capital and per-trade risk only narrow the session limits
+        available = min(available, strategy_book.capital_room(conn, strategy))
+        risk_cap = min(risk_cap, strategy_book.load(conn).strategies[strategy].max_trade_risk_rupees * 100)
     buying_power = min(available, PAPER_BUY_CAP * 100)
-    daily_headroom = config.max_daily_loss_rupees * 100 + min(realized, 0) - open_loss
-    loss_budget = min(config.max_position_risk_rupees * 100, daily_headroom, available // 100)
+    daily_headroom = max(0, config.max_daily_loss_rupees * 100 + min(day_pnl, 0) - open_loss)
+    loss_budget = min(risk_cap, daily_headroom, available // 100)
     maximum = min(volume // 1000, 10_000)
     safe_cap = affordable_shares(buying_power, ticks, lambda gross: paper_charges(conn, terms, day, "BUY", gross), maximum=maximum)
     # Treat entry and stop-side fees as an additional use of the same loss budget.
@@ -331,12 +351,13 @@ def size_managed_buy(conn, session, config, ticks, stop_ticks, volume, terms, da
             "settlement_paise": settlement + paper_charges(conn, terms, day, "BUY", settlement).total}
 
 
-def paper_order_terms(conn, symbol, instrument, *, managed=False, session=None):
+def paper_order_terms(conn, symbol, instrument, *, managed=False, session=None, strategy=None):
     if conn.execute("SELECT 1 FROM positions WHERE symbol=?", (symbol,)).fetchone():
         return stored_terms(conn, symbol)
     if not instrument:
         return None
-    product = "intraday" if managed and session and settings_of(session).end_policy == "close_intraday" else "delivery"
+    product = ("intraday" if managed and strategy in (None, "intraday") and session
+               and settings_of(session).end_policy == "close_intraday" else "delivery")
     return PaperTerms(**instrument.model_dump(), product=product, plan=brokerage_for(conn))
 
 
@@ -355,10 +376,11 @@ def precheck_paper_costs(store, session, symbol, instrument, mark, spread_bps, *
                                lambda side, gross: paper_charges(conn, terms, day, side, gross))
 
 
+@daily_loss.persist_breach
 def execute(store: Store, symbol: str, side: str, quantity: int | None, price: float, request_id: str | None = None,
             *, managed: tuple[float, float] | None = None, protective=False, issuer=None,
             session_id=None, liquidation=False, require_manual_authorization=False, sizing_volume=None, instrument=None,
-            quote_observed_at=None, trade_plan_id=None, require_trade_plan=False, execution_book=None) -> dict:
+            quote_observed_at=None, trade_plan_id=None, require_trade_plan=False, execution_book=None, strategy=None) -> dict:
     if not isfinite(price) or price <= 0:
         raise ValueError("Invalid price")
     request_id = request_id or str(uuid4())
@@ -370,8 +392,11 @@ def execute(store: Store, symbol: str, side: str, quantity: int | None, price: f
     try:
         return commit_paper_order(store, symbol, side, quantity, ticks, request_id, managed,
                                   protective, issuer, session_id, liquidation, require_manual_authorization, sizing_volume, instrument,
-                                  quote_observed_at, trade_plan_id, require_trade_plan, execution_book)
+                                  quote_observed_at, trade_plan_id, require_trade_plan, execution_book, strategy)
     except ValueError as error:
+        if str(error).startswith("Investor gate:"):  # fresh connection: the commit transaction rolled back
+            store.audit("investor_gate_order_blocked", {"symbol": symbol, "side": side, "request_id": request_id,
+                                                        "reason": str(error)[:300]})
         if quantity is None:
             raise
         with store.connect() as conn:
@@ -386,20 +411,21 @@ def execute(store: Store, symbol: str, side: str, quantity: int | None, price: f
 
 def commit_paper_order(store, symbol, side, quantity, ticks, request_id, managed, protective, issuer,
                        session_id, liquidation, require_manual_authorization, sizing_volume, instrument, quote_observed_at,
-                       trade_plan_id, require_trade_plan, execution_book=None):
+                       trade_plan_id, require_trade_plan, execution_book=None, strategy=None):
     with store.connect() as c:
         c.execute("BEGIN IMMEDIATE")
         return commit_paper_fill(store, c, symbol, side, quantity, ticks, request_id, managed=managed,
                                  protective=protective, issuer=issuer, session_id=session_id, liquidation=liquidation,
                                  require_manual_authorization=require_manual_authorization, sizing_volume=sizing_volume,
                                  instrument=instrument, quote_observed_at=quote_observed_at,
-                                 trade_plan_id=trade_plan_id, require_trade_plan=require_trade_plan, execution_book=execution_book)
+                                 trade_plan_id=trade_plan_id, require_trade_plan=require_trade_plan, execution_book=execution_book,
+                                 strategy=strategy)
 
 
 def commit_paper_fill(store, c, symbol, side, quantity, ticks, request_id, *, managed=None, protective=False,
                       issuer=None, session_id=None, liquidation=False, require_manual_authorization=False,
                       sizing_volume=None, instrument=None, quote_observed_at=None, trade_plan_id=None,
-                      require_trade_plan=False, rotation=None, approved_quote_paise=None, execution_book=None):
+                      require_trade_plan=False, rotation=None, approved_quote_paise=None, execution_book=None, strategy=None):
     """Write a simulated fill inside the caller's immediate SQLite transaction."""
     from backend.rotation import guard_book
 
@@ -434,8 +460,11 @@ def commit_paper_fill(store, c, symbol, side, quantity, ticks, request_id, *, ma
             owner = c.execute("SELECT origin FROM paper_position_terms WHERE symbol=?", (symbol,)).fetchone()
             if not owner or owner[0] != "MANUAL":
                 raise ValueError("This managed paper position can only exit through its existing protection or authorized wind-down")
-    if liquidation and (not session or session["id"] != session_id or now < liquidation_cutoff(session) or not protective
-                        or symbol not in intraday_positions_to_close(c, session)):
+    if strategy is not None and (not managed or side != "BUY"):
+        raise ValueError("A strategy applies only to managed autonomous entries")
+    time_exit = liquidation and protective and symbol in strategy_book.time_exits_due(c, now)
+    if liquidation and not time_exit and (not session or session["id"] != session_id or now < liquidation_cutoff(session)
+                                          or not protective or symbol not in intraday_positions_to_close(c, session)):
         raise ValueError("No authorized session liquidation")
     trigger_price = price
     if protective and execution_book is not None:
@@ -447,7 +476,11 @@ def commit_paper_fill(store, c, symbol, side, quantity, ticks, request_id, *, ma
         raise ValueError("Protective exit requires a triggered managed position")
     if managed and (side != "BUY" or held or not 0 < managed[0] < price < managed[1]):
         raise ValueError("Managed entries require a new position and valid protection levels")
-    terms = paper_order_terms(c, symbol, instrument, managed=bool(managed) or require_trade_plan, session=session)
+    if side == "BUY" and not protective:  # every BUY path (manual, autonomous, rotation) passes here
+        verdict = daily_loss.check_buy(c, "paper", now, marks={symbol: ticks})
+        if not verdict["ok"]:
+            raise daily_loss.DailyLossBlocked(verdict)
+    terms = paper_order_terms(c, symbol, instrument, managed=bool(managed) or require_trade_plan, session=session, strategy=strategy)
     if require_trade_plan and side == "BUY":
         from backend.trade_plan import verified_plan
         accepted_plan = verified_plan(c, trade_plan_id, session, symbol, ticks, quantity, now, terms)
@@ -468,16 +501,18 @@ def commit_paper_fill(store, c, symbol, side, quantity, ticks, request_id, *, ma
             friction = {"spread_bps": execution_book["spread_bps"], "slippage_bps": execution_book.get("slippage_bps", 5),
                         "impact_bps": execution_book.get("impact_bps", 5)}
             stop = adverse_price(stop, "SELL", **friction)
+        held_marks = {**daily_loss.marks_for_holdings(c, "paper", now)[0], symbol: ticks}  # unrealized loss on every holding
         sizing = size_managed_buy(c, session, config, ticks, stop, sizing_volume, terms, day,
-                                  rotation=rotation, requested=quantity)
+                                  rotation=rotation, requested=quantity, strategy=strategy, marks=held_marks)
         quantity = sizing["quantity"]
         if execution_book is not None:
             from backend.trade_plan import price_economics
 
             target = adverse_price(paise(managed[1]), "SELL", **friction)
             *_, net_loss, net_reward, ratio = price_economics(c, terms, day, ticks, stop, target, quantity)
-            if target <= ticks or net_reward * 2 < net_loss * 3:
-                raise ValueError("Net reward-to-risk below 1.5 after estimated execution costs and charges")
+            floor = max(1.5, strategy_book.load(c).strategies[strategy].min_reward_risk) if strategy else 1.5
+            if target <= ticks or net_reward * 2 < net_loss * 3 or net_reward < net_loss * floor:
+                raise ValueError(f"Net reward-to-risk below {floor:g} after estimated execution costs and charges")
             sizing.update(net_reward_paise=net_reward, net_risk_paise=net_loss, net_reward_risk=float(ratio),
                           modeled_stop_fill_paise=stop, modeled_target_fill_paise=target,
                           observed_ask_paise=execution_book["ask_paise"], observed_ask_quantity=execution_book["ask_quantity"])
@@ -491,6 +526,10 @@ def commit_paper_fill(store, c, symbol, side, quantity, ticks, request_id, *, ma
         if intelligence_hold(c, symbol, issuer):
             raise ValueError("Corporate intelligence compliance hold pending review")
         guard_entry(c, session_id, symbol, gross + charge, now=now, rotation_id=rotation["id"] if rotation else None)
+        if strategy is not None:
+            limits = strategy_book.guard(c, strategy, gross + charge)
+            if quantity * (ticks - paise(managed[0])) > limits.max_trade_risk_rupees * 100:
+                raise ValueError(f"Strategy {strategy} per-trade risk limit exceeded")
         task = c.execute("SELECT session_id,state,expires,lease_until FROM research_tasks WHERE id=?", (task_id,)).fetchone()
         if task and (task["session_id"] != session_id or task["state"] != "running"
                      or task["expires"] <= now or task["lease_until"] <= now):
@@ -519,6 +558,9 @@ def commit_paper_fill(store, c, symbol, side, quantity, ticks, request_id, *, ma
             raise ValueError("New entries are locked for shutdown")
     if policy and not protective and side == "BUY":
         raise ValueError("A managed position cannot be increased manually")
+    from backend.investor_gate import require_investor_gate
+    require_investor_gate(c, symbol, side, protective=protective, autonomous=bool(managed) or rotation is not None, now=now,
+                          issuer=issuer, candidate_id=task_id if managed or rotation else None)
     ok, reason = RiskEngine().validate(c, symbol, side, quantity, price, protective=protective, fees=charge)
     if not ok:
         raise ValueError(reason)
@@ -544,6 +586,8 @@ def commit_paper_fill(store, c, symbol, side, quantity, ticks, request_id, *, ma
                       session["id"] if session else None, now))
         if managed:
             c.execute("INSERT INTO managed_positions(symbol,stop,target) VALUES (?,?,?)", (symbol, *managed))
+            if strategy is not None:
+                c.execute("INSERT INTO paper_position_strategy VALUES (?,?,?)", (symbol, strategy, now))
         elif accepted_plan:
             c.execute("INSERT INTO managed_positions(symbol,stop,target) VALUES (?,?,?)",
                       (symbol, accepted_plan["stop_paise"] / 100, accepted_plan["target_paise"] / 100))
@@ -559,6 +603,7 @@ def commit_paper_fill(store, c, symbol, side, quantity, ticks, request_id, *, ma
         else:
             c.execute("DELETE FROM positions WHERE symbol=?", (symbol,))
             c.execute("DELETE FROM managed_positions WHERE symbol=?", (symbol,))
+            c.execute("DELETE FROM paper_position_strategy WHERE symbol=?", (symbol,))
         cash += gross - charge
     c.execute("UPDATE settings SET value=? WHERE key='cash'", (f"{cash // 100}.{cash % 100:02d}",))
     current_session = session["id"] if session else None
@@ -587,6 +632,8 @@ def commit_paper_fill(store, c, symbol, side, quantity, ticks, request_id, *, ma
     if sizing:
         result["sizing"] = sizing
     trigger = "stop" if protective and not liquidation and trigger_price <= policy["stop"] else "target" if protective and not liquidation else None
+    if side == "SELL":  # a realized loss can breach the limit without any BUY attempt; keep that for the IST day
+        daily_loss.check_buy(c, "paper", now, marks={symbol: ticks}, record=True)
     store.audit("paper_order_filled", {**result, "trigger": trigger, "session_id": current_session, "remaining": new_qty}, c)
     return result
 

@@ -217,6 +217,8 @@ $("exchange-archive-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
   const submit = form.querySelector("button");
+  const report = form.elements.report.files[0];
+  if (!await window.nexusConfirm("Import exchange report", `Import ${report?.name ?? "this report"} into the ${form.elements.exchange.value} history?`)) return;
   submit.disabled = true;
   try {
     const response = await fetch(`/api/research/exchange-archive?exchange=${encodeURIComponent(form.elements.exchange.value)}`,

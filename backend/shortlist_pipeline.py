@@ -1,0 +1,842 @@
+"""Streaming five-stage shortlist pipeline (DS 7, 11). One scheduler for all modes (U5).
+
+Stage 1 features stream in chunks through an asyncio.Queue(maxsize=8) into the Stage-2 pool; promotions run Stage 3
+dossiers at once; passing AI-cutoff dossiers queue Stage-4 research (existing focused jobs, caps in the dispatcher);
+Stage 5 consolidates and publishes progressively. Nothing here creates orders, positions or decisions, and Stage 5 is
+only a hint to the engine. All SQLite work runs in the threadpool.
+"""
+import asyncio
+import hashlib
+import json
+import os
+import sqlite3
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
+from typing import Literal
+
+from fastapi.concurrency import run_in_threadpool
+
+from backend import activity
+from backend import shortlist_brain as brain
+from backend import shortlist_data as data
+from backend import shortlist_features as sf
+from backend import shortlist_rank as rank
+from backend import shortlist_store as sstore
+from backend import shortlist_triggers as trig
+from backend.lifecycle import IST
+from backend.market_intelligence import quote_data
+from backend.shortlist_config import current_window, load_settings, quotas, should_run
+from backend import shortlist_detail as detail
+from backend.shortlist_detail import build_dossier, default_sources, load_dossier, save_dossier
+from backend.shortlist_recovery import RESUMABLE, call, ensure_schema, mark_recovered
+from backend.shortlist_research import ResearchDispatcher
+from backend.shortlist_scheduler import AimdLane, ReadBudget, ShortlistScheduler, default_lanes
+from backend.shortlist_types import HORIZONS, Candidate, Priority
+from backend.upstox import INDEX_KEYS, MarketError
+
+HEARTBEAT_S = 30
+WAKE_EVERY_S = 60
+QUEUE_SIZE = 8
+INTRADAY_QUOTE_AGE_S = 60
+NEWS_LATE_WINDOW_S = 48 * 3600  # late official items older than this are not re-scanned
+NEWS_FLOOR = 65  # same floor intelligence uses: official filings (70) and risk topics (80) clear it, plain media (40) does not
+NEWS_WAITING_FOR = ["stage3_dossier", "stage4_research", "stage5_consolidation"]
+
+
+# ---------------------------------------------------------------- research boundary (T10 -> T11 contract)
+
+def research_view(row: dict | None) -> dict | None:
+    """Map a DONE shortlist_research row to the brain's research contract:
+    {status, approvals, objections, finding_id, fingerprint, completed_at, ref_close}.
+    Fields that collect() already provides pass through unchanged; older rows are derived with the research.py rule
+    (APPROVE without objections; Critical Review does not count when the investor gate is not PASS)."""
+    if not row or row.get("state") != "DONE" or not isinstance(row.get("outcome"), dict):
+        return None
+    o = row["outcome"]
+    reports = [r for r in o.get("reports") or [] if isinstance(r, dict)]
+    evidence = o.get("evidence") or {}
+    gate = evidence.get("investor_gate") if isinstance(evidence, dict) else None
+    gate_fails = isinstance(gate, dict) and gate.get("verdict") != "PASS"
+    approvals = len({r.get("agent", i) for i, r in enumerate(reports) if r.get("state") == "APPROVE"
+                     and not r.get("objections") and not (gate_fails and r.get("agent") == "Critical Review")})
+    market = evidence.get("market") if isinstance(evidence, dict) else None
+    derived = {"status": o.get("stage"), "approvals": approvals, "objections": sum(bool(r.get("objections")) for r in reports),
+               "finding_id": f"{o.get('research_id') or row.get('research_id')}:{o.get('symbol') or row.get('symbol')}",
+               "fingerprint": row.get("fingerprint"), "completed_at": o.get("completed_at") or row.get("completed_at"),
+               "ref_close": market.get("quote") if isinstance(market, dict) else None}
+    return {k: o.get(k, v) if k in o else v for k, v in derived.items()}
+
+
+def research_freshness(view: dict | None, *, fingerprint: str, horizon: str, price: float | None, now: float,
+                       triggers_since: int, settings) -> str | None:
+    """None when there is no research. A different evidence fingerprint, a pending trigger, TTL expiry or a drift
+    beyond the limit is STALE; a missing price or reference close is UNAVAILABLE (never assumed fresh)."""
+    if view is None:
+        return None
+    ref, done = view.get("ref_close"), view.get("completed_at")
+    drift = abs(price - ref) / ref * 100 if price and ref else None
+    return trig.freshness_label(
+        age_s=None if done is None else now - done, ttl_s=settings.ttl_seconds[horizon], drift_pct=drift,
+        drift_limit=settings.drift_pct[horizon], trigger_pending=triggers_since > 0 or view.get("fingerprint") != fingerprint,
+        blocked=False, available=bool(price and ref))
+
+
+# ---------------------------------------------------------------- local reads (threadpool)
+
+def default_universe(store) -> list[dict]:
+    """Eligible, active discovery catalog rows (DiscoveryPolicy already applied), sorted by key."""
+    try:
+        with store.connect() as conn:
+            rows = conn.execute("SELECT instrument_key,symbol FROM discovery_catalog WHERE eligible=1 AND active=1 "
+                                "ORDER BY instrument_key").fetchall()
+    except sqlite3.OperationalError:
+        return []
+    return [{"instrument_key": k, "symbol": s, "isin": (k.partition("|")[2] or None)} for k, s in rows]
+
+
+def _reference(store) -> dict[str, str]:
+    """Newest imported exchange session per venue; the feature reference. Empty when nothing is imported."""
+    try:
+        with store.connect() as conn:
+            return dict(conn.execute("SELECT exchange, MAX(session_date) FROM exchange_archive_files GROUP BY exchange"))
+    except sqlite3.OperationalError:
+        return {}
+
+
+def _bars(store, key: str, before: str) -> list[dict]:
+    sql = "WITH " + sf._BEST + " SELECT d,c,v FROM best WHERE k=:key AND d<:before ORDER BY d"
+    try:
+        with store.connect() as conn:
+            rows = conn.execute(sql, {"keys": json.dumps([key]), "key": key, "before": before}).fetchall()
+    except sqlite3.OperationalError:
+        return []
+    return [{"time": int(datetime.fromisoformat(d).replace(tzinfo=IST).timestamp()), "close": c, "volume": v}
+            for d, c, v in rows]
+
+
+def cached_setup(store, key: str | None, symbol: str, now: float) -> dict | None:
+    """The 9-point setup score from local daily bars only (T9 left `setup` unwired because collect_setup fetches
+    candles and quotes through the market client). Hourly bars and breadth are not cached, so the score stays
+    INSUFFICIENT_DATA with its warnings instead of being guessed."""
+    from backend.setup_score import SetupRequest, score_setup
+    if not key:
+        return None
+    at = datetime.fromtimestamp(now, IST)
+    daily = _bars(store, key, at.date().isoformat())
+    if not daily:
+        return None
+    exchange = "NSE" if key.startswith("NSE_") else "BSE"
+    request = SetupRequest(symbol=symbol.removeprefix("BSE:"), exchange=exchange,
+                           entry_price=min(100_000_000, max(1, round(daily[-1]["close"] * 100))))
+    nifty = _bars(store, INDEX_KEYS["NIFTY 50"], at.date().isoformat())
+    out = score_setup(request, at, daily[-180:], nifty[-100:], [], None, None, None)
+    return {"score": out["score"], "verdict": out["verdict"], "warnings": out["data_warnings"][:5], "source": "LOCAL_BARS"}
+
+
+def _positions(store) -> list[dict]:
+    try:
+        with store.connect() as conn:
+            return [dict(r) for r in conn.execute("SELECT p.symbol, p.quantity, p.average_price, m.stop FROM positions p "
+                                                  "LEFT JOIN managed_positions m USING(symbol) ORDER BY p.symbol")]
+    except sqlite3.OperationalError:
+        return []
+
+
+def _latest_done(conn, symbol, horizon):
+    r = conn.execute("SELECT * FROM shortlist_research WHERE symbol=? AND horizon=? AND state='DONE' "
+                     "ORDER BY completed_at DESC, id DESC LIMIT 1", (symbol, horizon)).fetchone()
+    if not r:
+        return None
+    d = dict(r)
+    d["outcome"] = json.loads(d["outcome"]) if d["outcome"] else None
+    return d
+
+
+def _normalize(record, now):
+    if not isinstance(record, dict):
+        return None
+    if "last_price" in record:
+        return quote_data(record, now)[0]
+    return record if record.get("price") else None
+
+
+def _weekday_sessions(after: str | None, today: date, limit: int = 10) -> list[str]:
+    """Weekday dates after `after` and before today (weekday fallback; holidays simply stay missing)."""
+    if not after:
+        return []
+    out, d = [], date.fromisoformat(after) + timedelta(days=1)
+    while d < today and len(out) < limit:
+        if d.weekday() < 5:
+            out.append(d.isoformat())
+        d += timedelta(days=1)
+    return out
+
+
+# ---------------------------------------------------------------- the pipeline
+
+def default_scheduler() -> ShortlistScheduler:
+    """The shared scheduler (U5). Stage-3 dossiers get their own lane: they are local reads plus a few short commits,
+    and the cpu_db lane's 250 ms latency target (meant for feature chunks) would otherwise back them off for minutes."""
+    lanes = default_lanes()
+    lanes["stage3"] = AimdLane("stage3", maximum=2, target_ms=None)
+    return ShortlistScheduler(lanes=lanes, budget=ReadBudget(share=0.5))
+
+
+@dataclass
+class _Cycle:
+    id: str
+    window: str
+    work: frozenset
+    estop: bool
+    settings: object
+    now: int
+    reference: dict
+    pool: object = None
+    quotes: dict = field(default_factory=dict)
+    features: dict = field(default_factory=dict)
+    fundamentals: dict = field(default_factory=dict)
+    futures: dict = field(default_factory=dict)
+    dispatched: int = 0
+    cursor: dict = field(default_factory=dict)
+    dossiers: int = 0
+    session_share: bool = False
+
+
+class ShortlistPipeline:
+    def __init__(self, market, research_service, *, clock=time, sources_factory=default_sources,
+                 dispatcher_factory=ResearchDispatcher, scheduler_factory=None, universe=default_universe,
+                 market_settings=None, bhavcopy_fetch=None, news_block=None, poll_s: float | None = None):
+        from backend.upstox import load_settings as upstox_settings
+        self.market, self.research, self.clock = market, research_service, clock
+        self.sources_factory, self.dispatcher_factory, self.universe = sources_factory, dispatcher_factory, universe
+        self.market_settings = market_settings or upstox_settings
+        self.bhavcopy_fetch = bhavcopy_fetch or (lambda url: None)  # no source is verified by default (U3)
+        self.news_block, self.poll_s = news_block, poll_s
+        self.scheduler = (scheduler_factory or default_scheduler)()
+        self.events: deque = deque(maxlen=2000)
+        self._wake = asyncio.Event()
+        self._last_wake = None
+        self._sched_task = None
+        self._dispatch_lock = asyncio.Lock()
+        self._pressure = None
+        self._dispatcher = None
+        self._news_seen = None
+        self._beat_started = None
+        self._status = {"stage": "IDLE", "window": None, "scanned": 0, "remaining": 0, "universe": 0, "speed": None,
+                        "eta_s": None, "samples": 0, "current": None, "delays": [], "cycle_id": None, "trigger": None,
+                        "modes": [], "emergency_stop": False, "pool": {}, "next": {}, "last_ok": {}, "data": {},
+                        "resources": {}}
+
+    # ------------------------------------------------------------ control and telemetry
+    def wake(self, reason: str) -> bool:
+        now = self.clock.monotonic()
+        if self._last_wake is not None and now - self._last_wake < WAKE_EVERY_S:
+            return False
+        self._last_wake = now
+        self.events.append(("wake", reason))
+        self._wake.set()
+        return True
+
+    def status(self) -> dict:
+        """In-memory telemetry in the shape shortlist_routes (T13) reads. Speed is measured (None until sampled);
+        `blocked` lists per-symbol blocks only, Emergency Stop is pipeline.emergency_stop."""
+        st = self._status
+        return {"pipeline": {k: st[k] for k in ("stage", "window", "modes", "cycle_id", "trigger", "emergency_stop")},
+                "stage1": {"universe": st["universe"], "scanned": st["scanned"], "remaining": st["remaining"]},
+                "speed": {"instruments_per_s": st["speed"], "reviews_per_h": None, "eta_s": st["eta_s"],
+                          "samples": st["samples"]},
+                "pool": dict(st["pool"]), "delays": list(st["delays"])[-10:], "blocked": [], "current": st["current"],
+                "next": dict(st["next"]), "last_ok": dict(st["last_ok"]), "data": dict(st["data"]),
+                "resources": dict(st["resources"]), "scheduler": self.scheduler.snapshot(),
+                "lanes": [lane.snapshot() for lane in self.scheduler.lanes.values()]}
+
+    def _event(self, kind, **detail):
+        self.events.append((kind, detail))
+
+    def _delay(self, what, error):
+        self._status["delays"].append({"code": what, "message": str(error)[:200], "since": int(self.clock.time())})
+        self._status["delays"] = self._status["delays"][-20:]
+
+    # ------------------------------------------------------------ worker
+    async def worker(self, store, shutdown: asyncio.Event) -> None:
+        beat = asyncio.create_task(self._heartbeat(store, shutdown))
+        stop = asyncio.Event()
+        self._sched_task = asyncio.create_task(self.scheduler.run(stop))
+        trigger = "startup"
+        try:
+            while not shutdown.is_set():
+                woken = self._wake.is_set()
+                self._wake.clear()
+                try:
+                    result = await self.run_cycle(store, trigger="wake" if woken and trigger != "startup" else trigger)
+                except Exception as e:  # noqa: BLE001 - one failed cycle must not stop monitoring
+                    self._delay("cycle", e)
+                    result = {"next_in_s": 60}
+                trigger = "schedule"
+                wait = self.poll_s if self.poll_s is not None else result.get("next_in_s", 900)
+                waiters = [asyncio.create_task(shutdown.wait()), asyncio.create_task(self._wake.wait())]
+                await asyncio.wait(waiters, timeout=wait, return_when=asyncio.FIRST_COMPLETED)
+                for w in waiters:
+                    w.cancel()
+        finally:
+            stop.set()
+            await asyncio.gather(self._sched_task, return_exceptions=True)
+            self._sched_task = None
+            beat.cancel()
+            await asyncio.gather(beat, return_exceptions=True)
+            if self._beat_started:
+                await run_in_threadpool(sstore.write_heartbeat, sstore.heartbeat_path(store), pid=os.getpid(),
+                                        started_at=self._beat_started, now=self.clock.time(),
+                                        stopped_at=self.clock.time(), reason="app_closed")
+
+    async def _heartbeat(self, store, shutdown):
+        """A file, not SQLite (idle rule). Written every 30 s while enabled; stopped_at is set by worker()."""
+        while not shutdown.is_set():
+            settings = await run_in_threadpool(load_settings, store)
+            if settings.enabled:
+                self._beat_started = self._beat_started or self.clock.time()
+                await run_in_threadpool(sstore.write_heartbeat, sstore.heartbeat_path(store), pid=os.getpid(),
+                                        started_at=self._beat_started, now=self.clock.time())
+            try:
+                await asyncio.wait_for(shutdown.wait(), HEARTBEAT_S)
+            except asyncio.TimeoutError:
+                pass
+
+    # ------------------------------------------------------------ one cycle (R2-R7)
+    def _read_state(self, store):
+        settings = load_settings(store)
+        try:
+            estop = store.setting("emergency_stop") == "true"
+        except TypeError:  # setting row absent
+            estop = False
+        return settings, estop
+
+    async def run_cycle(self, store, *, trigger: Literal["startup", "schedule", "wake", "event"]) -> dict:
+        settings, estop = await run_in_threadpool(self._read_state, store)
+        now = int(self.clock.time())
+        window = current_window(now, settings, trading_day=None)  # ponytail: weekday fallback until a calendar is wired
+        decision = should_run(settings, window, emergency_stop=estop, woken=trigger in ("startup", "wake"))
+        self._status.update(window=window.name, trigger=trigger, emergency_stop=estop,
+                            modes=[m for m in ("continuous", "on_demand", "scheduled") if getattr(settings, m)],
+                            next={"window_at": window.next_change_at})
+        if not decision.run:  # disabled or outside the scheduled windows: write nothing
+            self._status["stage"] = "IDLE" if decision.reason != "disabled" else "DISABLED"
+            return {"ran": False, "reason": decision.reason, "next_in_s": 60}
+        started_here = False
+        if self._sched_task is None or self._sched_task.done():
+            stop = asyncio.Event()
+            self._sched_task, self._sched_stop, started_here = asyncio.create_task(self.scheduler.run(stop)), stop, True
+        ctx = None
+        try:
+            ctx = await run_in_threadpool(self._open, store, settings, window.name, decision.workload, estop, trigger, now)
+            self._status.update(stage="RUNNING", cycle_id=ctx.id, data={"reference": ctx.reference})
+            await self._positions(store, ctx)                                   # R2 (P0)
+            await run_in_threadpool(self._news_triggers, store, ctx)            # news stories -> triggers
+            if trigger in ("startup", "wake") or "backfill" in ctx.work:
+                await self._gap_recovery(store, ctx, trigger)                   # R3
+            await self._previous_shortlist(store, ctx)                          # R4 (P2)
+            await self._stage1(store, ctx)                                      # R5 -> stages 2, 3, 4, 5 streaming
+            await self._finish_stage3(ctx)
+            await self._research_round(store, ctx)                              # R6 + Stage 4 completion -> Stage 5
+            stats = await run_in_threadpool(self._close, store, ctx, "COMPLETE")
+            nxt = settings.rescore_minutes * 60 if window.name == "market" else 900
+            self._status.update(stage="IDLE", current=None, last_ok={**self._status["last_ok"], "cycle_at": now},
+                                next={"window_at": window.next_change_at, "reassessment_at": now + nxt})
+            return {"ran": True, "cycle_id": ctx.id, "window": window.name, "stats": stats, "next_in_s": nxt}
+        except BaseException:
+            if ctx is not None:
+                for fut in ctx.futures.values():
+                    fut.cancel()
+                try:  # synchronous on purpose: this may run while the task is being cancelled
+                    self._close(store, ctx, "INTERRUPTED")
+                except Exception:  # noqa: BLE001 - recovery requeues RUNNING cycles anyway
+                    pass
+            self._status.update(stage="INTERRUPTED")
+            raise
+        finally:
+            if started_here:
+                self._sched_stop.set()
+                await asyncio.gather(self._sched_task, return_exceptions=True)
+                self._sched_task = None
+
+    def _open(self, store, settings, window, work, estop, trigger, now) -> _Cycle:
+        with store.connect() as conn:
+            ensure_schema(conn)
+            session = conn.execute("SELECT 1 FROM trading_sessions WHERE state='ACTIVE'").fetchone()
+            resumable = conn.execute(
+                f"SELECT id,cursor FROM shortlist_cycles WHERE state IN ({','.join('?' * len(RESUMABLE))}) AND started>=? "
+                "ORDER BY started DESC LIMIT 1", (*RESUMABLE, now - 86400)).fetchone()
+            prior = conn.execute("SELECT stats FROM shortlist_cycles WHERE state='COMPLETE' AND window=? "
+                                 "ORDER BY started DESC, rowid DESC LIMIT 1", (window,)).fetchone()
+            conn.execute(f"UPDATE shortlist_cycles SET state='ABANDONED' WHERE state IN ({','.join('?' * len(RESUMABLE))})"
+                         " AND started<?", (*RESUMABLE, now - 86400))
+        if resumable:
+            cid, cursor = resumable[0], json.loads(resumable[1] or "{}")
+            with store.connect() as conn:
+                conn.execute("UPDATE shortlist_cycles SET state='RUNNING', trigger=? WHERE id=?", (trigger, cid))
+        else:
+            cid, cursor = call(store, sstore.open_cycle, window=window, trigger=trigger, now=now), {}
+        cutoffs = (json.loads(prior[0] or "{}").get("cutoffs") if prior else None) or {}
+        q = quotas(settings, window)
+        with store.connect() as conn:
+            pool = rank.load_pool(conn, q, prior_cutoffs=cutoffs)
+        universe = self.universe(store)
+        if not any(pool.items[h] for h in HORIZONS):  # a cold pool waits for max(2 chunks, 10%) before promoting
+            pool = rank.Pool(q, prior_cutoffs=cutoffs, warmup=max(2 * settings.chunk_size, -(-len(universe) // 10)))
+        self.scheduler.budget.set_share(settings.read_share_session if session else settings.read_share_idle)
+        try:
+            from backend.research_pressure import ResearchPressure
+            self._pressure = self._pressure or ResearchPressure()
+            sample = self._pressure.sample(self.market)
+            self._status["resources"] = sample
+            self.scheduler.apply_pressure(sample["background_reduction"])
+        except Exception as e:  # noqa: BLE001 - pressure sampling is advisory
+            self._delay("pressure", e)
+        if self._dispatcher is None:
+            self._dispatcher = self.dispatcher_factory(store)
+        self._sources = self.sources_factory(store)
+        self._keys = {u["symbol"].upper(): u for u in universe}
+        self._by_key = {u["instrument_key"]: u for u in universe}
+        if self._sources.setup in (None, detail._ABSENT["setup"]):  # T9 left setup unwired; local bars only
+            self._sources.setup = lambda symbol: cached_setup(store, (self._keys.get(symbol.upper()) or {}).get(
+                "instrument_key"), symbol, now)
+        ctx = _Cycle(cid, window, work, estop, settings, now, _reference(store), pool, session_share=bool(session))
+        ctx.cursor = cursor
+        self._event("cycle", id=cid, resumed=bool(resumable), window=window, trigger=trigger)
+        return ctx
+
+    def _close(self, store, ctx, state) -> dict:
+        stats = {"cutoffs": ctx.pool.cutoffs() if ctx.pool else {}, "dossiers": ctx.dossiers, "dispatched": ctx.dispatched,
+                 "scanned": self._status["scanned"], "estop": ctx.estop}
+        if state == "COMPLETE":
+            if ctx.pool is not None and "stage3" in ctx.work:
+                call(store, rank.persist_pool, ctx.pool, now=ctx.now)
+                self._prune_published(store, ctx)
+                call(store, sstore.snapshot, label="cycle", now=ctx.now)
+            elif ctx.pool is not None:
+                call(store, rank.persist_pool, ctx.pool, now=ctx.now)
+        with store.connect() as conn:  # close_cycle stamps wall time itself; set our clock's time explicitly
+            conn.execute("UPDATE shortlist_cycles SET ended=?, state=?, stats=? WHERE id=?",
+                         (int(self.clock.time()), state, json.dumps(stats, default=str), ctx.id))
+        self._event("cycle_end", id=ctx.id, state=state)
+        return stats
+
+    def _prune_published(self, store, ctx):
+        """After a full scan, a published row whose listing left its horizon's detail set (and is not held) goes."""
+        held = {self._keys.get(p["symbol"].upper(), {}).get("instrument_key") for p in _positions(store)}
+        with store.connect() as conn:
+            rows = conn.execute("SELECT horizon,symbol,instrument_key FROM shortlist_published").fetchall()
+        for h in HORIZONS:
+            keep = {ctx.pool.items[h][i].instrument_key for i in ctx.pool.members[h]["detail"] if i in ctx.pool.items[h]}
+            gone = [s for hz, s, k in rows if hz == h and k not in keep and k not in held]
+            if gone:
+                call(store, sstore.unpublish, h, gone)
+
+    # ------------------------------------------------------------ R2: positions first (P0)
+    async def _quotes(self, store, ctx, keys, priority, max_age_s):
+        if not keys:
+            return {}
+        try:
+            settings = await run_in_threadpool(self.market_settings, store)
+            raw = await data.bulk_quotes(self.market, settings, self.scheduler, keys, priority=priority, now=ctx.now,
+                                         max_age_s=max_age_s, store=store)
+        except (MarketError, OSError, ValueError) as e:  # missing keys stay UNAVAILABLE
+            self._delay(f"quotes:{priority.name}", e)
+            return {}
+        out = {k: q for k, r in raw.items() if (q := _normalize(r, ctx.now))}
+        ctx.quotes.update(out)
+        return out
+
+    async def _positions(self, store, ctx):
+        self._status["current"] = "positions"
+        held = await run_in_threadpool(_positions, store)
+        keys = [self._keys[p["symbol"].upper()]["instrument_key"] for p in held if p["symbol"].upper() in self._keys]
+        quotes = await self._quotes(store, ctx, keys, Priority.P0_POSITIONS, ctx.settings.position_quote_seconds)
+        by_symbol = {self._by_key[k]["symbol"].upper(): {"ltp": q.get("price")} for k, q in quotes.items()}
+        rows = [{"id": p["symbol"], "symbol": p["symbol"], "isin": (self._keys.get(p["symbol"].upper()) or {}).get("isin"),
+                 "entry_price": p["average_price"], "stop_price": p["stop"]} for p in held]
+        found = trig.deterioration_triggers(positions=rows, quotes=by_symbol, gate_rows={}, research_labels={},
+                                            settings=ctx.settings)
+        if found:
+            await run_in_threadpool(call, store, trig.record, found, now=ctx.now)
+        if quotes:
+            self._status["last_ok"] = {**self._status["last_ok"], "positions_at": ctx.now}
+        self._event("positions", keys=keys, quotes=len(quotes))
+
+    def _news_triggers(self, store, ctx) -> list[str]:
+        """New news stories (id > last seen) with a matched issuer become idempotent triggers. Headlines are never
+        copied into triggers or activity text (untrusted). Writes only when a new trigger is recorded."""
+        try:
+            with store.connect() as conn:
+                if self._news_seen is None:  # resume from the newest story already turned into a trigger
+                    self._news_seen = conn.execute(
+                        "SELECT COALESCE(MAX(CAST(substr(source_ref, 6) AS INTEGER)), 0) FROM shortlist_triggers "
+                        "WHERE source_ref LIKE 'news:%'").fetchone()[0]
+                # window end is taken without the JOIN, so a window of issuer-less stories still advances the cursor
+                window_end = conn.execute("SELECT MAX(id) FROM (SELECT id FROM news_stories WHERE id>? ORDER BY id LIMIT 200)",
+                                          (self._news_seen,)).fetchone()[0]
+                rows = conn.execute(
+                    """SELECT s.id, s.category, s.best_class, s.risk_topic, i.symbol, i.isin FROM news_stories s
+                       JOIN news_story_issuers i ON i.story_id=s.id
+                       WHERE s.id>? AND s.id<=? ORDER BY s.id""",
+                    (self._news_seen, window_end or self._news_seen)).fetchall()
+                # a later official item on a story already past the cursor: stateless and idempotent. It is covered
+                # when a trigger for that story/issuer was detected at or after the item arrived; otherwise it gets its own key
+                late = conn.execute(
+                    """SELECT n.story_id||':'||i.isin||':'||n.id, s.category, n.item_class, s.risk_topic, i.symbol, i.isin
+                       FROM news_items n JOIN news_item_issuers i ON i.item_id=n.id JOIN news_stories s ON s.id=n.story_id
+                       WHERE n.item_class IN ('exchange_filing','regulatory','company_disclosure') AND n.story_id<=?
+                         AND n.retrieved_at>? AND NOT EXISTS (SELECT 1 FROM shortlist_triggers t
+                           WHERE (t.source_ref='news:'||n.story_id||':'||i.isin AND t.detected_at>=n.retrieved_at)
+                              OR t.source_ref='news:'||n.story_id||':'||i.isin||':'||n.id)
+                       ORDER BY n.id LIMIT 200""", (self._news_seen, ctx.now - NEWS_LATE_WINDOW_S)).fetchall()
+        except sqlite3.OperationalError:  # news tables absent: news phase not installed yet
+            return []
+        if window_end is None and not late:
+            return []
+        by_isin = {u["isin"]: u["symbol"] for u in reversed(list(self._keys.values())) if u.get("isin")}
+        official = ("exchange_filing", "regulatory", "company_disclosure")
+        events = [{"id": eid or f"{sid}:{isin}", "symbol": by_isin.get(isin) or sym.rpartition(":")[2], "isin": isin,
+                   "category": cat, "item_class": klass, "score": 80 if topic else 70 if klass in official else 40}
+                  for sid, eid, cat, klass, topic, sym, isin in
+                  [(r[0], None, *r[1:]) for r in rows] + [(None, r[0], *r[1:]) for r in late]]
+        found = trig.event_triggers(events, source="news", floor=lambda _cat: NEWS_FLOOR)
+        if not found:
+            self._news_seen = window_end or self._news_seen
+            return []
+        with store.connect() as conn:
+            new = trig.record(conn, found, now=ctx.now)
+            for t in found:
+                if t.key in new:
+                    sid = t.source_ref.split(":")[1]
+                    activity.publish(conn, "SHORTLIST_NEWS_TRIGGER", "research", 1 if t.materiality >= 80 else 0,
+                                     f"News story {sid} for {t.symbol} queued for shortlist reassessment.",
+                                     {"story_id": int(sid), "symbol": t.symbol, "step": "trigger", "kind": t.kind,
+                                      "waiting_for": NEWS_WAITING_FOR}, dedupe=f"shortlist-news:{t.key}")
+            conn.commit()
+        self._news_seen = window_end or self._news_seen  # advance only after the triggers are durably recorded
+        self._event("news_triggers", keys=new)
+        return new
+
+    # ------------------------------------------------------------ R3: gaps (U3 hybrid; network only if allowed)
+    async def _gap_recovery(self, store, ctx, trigger):
+        if "broad_fetch" not in ctx.work or ctx.estop:
+            return
+        self._status["current"] = "gap analysis"
+        today = datetime.fromtimestamp(ctx.now, IST).date()
+        sessions = _weekday_sessions(max(ctx.reference.values(), default=None), today)
+        held = await run_in_threadpool(_positions, store)
+        published = await run_in_threadpool(call, store, sstore.published)
+        first = list(dict.fromkeys([self._keys[p["symbol"].upper()]["instrument_key"] for p in held
+                                    if p["symbol"].upper() in self._keys]
+                                   + [r["instrument_key"] for r in published["rows"] if r.get("instrument_key")]))
+        keys = list(self._by_key) if "backfill" in ctx.work else first
+        plan = {"sessions": sessions, "examined": len(keys)}
+        if sessions and keys:
+            try:
+                settings = await run_in_threadpool(self.market_settings, store)
+                out = await data.recover_missing(store, self.market, settings, self.scheduler, keys=keys,
+                                                 symbols={k: self._by_key[k]["symbol"] for k in keys},
+                                                 sessions=sessions, priority_keys=first, fetch=self.bhavcopy_fetch,
+                                                 now=ctx.now)
+                plan.update(bhavcopy=out["bhavcopy"], candle_ranges=out["candles"]["ranges"],
+                            manual_import=out["manual_import"], still_missing=len(out["still_missing"]))
+            except (MarketError, OSError, ValueError) as e:
+                self._delay("gap recovery", e)
+        await run_in_threadpool(mark_recovered, store, plan, now=ctx.now)
+        self._event("gap", **plan)
+
+    # ------------------------------------------------------------ R4: previous shortlist re-evaluated first (P2)
+    async def _previous_shortlist(self, store, ctx):
+        published = await run_in_threadpool(call, store, sstore.published)
+        rows = [r for r in published["rows"] if r.get("instrument_key") in self._by_key]
+        keys = list(dict.fromkeys(r["instrument_key"] for r in rows))
+        if not ctx.estop and ({"pool_quotes", "broad_fetch"} & ctx.work):
+            pool_keys = [c.instrument_key for h in HORIZONS for c in ctx.pool.items[h].values()]
+            await self._quotes(store, ctx, list(dict.fromkeys(keys + pool_keys)), Priority.P2_REEVAL, 60)
+            if ctx.window in ("market", "pre_market") and "broad_fetch" in ctx.work:  # emergents need fresh bulk quotes
+                await self._quotes(store, ctx, list(self._by_key), Priority.P2_REEVAL, 60)
+        if "stage3" not in ctx.work or not rows:
+            return
+        self._status["current"] = "previous shortlist"
+        ctx.features.update(await run_in_threadpool(self._features, store, keys, ctx.reference))
+        for r in rows:
+            u = self._by_key[r["instrument_key"]]
+            cand = Candidate(r["horizon"], u["instrument_key"], u["symbol"], u["isin"], r.get("score"), {}, None)
+            self._submit_stage3(store, ctx, cand, Priority.P2_REEVAL)
+        await self._finish_stage3(ctx)
+
+    @staticmethod
+    def _features(store, keys, reference):
+        with store.connect() as conn:
+            have = sf.load_features(conn, keys)
+        missing = [k for k in keys if k not in have]
+        if missing:
+            for part in sf.stream_features(store, missing, chunk=250, reference=reference):
+                have.update({r.instrument_key: r for r in part})
+        return have
+
+    # ------------------------------------------------------------ R5: Stage 1 -> Stage 2 streaming
+    async def _stage1(self, store, ctx):
+        if "stage1" not in ctx.work:
+            return
+        keys = sorted(self._by_key)
+        chunk = ctx.settings.chunk_size
+        last = ctx.cursor.get("last_key")
+        start = next((i + 1 for i, k in enumerate(keys) if k == last), 0) if last else 0
+        queue: asyncio.Queue = asyncio.Queue(maxsize=QUEUE_SIZE)
+        self._status.update(stage="STAGE1", scanned=0, remaining=len(keys), universe=len(keys), samples=0,
+                            current="universe screen")
+        began = time.monotonic()
+
+        async def produce():
+            for i in range(0, len(keys), chunk):
+                part = keys[i:i + chunk]
+                if i + len(part) <= start:  # committed before the interruption: cached features, no recompute
+                    rows = await run_in_threadpool(self._load_chunk, store, part, ctx.reference)
+                else:
+                    rows = await run_in_threadpool(self._compute_chunk, store, part, ctx.reference)
+                await queue.put((i, part, rows))
+            await queue.put(None)
+
+        producer = asyncio.create_task(produce())
+        try:
+            while (item := await queue.get()) is not None:
+                i, part, rows = item
+                await self._stage2(store, ctx, rows)
+                done = i + len(part)
+                if done > start:
+                    ctx.cursor = {"last_key": part[-1], "index": done, "reference": ctx.reference}
+                    await run_in_threadpool(call, store, sstore.checkpoint_cycle, ctx.id, ctx.cursor,
+                                            {"scanned": done, "total": len(keys)})
+                elapsed = max(1e-6, time.monotonic() - began)
+                speed = done / elapsed
+                self._status.update(scanned=done, remaining=len(keys) - done, speed=round(speed, 1),
+                                    eta_s=round((len(keys) - done) / speed, 1) if speed else None,
+                                    samples=self._status["samples"] + 1, pool=self._pool_view(ctx))
+                self._event("chunk", index=i // chunk, done=done, remaining=len(keys) - done)
+                await self._after_chunk(ctx, i // chunk)
+            await producer
+        finally:
+            if not producer.done():
+                producer.cancel()
+                await asyncio.gather(producer, return_exceptions=True)
+
+    @staticmethod
+    def _pool_view(ctx) -> dict:
+        out = {}
+        for h in HORIZONS:
+            for ident, c in ctx.pool.items[h].items():
+                stage = "ai" if ident in ctx.pool.members[h]["ai"] else "detail" if ident in ctx.pool.members[h]["detail"] else "pool"
+                out.setdefault(c.symbol, []).append(f"{h}_{stage}")
+        return out
+
+    async def _after_chunk(self, ctx, index):
+        """Test seam; yields so Stage-3 jobs interleave with Stage 1."""
+        await asyncio.sleep(0)
+
+    @staticmethod
+    def _compute_chunk(store, part, reference):
+        return next(sf.stream_features(store, part, chunk=len(part), reference=reference))
+
+    @staticmethod
+    def _load_chunk(store, part, reference):
+        with store.connect() as conn:
+            have = sf.load_features(conn, part)
+        if len(have) < len(part):
+            return next(sf.stream_features(store, part, chunk=len(part), reference=reference))
+        return [have[k] for k in part]
+
+    def _fundamentals_for(self, store, ctx, rows):
+        isins = {i for r in rows if (i := (self._by_key.get(r.instrument_key) or {}).get("isin")) and i not in ctx.fundamentals}
+        if isins and self.sources_factory is default_sources:  # one query instead of a connection per ISIN
+            have = detail.cached_financial_isins(store, isins)
+            ctx.fundamentals.update(dict.fromkeys(isins - have))
+        out = {}
+        for r in rows:
+            isin = (self._by_key.get(r.instrument_key) or {}).get("isin")
+            if isin and isin not in ctx.fundamentals:
+                try:
+                    ctx.fundamentals[isin] = self._sources.financials(isin)
+                except Exception:  # noqa: BLE001 - a bad cache row is just unavailable
+                    ctx.fundamentals[isin] = None
+            out[r.instrument_key] = ctx.fundamentals.get(isin)
+        return out
+
+    async def _stage2(self, store, ctx, rows):
+        need_fund = any(ctx.pool.quotas[h]["pool"] for h in ("long_term", "multibagger"))
+        fund = await run_in_threadpool(self._fundamentals_for, store, ctx, rows) if need_fund else {}
+        promotions = []
+        for row in rows:
+            ctx.features[row.instrument_key] = row
+            u = self._by_key.get(row.instrument_key) or {"symbol": row.symbol, "isin": None}
+            q = ctx.quotes.get(row.instrument_key)
+            live = q if q and ctx.now - (q.get("trade_time") or 0) <= INTRADAY_QUOTE_AGE_S else None
+            for h in HORIZONS:
+                if not ctx.pool.quotas[h]["pool"]:
+                    continue
+                pts, factors, reason = rank.score(h, row.metrics, quote=live if h == "intraday" else None,
+                                                  fundamentals=fund.get(row.instrument_key), settings=ctx.settings)
+                promotions += ctx.pool.offer(Candidate(h, row.instrument_key, u["symbol"], u["isin"], pts, factors, reason))
+        await self._preempt(store, ctx, ctx.pool.demotions())
+        if "stage3" in ctx.work:
+            for p in promotions:
+                c = ctx.pool.items[p.horizon].get(self._ident(p.horizon, p.instrument_key, ctx))
+                if c is not None:
+                    self._submit_stage3(store, ctx, c, Priority.P3_PROMOTION)
+
+    @staticmethod
+    def _ident(h, key, ctx):
+        u = next((c for c in ctx.pool.items[h].values() if c.instrument_key == key), None)
+        return (u.isin or u.instrument_key) if u else None
+
+    async def _preempt(self, store, ctx, demotions):
+        """Queued (not started) Stage-3 work and queued Stage-4 rows for demoted listings are dropped: RANK_DROPPED."""
+        for h, key in demotions:
+            ident = self._ident(h, key, ctx) or (self._by_key.get(key) or {}).get("isin") or key
+            if ident not in ctx.pool.members[h]["detail"]:
+                if self.scheduler.cancel(f"stage3:{h}:{key}", "RANK_DROPPED"):
+                    ctx.futures.pop((h, key), None)
+                    self._event("preempted", horizon=h, key=key)
+            if ident not in ctx.pool.members[h]["ai"]:
+                symbol = (self._by_key.get(key) or {}).get("symbol")
+                if symbol:
+                    await run_in_threadpool(self._drop_queued, store, symbol, h)
+
+    def _drop_queued(self, store, symbol, horizon):
+        with store.connect() as conn:
+            self._dispatcher.drop(conn, symbol, horizon, "RANK_DROPPED")  # queued rows only; started jobs finish
+
+    # ------------------------------------------------------------ Stage 3 -> 4 -> 5
+    def _submit_stage3(self, store, ctx, cand, priority):
+        key = (cand.horizon, cand.instrument_key)
+        lane = "stage3" if "stage3" in self.scheduler.lanes else "cpu_db"
+        fut = self.scheduler.submit(f"stage3:{cand.horizon}:{cand.instrument_key}", priority, lane,
+                                    lambda: self._stage3(store, ctx, cand, priority))
+        ctx.futures[key] = fut
+
+    async def _finish_stage3(self, ctx):
+        while ctx.futures:
+            futs = list(ctx.futures.values())
+            ctx.futures.clear()
+            for r in await asyncio.gather(*futs, return_exceptions=True):
+                if isinstance(r, Exception) and not isinstance(r, asyncio.CancelledError):
+                    self._delay("stage3", r)
+
+    def _policy(self, settings) -> str:
+        body = json.dumps({"calc": sf.CALC_VERSION, "ttl": settings.ttl_seconds, "drift": settings.drift_pct}, sort_keys=True)
+        return hashlib.sha256(body.encode()).hexdigest()[:16]
+
+    async def _stage3(self, store, ctx, cand, priority):
+        feats = ctx.features.get(cand.instrument_key)
+        if feats is None:
+            feats = (await run_in_threadpool(self._features, store, [cand.instrument_key], ctx.reference)).get(cand.instrument_key)
+        if feats is None:
+            return None
+        self._status["current"] = f"dossier {cand.symbol} ({cand.horizon})"
+        quote = ctx.quotes.get(cand.instrument_key)
+        dossier = await run_in_threadpool(build_dossier, cand, feats, quote=quote, sources=self._sources,
+                                          settings=ctx.settings, now=ctx.now, policy_digest=self._policy(ctx.settings))
+        ctx.dossiers += 1
+        self._event("dossier", symbol=cand.symbol, horizon=cand.horizon, priority=int(priority),
+                    remaining=self._status["remaining"], stage=self._status["stage"])
+        queued = await run_in_threadpool(self._decide, store, ctx, cand, dossier, feats)
+        if queued:
+            await self._dispatch(ctx)
+        return dossier.fingerprint
+
+    def _in_ai(self, ctx, cand):
+        return (cand.isin or cand.instrument_key) in ctx.pool.members[cand.horizon]["ai"]
+
+    def _decide(self, store, ctx, cand, dossier, feats) -> bool:
+        """Save the dossier, queue research when needed (Stage 4), consolidate (Stage 5) and publish. Returns
+        True when a research row was queued."""
+        s, h = ctx.settings, cand.horizon
+        quote = ctx.quotes.get(cand.instrument_key)
+        price = (quote or {}).get("price") or feats.metrics.get("close")
+        queued = False
+        with store.connect() as conn:
+            save_dossier(conn, dossier)
+            prior = research_view(_latest_done(conn, dossier.symbol, h))
+            since = trig.since(conn, dossier.symbol, int(prior["completed_at"] or 0)) if prior else 0
+            if dossier.passes and "stage4" in ctx.work and not ctx.estop and self._in_ai(ctx, cand):
+                ok, _why = trig.reusable(
+                    prior if prior and prior.get("status") == "COMPLETE" and prior.get("completed_at") else None,
+                    fingerprint=dossier.fingerprint, now=ctx.now, price=price, triggers_since=since, horizon=h,
+                    settings=s)
+                if not ok:
+                    queued = self._dispatcher.enqueue(conn, dossier, trigger_key=None, now=ctx.now,
+                                                      ttl_s=s.ttl_seconds[h]) is not None
+            conn.commit()
+        self._consolidate(store, ctx, cand, dossier, prior, price, since)
+        return queued
+
+    def _consolidate(self, store, ctx, cand, dossier, view, price, since):
+        h = cand.horizon
+        fresh = research_freshness(view, fingerprint=dossier.fingerprint, horizon=h, price=price, now=ctx.now,
+                                   triggers_since=since, settings=ctx.settings)
+        if fresh is None:
+            with store.connect() as conn:
+                session = sorted(ctx.reference.values())[-1] if ctx.reference else ""
+                fresh = data.data_freshness(conn, [cand.instrument_key], session=session)[cand.instrument_key]
+        with store.connect() as conn:
+            try:  # news risk is wired by default (news_risk.blocking, issuer-wide); a test may inject its own
+                gates = brain.read_gates(conn, store, dossier.symbol, cand.isin, now=ctx.now,
+                                         news_block=self.news_block or brain.news_block(conn))
+            except sqlite3.OperationalError:  # gate tables absent: no verdict, so never ALERT or ENGINE_ELIGIBLE
+                gates = brain.GateReads()
+            if ctx.estop:
+                gates.emergency_stop = True
+            outcome = brain.consolidate(dossier, view, gates, freshness=fresh, now=ctx.now)
+            brain.record_outcome(conn, outcome, dossier.fingerprint, now=ctx.now)  # upsert: latest verdict wins
+            conn.commit()
+        ranked = ctx.pool.ranked(h) if ctx.pool else []
+        rnk = next((i + 1 for i, c in enumerate(ranked) if c.instrument_key == cand.instrument_key), None)
+        call(store, sstore.publish, [{"horizon": h, "symbol": dossier.symbol, "instrument_key": cand.instrument_key,
+                                      "rank": rnk, "score": dossier.score, "status": outcome.status, "freshness": fresh,
+                                      "reasons": outcome.reasons, "research": view, "cycle_id": ctx.id}], now=ctx.now)
+        self._event("outcome", symbol=dossier.symbol, horizon=h, status=outcome.status, freshness=fresh)
+        return outcome
+
+    async def _dispatch(self, ctx):
+        if ctx.estop or "stage4" not in ctx.work:
+            return
+        async with self._dispatch_lock:
+            started = await run_in_threadpool(self._dispatcher.dispatch_ready, window=ctx.window,
+                                              cycle_dispatched=ctx.dispatched, emergency_stop=ctx.estop,
+                                              settings=ctx.settings, now=ctx.now)
+            ctx.dispatched += len(started)
+            if started:
+                self._event("dispatched", ids=started)
+
+    # ------------------------------------------------------------ R6: resume, collect, consolidate
+    async def _research_round(self, store, ctx):
+        if ctx.estop:
+            return
+        done = await run_in_threadpool(self._dispatcher.collect, now=ctx.now)
+        if "stage4" in ctx.work:
+            async with self._dispatch_lock:  # C3: resume is capped and refuses under Emergency Stop
+                resumed = await run_in_threadpool(self._dispatcher.resume_interrupted, emergency_stop=ctx.estop,
+                                                  window=ctx.window, cycle_dispatched=ctx.dispatched,
+                                                  settings=ctx.settings, now=ctx.now)
+                ctx.dispatched += len(resumed)
+            if resumed:
+                self._event("resumed", ids=resumed)
+        for out in done:
+            await run_in_threadpool(self._reconsolidate, store, ctx, out["symbol"], out["horizon"])
+
+    def _reconsolidate(self, store, ctx, symbol, horizon):
+        with store.connect() as conn:
+            dossier = load_dossier(conn, symbol, horizon)
+            view = research_view(_latest_done(conn, symbol, horizon))
+            since = trig.since(conn, symbol, int(view["completed_at"] or 0)) if view else 0
+        u = self._keys.get(symbol.upper())
+        if dossier is None or u is None:
+            return None
+        quote = ctx.quotes.get(u["instrument_key"])
+        feats = ctx.features.get(u["instrument_key"])
+        price = (quote or {}).get("price") or (feats.metrics.get("close") if feats else None)
+        cand = Candidate(horizon, u["instrument_key"], u["symbol"], u["isin"], dossier.score, {}, None)
+        return self._consolidate(store, ctx, cand, dossier, view, price, since)

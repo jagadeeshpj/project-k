@@ -1,0 +1,343 @@
+{
+  "machine": {
+    "cpu_count": 22,
+    "ram_mib": 32188,
+    "python": "3.15.1",
+    "sqlite": "3.53.4",
+    "git_sha": "25998d5",
+    "calibration_s": 0.164,
+    "cpu_busy_pct": 14.7,
+    "calibration_after_ai_s": 0.373
+  },
+  "dataset": {
+    "symbols": 5000,
+    "sessions": 260
+  },
+  "targets": {
+    "t4": 180,
+    "t5": 900
+  },
+  "t4": {
+    "target_s": 180,
+    "cases": {
+      "2s_local": {
+        "first_new_s": 18.96,
+        "first_reused_s": 1.743,
+        "first_dispatch_s": 1.716,
+        "first_research_done_s": 19.119,
+        "first_cycle_s": 9.253,
+        "reused_cycle_s": 5.131,
+        "reused_dispatched": 0,
+        "cycles": 14,
+        "pass": true
+      },
+      "30s_local": {
+        "first_new_s": 163.733,
+        "first_reused_s": 3.848,
+        "first_dispatch_s": 1.768,
+        "first_research_done_s": 163.886,
+        "first_cycle_s": 9.225,
+        "reused_cycle_s": 12.309,
+        "reused_dispatched": 2,
+        "cycles": 72,
+        "pass": true
+      }
+    },
+    "pass": true,
+    "symbols": 5000,
+    "cycle_poll_s": 5.0,
+    "timeout_s": 1200.0,
+    "workers": 2,
+    "production_cycle_s": 900
+  },
+  "t5": {
+    "target_s": 900,
+    "top_n": 20,
+    "cases": {
+      "2s_local": {
+        "top20_s": 142.836,
+        "completed": 20,
+        "failed": 0,
+        "research_rows": 33,
+        "stopped": "target",
+        "run_s": 142.842,
+        "mock_review_calls": 60,
+        "profile": {
+          "finding_states": {
+            "COMPLETE": 17
+          },
+          "findings_reused": 5,
+          "fresh_findings": 12,
+          "duplicate_fresh_symbols": 0,
+          "job_span_s": [
+            15,
+            25,
+            25,
+            22,
+            22,
+            22,
+            24,
+            24,
+            23,
+            15,
+            17,
+            17,
+            17,
+            18,
+            9,
+            5,
+            5,
+            5,
+            1,
+            2
+          ],
+          "timeline_s": [
+            [
+              "BSE:SYN2755",
+              "intraday",
+              0,
+              15
+            ],
+            [
+              "BSE:SYN2985",
+              "intraday",
+              0,
+              25
+            ],
+            [
+              "BSE:SYN2985",
+              "swing",
+              0,
+              25
+            ],
+            [
+              "BSE:SYN3545",
+              "intraday",
+              14,
+              36
+            ],
+            [
+              "BSE:SYN3545",
+              "swing",
+              14,
+              36
+            ],
+            [
+              "BSE:SYN3141",
+              "swing",
+              24,
+              46
+            ],
+            [
+              "BSE:SYN3632",
+              "intraday",
+              33,
+              57
+            ],
+            [
+              "BSE:SYN3843",
+              "short_term",
+              43,
+              67
+            ],
+            [
+              "BSE:SYN4102",
+              "swing",
+              54,
+              77
+            ],
+            [
+              "BSE:SYN4933",
+              "intraday",
+              72,
+              87
+            ],
+            [
+              "BSE:SYN4954",
+              "intraday",
+              81,
+              98
+            ],
+            [
+              "SYN0320",
+              "swing",
+              91,
+              108
+            ],
+            [
+              "SYN0850",
+              "swing",
+              101,
+              118
+            ],
+            [
+              "SYN2134",
+              "intraday",
+              110,
+              128
+            ],
+            [
+              "SYN0850",
+              "swing",
+              120,
+              129
+            ],
+            [
+              "BSE:SYN3545",
+              "intraday",
+              129,
+              134
+            ],
+            [
+              "BSE:SYN3545",
+              "swing",
+              129,
+              134
+            ],
+            [
+              "SYN2134",
+              "intraday",
+              129,
+              134
+            ],
+            [
+              "BSE:SYN2755",
+              "intraday",
+              138,
+              139
+            ],
+            [
+              "BSE:SYN2985",
+              "swing",
+              138,
+              140
+            ],
+            [
+              "BSE:SYN3141",
+              "swing",
+              138,
+              null
+            ],
+            [
+              "BSE:SYN3545",
+              "intraday",
+              138,
+              null
+            ],
+            [
+              "BSE:SYN3545",
+              "swing",
+              138,
+              null
+            ]
+          ],
+          "median_job_span_s": 17,
+          "review_calls": 60
+        },
+        "pass": true
+      },
+      "30s_local": {
+        "top20_s": null,
+        "completed": 7,
+        "failed": 0,
+        "research_rows": 21,
+        "stopped": "timeout",
+        "run_s": 1200.055,
+        "mock_review_calls": 35,
+        "profile": {
+          "finding_states": {
+            "COMPLETE": 7
+          },
+          "findings_reused": 0,
+          "fresh_findings": 7,
+          "duplicate_fresh_symbols": 0,
+          "job_span_s": [
+            156,
+            306,
+            306,
+            296,
+            296,
+            298,
+            300
+          ],
+          "timeline_s": [
+            [
+              "BSE:SYN2755",
+              "intraday",
+              0,
+              156
+            ],
+            [
+              "BSE:SYN2985",
+              "intraday",
+              0,
+              306
+            ],
+            [
+              "BSE:SYN2985",
+              "swing",
+              0,
+              306
+            ],
+            [
+              "BSE:SYN3545",
+              "intraday",
+              160,
+              456
+            ],
+            [
+              "BSE:SYN3545",
+              "swing",
+              160,
+              456
+            ],
+            [
+              "BSE:SYN3141",
+              "swing",
+              309,
+              607
+            ],
+            [
+              "BSE:SYN3632",
+              "intraday",
+              457,
+              757
+            ],
+            [
+              "BSE:SYN3843",
+              "short_term",
+              601,
+              null
+            ],
+            [
+              "BSE:SYN4102",
+              "swing",
+              747,
+              null
+            ]
+          ],
+          "median_job_span_s": 298,
+          "review_calls": 35
+        },
+        "pass": false
+      }
+    },
+    "pass": false,
+    "symbols": 5000,
+    "cycle_poll_s": 5.0,
+    "timeout_s": 1200.0,
+    "workers": 2,
+    "production_cycle_s": 900
+  },
+  "notes": [
+    "Synthetic universe only; fixture transport; temp DB; no network.",
+    "machine.calibration_s is a fixed pure-Python loop timed at start; compare it across runs to judge CPU contention. machine.cpu_busy_pct is the system-wide CPU use over 0.5 s at start (the machine is shared with other agents).",
+    "Mock provider latencies; real-provider results require a user-run benchmark.",
+    "t4/t5: full ShortlistPipeline worker loop with production default sizes (pool 200, detail 50, ai 20, 10 research jobs per market cycle, 2 outstanding jobs) and a real ResearchService lane; only Engine.review is mocked (MockReviewer, injected latency), evidence is a fixed synthetic bundle, and the clock is pinned to a Friday 12:00 IST market window.",
+    "mode local = one review at a time (Free Only local gate); cloud = reviews in parallel. Mock reviews bypass the AI router, so ai_daily_calls is never consumed and its cap is not exercised.",
+    "first_new_s = start to the first Stage-5 outcome built on a review made in this run (no previous snapshot). first_reused_s = a restarted pipeline over the left-over snapshot: start to the first outcome that carries completed research, with no new review.",
+    "t5 counts DONE Stage-4 rows; the run stops at 20 completions, when no research remains, or at timeout_s (1200.0 s). The pipeline re-runs a cycle every cycle_poll_s (5.0 s) here; the app's cadence is rescore_minutes (900 s), and the 10-per-cycle cap means 20 completions need at least two cycles, so production T5 adds cadence waits.",
+    "ai cases ran with 2 worker process(es); parallel cases share the CPU.",
+    "ai wall time 1326.2 s."
+  ]
+}

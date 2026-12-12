@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from backend.lifecycle import IST, UNIVERSE_SYMBOL
 from backend.setup_score import completed_weeks, rsi14
-from backend.upstox import MarketError, load_settings
+from backend.upstox import load_settings
 from backend.upstox_routes import localhost_settings
 
 
@@ -55,7 +55,7 @@ def collect_alignment(store, market, symbol, side="BUY", *, now=None):
     def history(key, resolution, first=None, last=None):
         try:
             return market.candles(config, key, resolution, first, last, store=store)
-        except MarketError as error:
+        except Exception as error:  # any history failure (provider, network guard, catalog) means "unavailable", never a 500
             warnings.append(f"{key} {resolution} · {error}")
             return []
 

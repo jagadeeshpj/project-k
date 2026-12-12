@@ -58,7 +58,11 @@ def label(value, default="—"):
     return value
 
 
-def publish(conn, kind, category, severity, message, metadata=None, *, session=None, dedupe=None):
+def publish(conn, kind, category, severity, message, metadata=None, *, session=None, dedupe=None, quiet=None):
+    # quiet: seconds during which an identical (type, message) event is not repeated, so a failing loop cannot flood the feed
+    if quiet and conn.execute("SELECT 1 FROM workstation_events WHERE type=? AND message=? AND created>? LIMIT 1",
+                              (kind, redacted(message)[:500], int((time() - quiet) * 1000))).fetchone():
+        return
     conn.execute("""INSERT OR IGNORE INTO workstation_events(session_id,created,severity,type,category,message,metadata,dedupe)
                     VALUES(?,?,?,?,?,?,?,?)""", (session, int(time() * 1000), severity, kind, category, redacted(message)[:500],
                                                  json.dumps(metadata or {}, ensure_ascii=False), dedupe))

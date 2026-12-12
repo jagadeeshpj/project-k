@@ -1,0 +1,22 @@
+/* forecast + simulator (tokens only) */
+.fc { gap: var(--gap); }
+.fc-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--gap); }
+.fc-h { padding: 0 12px; background: var(--raised); color: var(--text); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); cursor: pointer; }
+.fc-h[aria-pressed="true"] { background: var(--accent-tint); border-color: var(--accent); color: var(--accent); }
+.fc-label { padding: var(--panel-pad); border: 1px solid var(--warn); border-radius: var(--radius-sm); background: var(--warn-tint); font-size: 12px; }
+.fc-note, .fc-dim { color: var(--muted); font-size: 12px; margin: 4px 0; }
+.fc-notes { margin: 4px 0 0; padding-left: 18px; color: var(--muted); font-size: 12px; }
+.fc-svg { width: 100%; height: auto; max-height: 300px; display: block; }
+.fc-axis { fill: var(--muted); font-size: 10px; font-family: var(--font-mono); }
+.fc-grid { stroke: var(--chart-grid); stroke-width: 1; }
+.fc-band { fill: var(--chart-band); stroke: none; }
+.fc-start { stroke: var(--control); stroke-dasharray: 4 3; }
+.fc-bull, .fc-bear, .fc-base { fill: none; stroke-width: 1.5; }
+.fc-bull { stroke: var(--pos); } .fc-bear { stroke: var(--neg); } .fc-base { stroke: var(--accent); stroke-width: 2.25; }
+text.fc-bull-t { fill: var(--pos); } text.fc-bear-t { fill: var(--neg); }
+.fc-whisker { stroke: var(--control); stroke-width: 1.5; }
+.fc-iqr { fill: var(--accent-tint); stroke: var(--accent); }
+.fc-median { stroke: var(--text); stroke-width: 2; }
+.fc-current { fill: var(--warn); stroke: var(--bg); }
+.fc-gain { color: var(--pos); } .fc-loss { color: var(--neg); }
+.fc input[type="number"] { width: 140px; background: var(--bg); color: var(--text); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); padding: 0 8px; }

@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from backend import app as server
+from tests.gate_helpers import seed_pass
 from backend.core import Store, execute, snapshot
 from backend.lifecycle import SessionSettings, authorize
 from backend.upstox import MarketError, MarketSettings, store_settings
@@ -95,10 +96,11 @@ def test_manual_permissions_and_sizing_preserve_managed_protection(desk):
     with pytest.raises(ValueError, match="side is disabled"):
         execute(store, "INFY", "BUY", 1, 100, require_manual_authorization=True)
     with pytest.raises(ValueError, match="One share"):
-        execute(store, "TCS", "BUY", None, 100, managed=(98, 104), session_id=session, sizing_volume=999)
-    fill = execute(store, "INFY", "BUY", None, 100, "sized", managed=(98, 104), session_id=session, sizing_volume=10_000)
+        execute(store, "TCS", "BUY", None, 100, issuer="INE000TEST01", managed=(98, 104), session_id=session, sizing_volume=999)
+    seed_pass(store, "INFY", "sized")  # seed: test bypasses engine evaluation
+    fill = execute(store, "INFY", "BUY", None, 100, "sized", issuer="INE000TEST01", managed=(98, 104), session_id=session, sizing_volume=10_000)
     assert fill["quantity"] == 2
-    assert fill == execute(store, "INFY", "BUY", None, 100, "sized", managed=(98, 104), session_id=session, sizing_volume=10_000)
+    assert fill == execute(store, "INFY", "BUY", None, 100, "sized", issuer="INE000TEST01", managed=(98, 104), session_id=session, sizing_volume=10_000)
     with pytest.raises(ValueError, match="existing protection"):
         execute(store, "INFY", "SELL", 2, 100, require_manual_authorization=True)
     store.set_setting("emergency_stop", "true")
@@ -111,9 +113,12 @@ def test_concurrent_managed_orders_share_authorized_cash_and_stop_risk(desk):
     store, _ = desk
     session = authorize(store, SessionSettings(mode="paper", capital_rupees=500, max_daily_loss_rupees=5), int(time()) + 3600)
 
+    for symbol in ("INFY", "TCS"):
+        seed_pass(store, symbol, f"c-{symbol}")  # seed: test bypasses engine evaluation
+
     def attempt(symbol):
         try:
-            return execute(store, symbol, "BUY", None, 100, managed=(98, 104), session_id=session, sizing_volume=10_000)
+            return execute(store, symbol, "BUY", None, 100, f"c-{symbol}", issuer="INE000TEST01", managed=(98, 104), session_id=session, sizing_volume=10_000)
         except ValueError as error:
             assert "One share exceeds" in str(error)
             return None

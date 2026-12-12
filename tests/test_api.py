@@ -6,6 +6,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.gate_helpers import seed_pass
 from backend.core import Store, execute
 from backend.terminal import Preferences, candles, preferences
 
@@ -23,7 +24,7 @@ def store(tmp_path, monkeypatch):
 
 @pytest.fixture
 def client(store):
-    with TestClient(server.app) as client:
+    with TestClient(server.app, base_url="http://127.0.0.1") as client:
         yield client
 
 
@@ -44,14 +45,16 @@ def test_consensus_rejects_missing_evidence_and_persists_reports(client):
     assert client.get("/api/decisions").json()[0] == data
 
 
-def test_risk_engine_blocks_over_cap_and_invalid_quote(client):
+def test_risk_engine_blocks_over_cap_and_invalid_quote(client, store):
+    seed_pass(store, "INFY")
     order = {"symbol": "INFY", "side": "BUY", "quantity": 2, "price": 1850}
     assert "cap" in client.post("/api/orders", json=order).json()["detail"]
     assert client.post("/api/orders", json={**order, "quantity": 1, "price": 1}).status_code == 422
     assert client.get("/api/dashboard").json()["orders"] == []
 
 
-def test_emergency_stop_blocks_orders_and_records_transition(client):
+def test_emergency_stop_blocks_orders_and_records_transition(client, store):
+    seed_pass(store, "ICICIBANK")
     client.post("/api/emergency-stop", json={"active": True})
     response = client.post("/api/orders", json={"symbol": "ICICIBANK", "side": "BUY", "quantity": 1})
     assert response.status_code == 422
@@ -59,6 +62,7 @@ def test_emergency_stop_blocks_orders_and_records_transition(client):
 
 
 def test_fill_roundtrip_and_idempotency(client, store):
+    seed_pass(store, "ICICIBANK")
     order = {"symbol": "ICICIBANK", "side": "BUY", "quantity": 1, "request_id": str(uuid4())}
     first = client.post("/api/orders", json=order).json()
     assert client.post("/api/orders", json=order).json() == first
@@ -74,6 +78,7 @@ def test_fill_roundtrip_and_idempotency(client, store):
 
 
 def test_concurrent_sell_cannot_oversell(store):
+    seed_pass(store, "INFY")
     execute(store, "INFY", "BUY", 1, 1850)
 
     def sell(_):
@@ -114,7 +119,7 @@ def test_aggregate_candles_and_provenance(client):
 
 
 def test_stream_delivers_real_snapshot(client):
-    with client.websocket_connect("/api/stream") as socket:
+    with client.websocket_connect("/api/stream", headers={"host": "127.0.0.1"}) as socket:
         snapshot = socket.receive_json()
     assert snapshot["quote_source"] == "SIMULATED"
     assert snapshot["equity"] == 10000

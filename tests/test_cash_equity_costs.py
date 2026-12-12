@@ -7,6 +7,7 @@ import pytest
 from backend.backtest import BacktestRequest, Candle, run_backtest
 from backend.cash_equity_costs import (BrokeragePlan, EquityInstrument, NSE_2026, adverse_price, affordable_shares,
                                        contract_stt_increment, equity_charges, exchange_rates, target_envelope)
+from tests.gate_helpers import seed_pass
 from backend.core import Store, execute, snapshot
 from backend.execution_trace import record_stage, timeline
 from backend.lifecycle import IST, SessionSettings, active_session, authorize, enqueue, intraday_positions_to_close
@@ -55,7 +56,9 @@ def test_account_plan_and_dp_accrual_stay_in_paper_ledger(tmp_path):
     store = Store(tmp_path / "costs.db")
     nse = EquityInstrument(exchange="NSE", isin="INE009A01021")
     bse = EquityInstrument(exchange="BSE", isin="INE009A01021", bse_fee_per_crore=375)
+    seed_pass(store, "INFY")
     execute(store, "INFY", "BUY", 2, 500, instrument=nse)
+    seed_pass(store, "BSE:INFY")
     execute(store, "BSE:INFY", "BUY", 1, 500, instrument=bse)
     execute(store, "INFY", "SELL", 1, 501)
     execute(store, "BSE:INFY", "SELL", 1, 501)
@@ -72,11 +75,13 @@ def test_account_plan_and_dp_accrual_stay_in_paper_ledger(tmp_path):
 def test_automatic_winddown_cannot_reclassify_or_sell_delivery(tmp_path):
     store = Store(tmp_path / "horizon.db")
     nse = EquityInstrument(exchange="NSE", isin="INE009A01021")
+    seed_pass(store, "INFY")
     execute(store, "INFY", "BUY", 1, 150, instrument=nse)
     session = authorize(store, SessionSettings(mode="paper", manual_buy=True, end_policy="close_intraday"), int(time()) + 3600)
     execute(store, "INFY", "BUY", 1, 150, instrument=nse, require_manual_authorization=True)
     tcs = EquityInstrument(exchange="NSE", isin="INE467B01029")
-    execute(store, "TCS", "BUY", 1, 100, instrument=tcs, managed=(98, 104), session_id=session)
+    seed_pass(store, "TCS", "c-tcs")  # seed: test bypasses engine evaluation
+    execute(store, "TCS", "BUY", 1, 100, "c-tcs", instrument=tcs, issuer="INE000TEST01", managed=(98, 104), session_id=session)
     with store.connect() as conn:
         assert intraday_positions_to_close(conn, active_session(store)) == {"TCS"}
         terms = conn.execute("SELECT symbol,origin,terms->>'product' FROM paper_position_terms ORDER BY symbol").fetchall()
@@ -120,6 +125,7 @@ def test_replay_ignores_future_bars_outside_its_authorized_window():
 def test_stale_execution_observation_is_rejected_inside_transaction(tmp_path):
     store = Store(tmp_path / "stale.db")
     authorize(store, SessionSettings(mode="paper", manual_buy=True), int(time()) + 3600)
+    seed_pass(store, "INFY")
     with pytest.raises(ValueError, match="expired before the paper order"):
         execute(store, "INFY", "BUY", 1, 150, require_manual_authorization=True, quote_observed_at=time() - 75)
     assert snapshot(store, {})["positions"] == [] and snapshot(store, {})["cash"] == 10_000

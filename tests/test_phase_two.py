@@ -9,6 +9,7 @@ import pytest
 
 from backend.ai_providers import ProviderConfig, ProviderError, Providers
 from backend.candle_cache import stats
+from tests.gate_helpers import seed_pass
 from backend.core import Store, execute
 from backend.cash_equity_costs import EquityInstrument
 from backend.discovery_policy import coverage, primary_listings
@@ -222,9 +223,10 @@ def test_ask_depth_and_net_cost_gate_precede_atomic_protection(tmp_path):
     book = {"ask_paise": 10_000, "ask_quantity": 3, "fetched_at": now, "spread_bps": 5}
     options = dict(session_id=session, sizing_volume=300_000, execution_book=book, instrument=instrument, quote_observed_at=now)
     with pytest.raises(ValueError, match="Net reward-to-risk"):
-        execute(store, "ABC", "BUY", None, 100.10, managed=(98.10, 102.10), **options)
+        execute(store, "ABC", "BUY", None, 100.10, issuer="INE000TEST01", managed=(98.10, 102.10), **options)
     assert not store.orders()
-    fill = execute(store, "ABC", "BUY", None, 100.10, managed=(98.10, 104.10), **options)
+    seed_pass(store, "ABC", "abc-1")  # seed: test bypasses engine evaluation
+    fill = execute(store, "ABC", "BUY", None, 100.10, "abc-1", issuer="INE000TEST01", managed=(98.10, 104.10), **options)
     assert fill["quantity"] == 3 and fill["price"] == 100.10
     assert fill["sizing"]["net_reward_risk"] >= 1.5
     with store.connect() as conn:

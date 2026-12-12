@@ -1,0 +1,28 @@
+/* terminal-x: owned by L8 (Trading Terminal polish). Tokens only. */
+/* Emergency Stop + PAPER MODE stay pinned in the topbar (outside the scrolling main). */
+.topbar { position: sticky; top: 0; }
+.top-right { flex: 0 0 auto; }
+#emergency { flex: 0 0 auto; }
+/* Sensible max layout so 2560 does not stretch the terminal. */
+#workspace-content { max-width: 2000px; width: 100%; margin-inline: auto; min-width: 0; }
+/* Ticket: PAPER label and prominent backend reason. */
+.ticket-paper { margin-inline-start: auto; font-weight: 700; }
+#ticket-message[data-kind] { padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius); font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; color: var(--text); }
+#ticket-message[data-kind="blocked"] { border-color: var(--neg); border-inline-start-width: 4px; color: var(--neg); background: var(--neg-tint); font-weight: 600; }
+#ticket-message[data-kind="filled"] { border-color: var(--pos); }
+/* Watchlist: clear selected row. */
+tr.selected td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+/* Resilient chart: never wider than its panel. */
+#chart { max-width: 100%; min-width: 0; }
+@media (max-width: 760px) { .market-grid, .lower-grid { grid-template-columns: minmax(0, 1fr); } }
+/* Concept B dense terminal (>=1366): chart dominant | watchlist | order ticket, blotter below. Same element ids, grid only. */
+@media (min-width: 1366px) {
+  html[data-nexus-view="chart"] #workspace-content { display: grid; grid-template-columns: minmax(0, 1fr) 240px 280px; grid-template-areas: "chart watch ticket" "blotter blotter ticket"; align-items: stretch; gap: var(--gap); }
+  html[data-nexus-view="chart"] #workspace-content > :not(#market-grid):not(#lower-grid) { grid-column: 1 / -1; }
+  html[data-nexus-view="chart"] #market-grid, html[data-nexus-view="chart"] #lower-grid { display: contents; }
+  html[data-nexus-view="chart"] #chart-panel { grid-area: chart; min-width: 0; }
+  html[data-nexus-view="chart"] #monitored-panel { grid-area: watch; min-width: 0; min-height: 0; overflow: auto; }
+  html[data-nexus-view="chart"] .ticket-panel { grid-area: ticket; min-width: 0; }
+  html[data-nexus-view="chart"] .records-panel { grid-area: blotter; min-width: 0; }
+  :root { --chart-height: clamp(300px, 44vh, 620px); }
+}

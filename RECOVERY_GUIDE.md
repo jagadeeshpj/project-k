@@ -81,3 +81,5 @@ Use the same `-Port` for registration and stop, restart, or status scripts if yo
 ```
 
 Only use `restore-nexus.ps1 -BackupName <backup-file-name> -ReplaceOfflineLedger` when you intend to replace the stopped application’s ledger. This operation acquires the instance lock, verifies the source, creates a verified backup of the existing ledger and writes the restored ledger through SQLite. A corrupt backup fails verification before restoration. After a restore, start the backend, inspect the recovery checkpoint and compare fills, cash, and positions before authorizing a new session.
+
+Backups labelled `pre-*` (made before each schema migration or restore) are never pruned by retention; delete old ones by hand from `data/backups/` once they are no longer needed.

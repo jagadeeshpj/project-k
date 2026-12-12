@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend import app as server
+from tests.gate_helpers import seed_pass
 from backend.core import Store, execute
 from backend.engine import EngineConfig, save_engine
 from backend.lifecycle import SessionSettings, authorize
@@ -77,7 +78,8 @@ def test_quarantine_excludes_content_and_blocks_automated_entry(database):
     ingest(database, suspicious)
     with database.connect() as conn:
         assert not held(conn, "INFY", "INE009A01021")
-    execute(database, "INFY", "BUY", 1, 100, managed=(90, 120), issuer="INE009A01021", session_id=session)
+    seed_pass(database, "INFY", "i-infy")  # seed: test bypasses engine evaluation
+    execute(database, "INFY", "BUY", 1, 100, "i-infy", managed=(90, 120), issuer="INE009A01021", session_id=session)
     set_hold(database, "INFY", "Suspected confidential disclosure")
     assert execute(database, "INFY", "SELL", 1, 85, protective=True)["status"] == "FILLED"
 

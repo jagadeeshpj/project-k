@@ -162,7 +162,7 @@ for (const control of document.querySelectorAll("[data-session-action]")) contro
   finally { busy = false; sessionView(false).catch(() => {}); }
 });
 $("sessions-end").addEventListener("click", async () => {
-  if (!window.confirm("Disable new entries and prepare shutdown? Keep Nexus running until its readiness check passes.")) return;
+  if (!await window.nexusConfirm("Prepare shutdown", "Disable new entries and prepare shutdown? Keep Nexus running until its readiness check passes.")) return;
   try {
     await api("recovery/prepare", "POST");
     text("sessions-message", "Shutdown preparation requested. Check readiness before closing the backend.");

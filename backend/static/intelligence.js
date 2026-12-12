@@ -185,7 +185,7 @@ async function loadStatus() {
     table("intel-holds", ["Issuer", "Reason", "Opened", "Disposition"], status.holds.map((hold) => [
       hold.issuer, hold.reason, stamp(hold.created_at),
       button("Discard and clear hold", async () => {
-        if (!window.confirm("Confirm review of " + hold.issuer + ". Discard the suspect material and clear the entry hold?")) return;
+        if (!await window.nexusConfirm("Discard and clear hold", "Confirm review of " + hold.issuer + ". Discard the suspect material and clear the entry hold?")) return;
         try {
           await api("holds/" + encodeURIComponent(hold.issuer) + "/dismiss", "POST");
           await loadStatus();

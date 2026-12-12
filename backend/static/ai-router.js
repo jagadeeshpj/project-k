@@ -193,7 +193,7 @@ $("router-settings").addEventListener("submit", async (event) => {
   if (!view) return;
   const mode = $("router-mode").value;
   const paid = mode !== "free" && $("router-paid").checked;
-  if (paid && !view.settings.paid_authorized && !window.confirm("Allow paid models only during a session with positive spending caps?")) return;
+  if (paid && !view.settings.paid_authorized && !await window.nexusConfirm("Allow paid models", "Allow paid models only during a session with positive spending caps?")) return;
   try {
     await save({ ...view.settings, mode, paid_authorized: paid,
       automatic: $("router-auto").checked, max_attempts: $("router-attempts").valueAsNumber });
@@ -227,7 +227,7 @@ $("router-refresh").addEventListener("click", () => refresh().catch((error) => m
 $("router-probe").addEventListener("click", () => probe({}).catch((error) => message(error.message)));
 $("router-failover").addEventListener("click", () => probe({ skip_primary: true }).catch((error) => message(error.message)));
 $("router-reset").addEventListener("click", async () => {
-  if (!window.confirm("Reset saved provider cooldowns and allow eligible models to be checked again?")) return;
+  if (!await window.nexusConfirm("Reset cooldowns", "Reset saved provider cooldowns and allow eligible models to be checked again?")) return;
   try { await api("ai-router/reset", "POST"); await refresh(); message("Cooldowns reset."); }
   catch (error) { message(error.message); }
 });

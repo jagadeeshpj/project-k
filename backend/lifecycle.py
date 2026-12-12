@@ -340,10 +340,7 @@ def guard_entry(conn, session_id, symbol, total, *, now=None, rotation_id=None):
     costs = conn.execute("SELECT COALESCE(SUM(cost_paise),0) FROM positions").fetchone()[0]
     if costs + total + cash_reserved(conn, rotation_id) > config.capital_rupees * 100:
         raise ValueError("Session capital allocation reached")
-    daily = conn.execute("SELECT COALESCE(SUM(realized_paise),0) FROM orders WHERE trading_day=?",
-                         (row["trading_day"],)).fetchone()[0]
-    if daily <= -config.max_daily_loss_rupees * 100:
-        raise ValueError("Daily realized loss limit reached across all sessions")
+    # the daily loss limit for every BUY is enforced by backend.daily_loss inside the paper fill
 
 
 def intraday_positions_to_close(conn, session):

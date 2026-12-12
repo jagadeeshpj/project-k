@@ -1,0 +1,73 @@
+/* NEXUS PRO design tokens (UI_UX_DESIGN_SYSTEM.md §2). Loaded after terminal.css: colour names
+   shared with the legacy sheet re-skin it too. Density vars are scoped to .ws so legacy rows keep 35px. */
+:root {
+  color-scheme: dark;
+  --bg: #0e1218; --rail: #11161d; --panel: #151b23; --raised: #1b2330; --hover: #212b39; --selected: #1a2a3a;
+  --line: #253041; --line-strong: #33415a; --control: #66778f;
+  --text: #e3e9f1; --muted: #97a6b9; --dim: #8091a6;
+  --accent: #5bbcd0; --accent-tint: rgb(91 188 208 / .14); --on-accent: #0e1218;
+  --pos: #45c48b; --pos-tint: rgb(69 196 139 / .14);
+  --neg: #ec7070; --neg-tint: rgb(236 112 112 / .14);
+  --warn: #deac45; --warn-tint: rgb(222 172 69 / .14);
+  --info: var(--accent); --stop: #b5373b; --on-stop: #ffffff; --focus: var(--accent);
+  --chart-up: var(--pos); --chart-down: var(--neg); --chart-grid: #1d2532;
+  --chart-ema: var(--accent); --chart-sma: #b39ddb; --chart-vwap: #deac45;
+  --chart-band: rgb(91 188 208 / .16); --chart-volume-up: rgb(69 196 139 / .45); --chart-volume-down: rgb(236 112 112 / .45);
+  --font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-fig: "Bahnschrift SemiCondensed", "Bahnschrift", "Segoe UI", sans-serif;
+  --font-mono: "Cascadia Mono", Consolas, monospace;
+  --radius-sm: 2px; --radius-lg: 4px;
+  --shadow-overlay: 0 8px 24px rgb(0 0 0 / .45);
+  --t-fast: 120ms; --t-med: 180ms; --t-drawer: 200ms; --ease-out: cubic-bezier(.2, .7, .2, 1);
+  --topbar-h: 48px; --rail-w: 216px; --rail-w-icon: 52px;
+  --z-sticky: 10; --z-drawer: 30; --z-overlay: 40; --z-dialog: 50; --z-toast: 60;
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f4f6f9; --rail: #eef1f5; --panel: #ffffff; --raised: #eef1f5; --hover: #e6ebf1; --selected: #dcebf3;
+  --line: #dde3ea; --line-strong: #c7d0db; --control: #768395;
+  --text: #17202b; --muted: #4b5869; --dim: #56616f;
+  --accent: #0a6f82; --accent-tint: rgb(10 111 130 / .12); --on-accent: #ffffff;
+  --pos: #176b42; --pos-tint: rgb(23 107 66 / .12); --neg: #b8322e; --neg-tint: rgb(184 50 46 / .12);
+  --warn: #8a5a00; --warn-tint: rgb(138 90 0 / .12);
+  --chart-grid: #e6ebf1; --chart-sma: #6a4fb3; --chart-vwap: #8a5a00; --chart-band: rgb(10 111 130 / .14);
+  --shadow-overlay: 0 8px 24px rgb(23 32 43 / .18);
+}
+.ws, [data-density="compact"] .ws {
+  --row: 26px; --row-header: 28px; --cell-x: 8px; --cell-y: 4px;
+  --panel-pad: 8px; --gap: 8px; --control-h: 28px; --target-min: 24px; --fs-table: 12px;
+}
+[data-density="comfortable"] .ws {
+  --row: 34px; --row-header: 34px; --cell-x: 12px; --cell-y: 8px;
+  --panel-pad: 12px; --gap: 12px; --control-h: 34px; --target-min: 32px; --fs-table: 13px;
+}
+@media (pointer: coarse) { .ws { --target-min: 44px; --control-h: 40px; } }
+
+/* Shared primitives used by ws/ui.js. Lane 1 owns and may refine these. */
+.ws { display: grid; gap: var(--gap); font-family: var(--font-ui); color: var(--text); min-width: 0; }
+.ws-grid { display: grid; gap: var(--gap); grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); }
+.ws-panel { background: var(--panel); border: 1px solid var(--line-strong); border-radius: var(--radius-lg); min-width: 0; display: flex; flex-direction: column; }
+.ws-panel > header { display: flex; align-items: center; gap: var(--gap); padding: var(--panel-pad); border-bottom: 1px solid var(--line); background: var(--raised); }
+.ws-panel > header h2 { margin: 0; font-size: 13px; font-weight: 600; letter-spacing: .02em; flex: 1; }
+.ws-panel > .ws-body { padding: var(--panel-pad); min-width: 0; overflow: auto; }
+.ws-table { width: 100%; border-collapse: collapse; font-size: var(--fs-table); font-variant-numeric: tabular-nums; }
+.ws-table th { position: sticky; top: 0; z-index: var(--z-sticky); background: var(--raised); color: var(--muted); font-weight: 600; text-align: left; height: var(--row-header); padding: 0 var(--cell-x); border-bottom: 1px solid var(--line-strong); white-space: nowrap; }
+.ws-table td { height: var(--row); padding: var(--cell-y) var(--cell-x); border-bottom: 1px solid var(--line); vertical-align: middle; }
+.ws-table td.num, .ws-table th.num { text-align: right; font-family: var(--font-mono); }
+.ws-table tbody tr:hover { background: var(--hover); }
+.ws-badge { display: inline-flex; align-items: center; gap: 4px; padding: 0 6px; min-height: 18px; border: 1px solid var(--control); border-radius: var(--radius-sm); font-size: 11px; font-weight: 600; letter-spacing: .03em; white-space: nowrap; }
+.ws-badge.pos { color: var(--pos); background: var(--pos-tint); border-color: currentColor; }
+.ws-badge.neg { color: var(--neg); background: var(--neg-tint); border-color: currentColor; }
+.ws-badge.warn { color: var(--warn); background: var(--warn-tint); border-color: currentColor; }
+.ws-badge.info { color: var(--accent); background: var(--accent-tint); border-color: currentColor; }
+.ws-state { padding: 16px var(--panel-pad); color: var(--muted); font-size: 13px; }
+.ws-state.error { color: var(--neg); }
+.ws-metrics { display: grid; gap: var(--gap); grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
+.ws-metric { background: var(--panel); border: 1px solid var(--line-strong); border-radius: var(--radius-lg); padding: var(--panel-pad); }
+.ws-metric span { display: block; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; }
+.ws-metric strong { display: block; font-family: var(--font-fig); font-size: 20px; font-variant-numeric: tabular-nums; margin-top: 2px; }
+.ws-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line-strong); overflow-x: auto; }
+.ws-tabs a { padding: 6px 12px; color: var(--muted); text-decoration: none; border-bottom: 2px solid transparent; white-space: nowrap; font-size: 13px; }
+.ws-tabs a[aria-current="page"] { color: var(--text); border-bottom-color: var(--accent); }
+.ws button, .ws select, .ws input { min-height: var(--control-h); }
+.ws :focus-visible, :focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }

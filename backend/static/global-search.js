@@ -1,4 +1,5 @@
 import { displayLabel, registerInstruments } from "./instrument-utils.js";
+import { WORKSPACE_LINKS } from "/assets/ws/ui.js";
 
 const $ = (id) => document.getElementById(id);
 const dialog = $("palette");
@@ -6,6 +7,7 @@ const input = $("palette-search");
 const workspaces = $("palette-workspaces");
 const instruments = $("palette-instruments");
 const status = $("palette-status");
+if (workspaces?.previousElementSibling) workspaces.previousElementSibling.textContent = "Go to workspace";
 const more = $("palette-more");
 let timer, controller, keyboardIndex = -1, listed = 0;
 let target;
@@ -50,10 +52,11 @@ async function equities(query, offset = 0) {
       const watch = document.createElement("a"); watch.href = `/?watch=${encodeURIComponent(row.symbol)}#investment`;
       watch.textContent = "Add"; watch.title = `Add ${displayLabel(row.trading_symbol, row.exchange)} to a watchlist`;
       const choice = anchor(displayLabel(row.trading_symbol, row.exchange), `${row.name} · ${row.instrument_type} · ${row.isin}`,
-        `/?symbol=${encodeURIComponent(row.symbol)}#chart`);
-      if (target) choice.addEventListener("click", (event) => {
-        event.preventDefault();
-        window.dispatchEvent(new CustomEvent("nexus:instrument-picked", { detail: { target, row } }));
+        "#research-terminal");
+      choice.addEventListener("click", (event) => {
+        if (target) event.preventDefault();
+        // Field pickers keep their own target; a plain search selects the stock and opens the Research Terminal.
+        window.dispatchEvent(new CustomEvent("nexus:instrument-picked", { detail: { target: target || "terminal", row } }));
       });
       wrapper.append(choice);
       if (!target) wrapper.append(watch);
@@ -75,9 +78,10 @@ function search() {
   clearTimeout(timer);
   controller?.abort();
   const query = input.value.trim();
-  const links = [...document.querySelectorAll("#rail nav a")].map((link) => [link.lastChild.textContent.trim(), link.hash]);
-  links.push(["Agent review", "#agents"], ["AI Router", "#ai-router"], ["Market Scanner", "#scanner"], ["Session controls", "#session"],
-    ["Performance & Stress", "#performance"], ["Backtest Laboratory", "#research"], ["My Holdings", "#holdings"],
+  const links = [...WORKSPACE_LINKS];
+  links.push(["Classic: Overview", "#overview"], ["Classic: AI Command Center", "#ai-center"], ["Classic: Research Studio", "#research-studio"],
+    ["Classic: Portfolio & Analytics", "#portfolio"], ["Agent review", "#agents"], ["AI Router", "#ai-router"], ["Market Scanner", "#scanner"],
+    ["Session controls", "#session"], ["Performance & Stress", "#performance"], ["Backtest Laboratory", "#research"], ["My Holdings", "#holdings"],
     ["NEXUS AI Buddy", "#buddy"], ["Investment & IPOs", "#investment"], ["Corporate Intelligence", "#intelligence"],
     ["Corporate Intelligence settings", "#intelligence-settings"], ["Notifications", "#notifications"], ["Recovery and safe shutdown", "#recovery"]);
   workspaces.replaceChildren(...(target ? [] : links).filter(([name]) => name.toLowerCase().includes(query.toLowerCase()))

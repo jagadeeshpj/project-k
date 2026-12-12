@@ -7,6 +7,8 @@ from fastapi.testclient import TestClient
 import pytest
 
 from backend import app as server, trade_plan, upstox
+from backend.upstox import MarketError
+from tests.gate_helpers import seed_pass
 from backend.core import Store, execute
 from backend.lifecycle import IST, SessionSettings, authorize
 
@@ -47,6 +49,7 @@ def test_watchlist_venue_identity_and_persistence(workstation, monkeypatch):
 def test_journal_performance_stress_and_venue_markers(workstation, monkeypatch):
     store, client = workstation
     monkeypatch.setenv("NEXUS_MARKET_MODE", "fixture")
+    seed_pass(store, "INFY")
     buy = execute(store, "INFY", "BUY", 2, 100)
     sell = execute(store, "INFY", "SELL", 1, 110)
     rows = client.get("/api/portfolio/journal/export?format=json").json()
@@ -146,7 +149,8 @@ def test_checklist_token_matches_one_order_and_rechecks_compliance(tmp_path, mon
     session = authorize(store, SessionSettings(mode="paper", manual_buy=True, max_position_risk_rupees=100),
                         store.stamp + 7200, now=store.stamp)
     client = TestClient(server.app, base_url="http://localhost")
-    order = {"symbol": "INFY", "side": "BUY", "quantity": 2, "price": 500}
+    seed_pass(store, "INFY")
+    order = {"symbol": "INFY", "side": "BUY", "quantity": 2, "price": 500, "request_id": str(uuid4())}
     assert client.post("/api/orders", json=order).status_code == 422
     plan = {"symbol": "INFY", "exchange": "NSE", "side": "BUY", "quantity": 2, "entry_price": 50_000,
             "stop_price": 49_800, "target_price": 65_000, "trade_reason": "Verified setup survived all blocking checks.",
@@ -157,15 +161,16 @@ def test_checklist_token_matches_one_order_and_rechecks_compliance(tmp_path, mon
     assert report["trade_allowed"], report
     assert len(report["checks"]) == 10
     order["plan_id"] = report["plan_id"]
-    assert client.post("/api/orders", json={**order, "quantity": 1}).status_code == 422
+    mismatch = client.post("/api/orders", json={**order, "quantity": 1, "request_id": str(uuid4())})
+    assert mismatch.status_code == 422 and "no longer matches" in mismatch.json()["detail"]
     store.stamp += 46
-    assert "expired" in client.post("/api/orders", json=order).json()["detail"]
+    assert "expired" in client.post("/api/orders", json={**order, "request_id": str(uuid4())}).json()["detail"]
     tick["trade_time"] = store.stamp
     order["plan_id"] = client.post("/api/paper/validate-trade-plan", json=plan).json()["plan_id"]
     from backend.intelligence import set_hold
 
     set_hold(store, "INFY", "test compliance hold", KEY.split("|")[1])
-    assert "compliance hold" in client.post("/api/orders", json=order).json()["detail"]
+    assert "compliance hold" in client.post("/api/orders", json={**order, "request_id": str(uuid4())}).json()["detail"]
     with store.connect() as conn:
         conn.execute("UPDATE intel_holds SET cleared_at=?", (store.stamp,))
     order["request_id"] = str(uuid4())
@@ -235,7 +240,8 @@ def test_trend_timeframes_use_closed_bars(workstation, monkeypatch):
 def test_managed_sizing_records_exact_risk_and_settlement(workstation):
     store, client = workstation
     session = authorize(store, SessionSettings(mode="paper"), int(datetime.now(IST).timestamp()) + 7200)
-    fill = execute(store, "INFY", "BUY", None, 1000, managed=(995, 1250), session_id=session, sizing_volume=10000)
+    seed_pass(store, "INFY", "ws-infy")  # seed: test bypasses engine evaluation
+    fill = execute(store, "INFY", "BUY", None, 1000, "ws-infy", issuer="INE000TEST01", managed=(995, 1250), session_id=session, sizing_volume=10000)
     sizing = fill["sizing"]
     assert sizing["quantity"] == 2
     assert sizing["gross_paise"] == 200_000 and sizing["settlement_paise"] == 200_000 + round(fill["fee"] * 100)
@@ -247,6 +253,7 @@ def test_upgrade_and_verified_backup_preserve_existing_ledger(workstation):
     from backend.recovery import backup, restore_isolated
 
     store, _ = workstation
+    seed_pass(store, "INFY")
     execute(store, "INFY", "BUY", 1, 100)
     before = (store.orders(), store.setting("cash"))
     with store.connect() as conn:
@@ -260,14 +267,16 @@ def test_upgrade_and_verified_backup_preserve_existing_ledger(workstation):
     for database in (upgraded, restored):
         assert (database.orders(), database.setting("cash")) == before
         with database.connect() as conn:
-            assert conn.execute("PRAGMA user_version").fetchone()[0] == 14
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == 16
             assert conn.execute("PRAGMA foreign_key_check").fetchone() is None
             assert conn.execute("SELECT COUNT(*) FROM paper_trade_plans").fetchone()[0] == 0
 
 
 def test_stress_scenarios_only_move_eligible_marks_and_preserve_cash(workstation, monkeypatch):
     store, client = workstation
+    seed_pass(store, "INFY")
     execute(store, "INFY", "BUY", 1, 500)
+    seed_pass(store, "TCS")
     execute(store, "TCS", "BUY", 1, 600)
     monkeypatch.delenv("NEXUS_MARKET_MODE", raising=False)
     monkeypatch.setattr(server.market, "quote_snapshot", lambda: ({
@@ -283,3 +292,20 @@ def test_stress_scenarios_only_move_eligible_marks_and_preserve_cash(workstation
         assert actual["equity_loss"] == loss
         assert actual["current_equity"] - actual["cash_paise"] == 110_000
     assert client.post("/api/portfolio/stress-test", json={"scenario": "sector_drop", "custom_pct": 5}).status_code == 422
+
+
+@pytest.mark.parametrize("failure", [RuntimeError("boom"), MarketError("Invalid Upstox instrument master", 502)])
+def test_watchlist_member_add_reports_unavailable_master(workstation, monkeypatch, failure):
+    store, client = workstation
+    monkeypatch.setattr(server.market, "instruments", {})
+
+    def broken(_exchange):
+        raise failure
+
+    monkeypatch.setattr(server.market, "master", broken)
+    created = client.post("/api/watchlists", json={"name": "Swing", "list_type": "strategy"}).json()
+    path = f"/api/watchlists/{created['id']}"
+    response = client.post(path + "/members", json={"symbol": "INFY"})
+    assert response.status_code == 502
+    assert response.json() == {"detail": "Instrument list unavailable; try again later"}
+    assert client.get(path).json()["members"] == []

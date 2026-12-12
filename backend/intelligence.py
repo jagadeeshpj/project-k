@@ -20,6 +20,7 @@ CATEGORIES = {
     "legal": "Court and regulatory records", "patent": "Patents and approvals", "recruitment": "Recruitment",
     "earnings_call": "Earnings calls", "competitor": "Competitors", "trade": "Import / export",
     "macro": "Global economic developments", "news": "Company news",
+    "acquisition": "Acquisitions and mergers", "earnings_surprise": "Earnings surprises",
 }
 SOURCES = {
     "upstox_news": "Upstox instrument news", "upstox_actions": "Upstox corporate actions",
@@ -30,7 +31,7 @@ SOURCES = {
 }
 ALERT_FLOOR = {"announcement": 50, "upcoming": 55, "news": 40, "contracts": 70, "rating": 75,
                "governance": 80, "distress": 78, "price": 65, "volume": 65, "accumulation": 70,
-               "institutional": 65, "promoter": 62}
+               "institutional": 65, "promoter": 62, "acquisition": 70, "earnings_surprise": 70}
 SYMBOL = re.compile(r"(?:NSE:|BSE:)?[A-Z0-9][A-Z0-9.&_-]{0,48}\Z")
 ISIN = re.compile(r"IN[A-Z0-9]{10}\Z")
 SUSPECT = re.compile(r"\b(?:leaked?|rumou?r(?:ed|s)?|unverified|embargoed|private e-?mail|"
@@ -68,7 +69,7 @@ CREATE TABLE IF NOT EXISTS intel_research (
 class IntelligenceSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: bool = True
-    providers: list[str] = Field(default_factory=lambda: [key for key in SOURCES if key != "sec"], max_length=8)
+    providers: list[str] = Field(default_factory=lambda: [key for key in SOURCES if key != "sec"], max_length=20)
     symbols: list[str] = Field(default_factory=list, max_length=20)
     categories: list[str] = Field(default_factory=lambda: list(CATEGORIES), max_length=30)
     interval_minutes: int = Field(30, ge=5, le=1440)
@@ -91,7 +92,8 @@ def preferences(store):
 
 
 def save_preferences(store, settings):
-    if (set(settings.providers) - SOURCES.keys() or set(settings.categories) - CATEGORIES.keys()
+    from backend.news_sources import SOURCES as NEWS_SOURCES  # news feed keys are valid provider keys
+    if (set(settings.providers) - SOURCES.keys() - NEWS_SOURCES.keys() or set(settings.categories) - CATEGORIES.keys()
             or not all(SYMBOL.fullmatch(symbol) for symbol in settings.symbols)):
         raise ValueError("Unknown source, category or instrument symbol")
     if "sec" in settings.providers and not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", settings.sec_contact):
@@ -192,10 +194,10 @@ def similar_title(first, second):
                                                 and len(left & right) / len(left | right) >= .8)
 
 
-def ingest(store, evidence, *, now=None):
+def ingest(store, evidence, *, now=None, suspect_hold=True):
     now = int(time()) if now is None else now
     identity = sha256(f"{evidence.source}|{evidence.symbol}|{evidence.record_id}".encode()).hexdigest()
-    if SUSPECT.search(evidence.title):
+    if SUSPECT.search(evidence.title) and suspect_hold:
         if evidence.symbol:
             set_hold(store, evidence.symbol, "Possible confidential or unverified information", evidence.issuer, identity)
         return None
@@ -297,11 +299,13 @@ def research_evidence(store, symbol, config, *, now=None):
             continue
         data = detail(store, event["id"])
         records = [item for item in data["evidence"]
-                   if item["verified"] and item["source"] in provider_ids and item["published_at"] is not None
+                   if item["verified"] and (item["source"] in provider_ids or item["metrics"].get("independence") == "official") and item["published_at"] is not None
                    and item["metrics"].get("publication_precision") != "date"
                    and 0 <= now - item["published_at"] <= config.freshness_hours * 3600
                    and 0 <= now - item["retrieved_at"] <= config.freshness_hours * 3600]
         origins = len({item["origin"] for item in records if item["metrics"].get("independence") != "secondary"})
+        if any(item["metrics"].get("independence") == "official" for item in records):
+            origins = max(origins, config.min_origins)  # an official filing is its own primary source
         score = max((item["materiality"] for item in records), default=0)
         if origins >= config.min_origins and score >= config.materiality:
             conflict = {"positive", "negative"} <= {record["stance"] for record in records}

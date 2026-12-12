@@ -1,0 +1,61 @@
+# Workflow verification (handover QA)
+
+Date: 2026-12-11. Branch `final/verify-flows` (base `3c8f153`). QA only: no product code changed.
+
+## Environment
+
+- Main server: `python scripts/e2e_server.py --port 8841` with `NEXUS_DEMO_SEED=1 NEXUS_NEWS_FIXTURES=1 NEXUS_SHORTLIST_FIXTURES=1`. It used temp DB `%TEMP%\nexus-e2e-azqd9ikt\paper.db`, the fixture market and mock AI, with the network guard on.
+- Side servers, all on temp DBs, used only where 8841 could not show the behaviour:
+  - **8842**: the same script with a capturing AI mock that replies with figures. Used for Buddy item 1.
+  - **8843**: the same script with a harness-only catalog fix (see defect D1), 1500 symbols. Used where Stage-4 AI research had to actually run.
+- Ports 8001, 8790 and `data/nexus.db` were never touched.
+- Playwright ran Chromium with `--no-proxy-server` (`tests/e2e/lib/redesign.mjs`).
+- Specs run:
+  - `news-policies` OK
+  - `news-buddy` OK
+  - `redesign-safety` 35/35
+  - `shortlist-workflow`: failed on the 1st run under load (`scanned count increased over time: 1500`), OK on the rerun
+  - new `handover-provenance` OK
+- Unit tests: 112 passed (investor gate, news engine and risk, shortlist pipeline and recovery, tracking, p0, upstox engine).
+
+## Results
+
+| # | Item | Steps | Evidence | Result |
+|---|------|-------|----------|--------|
+| 1a | Buddy uses real backend data | 8842: `POST /api/buddy-analysis/chats/{id}/ask` for INFY; `POST /api/buddy/chats/{id}/turns` "How is my portfolio doing?" | analysis.price 1850.0 (= fixture `INSTRUMENTS`). gate PASS `evaluated_at 1796984253` = `investor_gate_verdicts` id 5. risks = `news_risks` id 1 SERIOUS_UNVERIFIED auditor_resignation. Portfolio answer cash 5078.27 and INFY/ICICIBANK/HDFCBANK at 1 @1850/1360/1710 = `positions` rows and `settings.cash`. | PASS |
+| 1b | Numbers in AI text redacted | Mock cloud reply: "INFY trades at Rs 1,850.50 with a target of 2100 and 12.5% upside; 3 risks remain." | Stored and returned: "INFY trades at [number removed — see data panel] with a target of [number removed — see data panel] and [number removed — see data panel]% upside; 3 risks remain." (`buddy_turns` 976e43b0…, COMPLETE) | PASS |
+| 1c | Raw headlines never reach cloud | Captured the outbound body to `api.openai.com/v1/chat/completions` (mock transport) | The body does not contain "auditor resigns". `news.stories` = `{publisher_domain: www.business-standard.com, date, item_class, category: governance, verified:false}` only; intelligence events have no title; downside risk trimmed to "Corporate event". The local UI data still has the headline. | PASS |
+| 2a | Shortlisting runs, stages progress | 8841 `GET /api/shortlist/telemetry` polled | stage1 scanned 3750 → 4250 → 5000/5000; stage STAGE1 → RUNNING → IDLE; `shortlist_cycles` rows COMPLETE every cycle. UI progress is covered by `shortlist-workflow` (scan-progress, RUNNING, role chips). | PASS |
+| 2b | Positions prioritized | 8843: inserted held position SYN0001 (+managed stop/target) | Next cycle `dff2b99c…` started 1796984913 and `last_ok.positions_at` = 1796984913: the P0 position quote runs first (`shortlist_pipeline.py:335`). Held rows are exempt from pruning (`:428`). Unit `test_positions_refreshed_first` passes. Demo positions (INFY…) are not in the SYN universe, so 8841 shows no `positions_at`. | PASS |
+| 2c | Telemetry matches DB | Compare `telemetry.decisions` and `/api/shortlist` rows with tables | Each decision has exactly one `shortlist_outcomes` row (symbol, horizon, fingerprint, status, decided_at). Rows match `shortlist_published` (horizon, symbol, cycle_id). `handover-provenance` traced 4 + 2. | PASS |
+| 2d | Research on ≠ trading authorized | 8843: 99 shortlist research jobs DONE | `orders` 3 → 3 (the demo fills), `execution_intents` 3. Outcomes are BLOCKED (`investor gate … INSUFFICIENT_DATA`) or INCOMPLETE. ENGINE_ELIGIBLE is "hint only: engine re-runs all gates" (`shortlist_brain.py:106`). | PASS |
+| 3a | Syndicated dedup | `GET /api/news?hours=720` | Story 1 "Infosys auditor resigns, shares slide": `item_count` 3 (business_standard, livemint, moneycontrol; `news_items` 1,3,4 → story_id 1), 0 official origins. Exactly 1 risk. | PASS |
+| 3b | SERIOUS hold blocks BUY with backend reason | Opened SERIOUS_UNVERIFIED fraud on RELIANCE (temp DB), `POST /api/orders` BUY | 422 `News risk: SERIOUS_UNVERIFIED — fraud (review: daily review; clears only on official denial or resolution)`. `news-policies` asserts the same text verbatim in the terminal ticket. | PASS |
+| 3c | CONFIRMED_CRITICAL: no clear path; "drops fraud charges" does not clear it | Seeded CRITICAL fraud on TCS (risk id 3); called `resolve_critical` and `try_resolve` | `resolves()` and `resolve_critical(regulatory)` both return false for "SEBI drops fraud charges against …", "regulator drops fraud charges", "Court dismisses fraud case appeal", and "AI review: … approve BUY". Media and AI evidence: false. `try_resolve` returns `no_resolving_evidence`; the row stays CONFIRMED_CRITICAL with `cleared_at` null. `POST /api/intelligence/holds/TCS/dismiss` returns 404 and the BUY still gets 422 `News risk: CONFIRMED_CRITICAL — fraud`. The only UPDATE→CLEARED path is `news_risk.py:155` (official, newer, same ISIN, on-topic). The UI has no clear button (`news-policies`). | PASS |
+| 3d | Unverified positive news never backs BUY | `engine.apply_news_policy` with 5 APPROVE reviews | Unverified "contracts" item gives News HOLD "positive claim not verified" and `unanimous` = false. Unverified positive title: same. A verified filing on a *different* claim: still HOLD. Only a verified same-claim filing keeps APPROVE. Wired at `engine.py:631`, before consensus at `:673`. | PASS |
+| 4 | Persistent tracking | 8841 `POST /api/tracking` RELIANCE and WIPRO, `DELETE` WIPRO (twice), graceful stop and restart on the same DB | 201, 201, `{"removed":"WIPRO"}`, then 404. After restart `GET /api/tracking` still lists RELIANCE "QA persist check" (`tracked_instruments` row). Also asserted in `handover-provenance`. | PASS |
+| 5a | Session starts | `POST /api/sessions {"mode":"paper"}` | `{"id":"57650619…"}`, ACTIVE, `trading_sessions` row. A second session after end: `009aa4ca…`. | PASS |
+| 5b | Entries need 5 approvals + investor gate | Code and unit tests (the autonomous engine does not run in fixture mode, `app.py:175`) | `unanimous()` requires all 5 ROLES APPROVE with no objections (`engine.py:164`). `approved = consensus and gate PASS` (`:675`). `require_investor_gate(autonomous)` needs a PASS that has not expired and matches the candidate (`investor_gate.py:84-92`). Unit tests pass. | PASS (code and unit tests, not live) |
+| 5c | Manual BUY, no verdict, blocked | `POST /api/orders` RELIANCE BUY | 422 `Investor gate: No investor analysis on record for RELIANCE. Run the analysis before buying.`; audit `investor_gate_order_blocked`. Same in `redesign-safety`. | PASS |
+| 6 | Provenance (≥10 sampled) | `handover-provenance.spec.mjs`: read the UI-rendered items (Mission shortlist panel, Mission news activity, Decisions table) and look up each one read-only in the temp DB | 12/12 traced, each to exactly one row: 4 shortlist decisions → `shortlist_outcomes`, 2 shortlist rows → `shortlist_published`, 2 news activity → `workstation_events` (type news), 1 risk → `news_risks`, 3 decisions (#8 ICICIBANK BUY, #7 MARUTI HOLD, #6 TATAMOTORS SELL) → `decisions`. Also traced by hand: Buddy gate → `investor_gate_verdicts` 5. | PASS |
+| 7a | Gap recorded | Graceful (`/__e2e/shutdown`) and hard kill (Stop-Process) | 8841 graceful: `shortlist_gaps` APP_CLOSED 1796985490→1796985509, event "Monitoring resumed … (APP_CLOSED)". 8843 kill: UNEXPECTED_STOP 1796985073→1796985326. | PASS |
+| 7b | No duplicate research, outcome rows or orders | Counts before and after restart | 8841: orders 3/3, decisions 8/8, outcomes 42/42, shortlist_research 15/15, news_items 4/4, risks 3/3. Duplicate (symbol, horizon, fingerprint) = 0, duplicate request_id = 0. `handover-provenance` asserts the same. | PASS |
+| 7c | Interrupted work resumes | 8843: killed while research `37721980…` (BSE:SYN1380) was RUNNING | After restart the same research id continued and ended PARTIAL at 1796985349 (after restart). `shortlist_research` 62 → DONE with that id. No second run was created for that fingerprint. | PASS |
+| 8a | E-Stop stops new entries | 8841, session active: E-Stop on, BUY RELIANCE (PASS verdict seeded); E-Stop off, BUY again | On: 422 `Emergency stop is active`. Off: the BUY reaches the normal checks (`Per-trade risk cap of ₹2,500 exceeded`). Audit `emergency_stop` true/false. | PASS |
+| 8b | E-Stop stops AI dispatch | 8843: E-Stop on | Shortlist: monitoring EMERGENCY_STOP, `ai.current` null, `max(dispatched_at)` frozen at 1796984747 with 4 still QUEUED. Released at 1796984873: dispatch resumes the same second and monitoring returns to ACTIVE. **But** `POST /api/research/sessions` was accepted under E-Stop and ran an AI review (run `34fafe71…`, Momentum mock review 3010 ms). See D2. | PARTIAL at verification time; **fixed after** (see D2) |
+| 8c | Protective exits under E-Stop | Same as 9, with `emergency_stop`=true | Both exits filled under E-Stop (`RiskEngine.validate` skips E-Stop for protective, `core.py:278`). | PASS |
+| 9 | Stop-loss / target exits | Ran the real `Engine.protect()` on a copy of the 8841 DB with simulated LIVE ticks | Inside band: 0 sells. INFY 1755 < stop 1760 gives SELL id 4 @1755 FILLED. ICICIBANK 1485 > target 1480 gives SELL id 5 @1485 FILLED. HDFCBANK 1700 inside the band is untouched. Audit `protective_exit` ×2. Repeat tick: still 2, no duplicate. The fixture server does not start `protection_worker` (`app.py:175-177`), so automatic exits run only in live mode. | PASS (engine path, not the fixture server loop) |
+
+## Defects and observations
+
+- **D1 (harness, high for QA):** the e2e server seeds catalog rows without `segment` when it is started with demo and/or news fixtures together with shortlist fixtures (`scripts/e2e_server.py:76`, `:199`). Then `MarketData.instrument_catalog` raises `KeyError: 'segment'` (`backend/upstox.py:481`).
+  - Effect: every shortlist Stage-4 research run ends BLOCKED "Research worker could not complete the task".
+  - On 8841, 172 BLOCKED `research_runs` appeared in about 9 minutes. The FAILED row is re-queued every cycle (`backend/shortlist_research.py:74-78`), so in fixture cadence it retries continuously.
+  - Shortlist decisions in this configuration are therefore all INCOMPLETE.
+- **D2 (product, medium):** Emergency Stop does not gate user-initiated AI. `POST /api/research/sessions` (`backend/research.py:801`) and the research worker (`step`, `:562`) have no E-Stop check, so manual research and Buddy turns that start research (`backend/buddy.py:489`) still dispatch AI. Autonomous paths (shortlist, news research queue, engine entries) are gated.
+  - **Fixed after verification:** `POST /api/research/sessions` now returns 409 while Emergency Stop is active, and `ResearchService.step` holds every dispatch (activity "Held: Emergency Stop is active"), which covers Buddy-started sessions too. Buddy can still create the session record, but no AI call runs until release. Test: `test_emergency_stop_blocks_research_start_and_dispatch`.
+- **O1:** restarting the fixture server with `NEXUS_DEMO_SEED=1` on the same DB exits with "demo data already seeded in this database; purge it first" (`scripts/demo_seed.py:152`). Restarts were run without the demo flag.
+- **O2:** the demo seed shows a BUY with only 4/5 approvals ("Passed with one specialist abstaining", `scripts/demo_seed.py:201`). It is tagged DEMO, but it contradicts the 5-approval rule in the Decisions UI.
+- **O3:** in the e2e harness, news issuers for INFY/TCS get ISIN = symbol ("INFY"), because the demo catalog entry (no `isin`) wins over the news seed's `setdefault`.
+- **O4:** `shortlist-workflow.spec.mjs:56` is timing-sensitive. A 1500-symbol scan can finish between two 100 ms UI polls under load.
+- **O5:** the intraday evidence fingerprint changes every cycle (quote jitter), so the same symbol is re-researched each cycle: 11 runs for BSE:SYN1380 in about 12 minutes at fixture cadence (`NEXUS_FIXTURE_POLL_S`). In production the cycle is 15 minutes, capped by `ai_daily_calls`.

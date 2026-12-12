@@ -1,3 +1,4 @@
+from uuid import uuid4
 import asyncio
 from datetime import datetime, timedelta
 import json
@@ -109,7 +110,7 @@ def test_weekend_and_weekday_holiday_use_completed_market_candles(tmp_path, monk
     monkeypatch.delenv("NEXUS_MARKET_MODE", raising=False)
     monkeypatch.setattr(server, "store", store)
     monkeypatch.setattr(server, "market", service.market)
-    response = TestClient(server.app, base_url="http://localhost").post("/api/orders", json={"symbol": "INFY", "side": "BUY", "quantity": 1})
+    response = TestClient(server.app, base_url="http://localhost").post("/api/orders", json={"symbol": "INFY", "side": "BUY", "quantity": 1, "request_id": str(uuid4())})
     assert response.status_code == 409
     assert Store(store.path).orders() == []
 
@@ -356,3 +357,27 @@ def test_research_paid_candidates_require_router_permission_and_explicit_caps(tm
     assert len(transmitted) == 1
     with store.connect() as conn:
         assert conn.execute("SELECT estimated_microusd FROM research_ai_requests").fetchone()[0] == 15
+
+
+def test_workers_clear_wake_before_scanning():
+    import inspect
+    from backend.buddy import Buddy
+    from backend.research import ResearchService
+    for cls in (Buddy, ResearchService):
+        src = inspect.getsource(cls.worker)
+        assert src.count("self.wake.clear()") == 1
+        assert src.index("self.wake.clear()") < src.index("wake.wait()")
+
+
+def test_emergency_stop_blocks_research_start_and_dispatch(tmp_path, monkeypatch):
+    """Handover verification: manual research must not dispatch AI while Emergency Stop is engaged."""
+    store = Store(tmp_path / "estop.db")
+    with store.connect() as conn:
+        conn.execute("UPDATE settings SET value='true' WHERE key='emergency_stop'")
+    monkeypatch.setattr(server, "store", store)
+    response = TestClient(server.app, base_url="http://localhost").post("/api/research/sessions", json={})
+    assert response.status_code == 409 and "Emergency stop" in response.json()["detail"]
+    service = object.__new__(ResearchService)
+    service.activities = {}
+    asyncio.run(service.step(store, {"id": "r1", "calendar": None}))  # returns before any initialize or AI dispatch
+    assert service.activities["r1"]["kind"].startswith("Held: Emergency Stop")

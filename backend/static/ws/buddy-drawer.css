@@ -1,0 +1,22 @@
+/* buddy-drawer: tokens only */
+.bd { position: fixed; top: 0; right: 0; bottom: 0; width: min(480px, 100vw); z-index: var(--z-drawer); display: flex; flex-direction: column; gap: 8px; padding: 12px;
+  background: var(--panel); color: var(--text); border-left: 1px solid var(--line-strong); box-shadow: var(--shadow-overlay); font-family: var(--font-ui); font-size: 13px;
+  transform: translateX(100%); transition: transform var(--t-drawer) var(--ease-out); box-sizing: border-box; }
+.bd[hidden] { display: none; }
+.bd.open { transform: none; }
+.bd > header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.bd h2 { margin: 0; font-size: 14px; } .bd h3 { margin: 0 0 4px; font-size: 12px; color: var(--muted); letter-spacing: .03em; }
+.bd button { min-height: 28px; background: var(--raised); color: var(--text); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); padding: 0 10px; cursor: pointer; }
+.bd button.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.bd button:disabled { opacity: .5; cursor: default; }
+.bd input, .bd textarea { background: var(--raised); color: var(--text); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); padding: 4px 8px; font: inherit; box-sizing: border-box; min-width: 0; }
+.bd textarea { width: 100%; resize: vertical; }
+.bd-muted, .bd-status { color: var(--muted); font-size: 12px; margin: 0; }
+.bd-log { flex: 1; overflow: auto; display: grid; align-content: start; gap: 12px; min-height: 0; }
+.bd-turn { border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 8px; display: grid; gap: 8px; min-width: 0; }
+.bd-q { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.bd-ai { border-left: 2px solid var(--warn); padding-left: 8px; } .bd-ai p { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.bd-sec ul { margin: 0; padding-left: 18px; display: grid; gap: 2px; } .bd-sec a { color: var(--accent); overflow-wrap: anywhere; }
+.bd-form { display: grid; gap: 6px; } .bd-row { display: flex; gap: 6px; }
+.bd .ws-table { display: block; overflow-x: auto; }
+@media (prefers-reduced-motion: reduce) { .bd { transition: none; } }

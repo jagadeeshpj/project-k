@@ -50,7 +50,7 @@ function render(rows) {
       const button = document.createElement("button");
       button.type = "button"; button.textContent = "Cancel";
       button.addEventListener("click", async () => {
-        if (!window.confirm("Cancel this paper rotation? Any confirmed sale stays in the journal.")) return;
+        if (!await window.nexusConfirm("Cancel rotation", "Cancel this paper rotation? Any confirmed sale stays in the journal.")) return;
         button.disabled = true;
         try { await api(`/${item.id}/cancel`, { version: item.version }); await refresh(); }
         catch (error) { status.textContent = error.message; button.disabled = false; }
@@ -83,7 +83,7 @@ form.addEventListener("input", () => { requestId = null; updateControls(); });
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
   if (!sessionId || !source.value || submitting) return;
-  if (!window.confirm("Authorize this paper rotation? The engine may sell the reserved shares and spend the confirmed proceeds after independent approval.")) return;
+  if (!await window.nexusConfirm("Authorize rotation", "Authorize this paper rotation? The engine may sell the reserved shares and spend the confirmed proceeds after independent approval.")) return;
   submitting = true; updateControls();
   try {
     requestId ??= crypto.randomUUID();

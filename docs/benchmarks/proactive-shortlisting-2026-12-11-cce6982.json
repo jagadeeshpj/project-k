@@ -1,0 +1,125 @@
+{
+  "machine": {
+    "cpu_count": 22,
+    "ram_mib": 32188,
+    "python": "3.15.1",
+    "sqlite": "3.53.4",
+    "git_sha": "cce6982",
+    "calibration_s": 0.525
+  },
+  "dataset": {
+    "symbols": 5000,
+    "sessions": 260,
+    "archive_files": 320,
+    "archive_bars": 798475,
+    "cache_bars": 499608,
+    "cache_ranges": 5000
+  },
+  "targets": {
+    "t2": 15,
+    "t3": 60
+  },
+  "t2": {
+    "cold_s": [
+      6.625,
+      10.001,
+      7.88,
+      8.056,
+      7.153
+    ],
+    "warm_s": [
+      1.463,
+      1.808,
+      1.769,
+      1.521,
+      1.29
+    ],
+    "instruments_per_s": 634.534,
+    "pass": true
+  },
+  "t3": {
+    "latency_ms": {
+      "100": [
+        1.651,
+        1.649,
+        1.649,
+        1.55,
+        1.707
+      ],
+      "400": [
+        4.606,
+        4.55,
+        4.52,
+        4.797,
+        4.624
+      ],
+      "1500": [
+        15.516,
+        15.521,
+        15.869,
+        16.67,
+        15.587
+      ]
+    },
+    "breakdown_s": {
+      "100": {
+        "fetch": [
+          1.276,
+          1.185,
+          1.141,
+          1.147,
+          1.333
+        ],
+        "score_commit": [
+          0.374,
+          0.464,
+          0.508,
+          0.403,
+          0.374
+        ]
+      },
+      "400": {
+        "fetch": [
+          4.178,
+          4.195,
+          4.153,
+          4.379,
+          4.272
+        ],
+        "score_commit": [
+          0.428,
+          0.355,
+          0.367,
+          0.418,
+          0.352
+        ]
+      },
+      "1500": {
+        "fetch": [
+          15.133,
+          15.148,
+          15.168,
+          16.319,
+          15.149
+        ],
+        "score_commit": [
+          0.383,
+          0.373,
+          0.7,
+          0.351,
+          0.437
+        ]
+      }
+    },
+    "quote_batches": 10,
+    "pool_rows": 200,
+    "pass": true
+  },
+  "notes": [
+    "Synthetic universe only; fixture transport; temp DB; no network.",
+    "Long-term and multibagger use one fixed synthetic fundamentals record.",
+    "machine.calibration_s is a fixed pure-Python loop timed at start; compare it across runs to judge CPU contention.",
+    "instruments_per_s = symbols / median(cold_s).",
+    "t3 is trigger to pool committed: quote fetch through the scheduler and UpstoxMarket, then scoring and persist."
+  ]
+}

@@ -61,9 +61,8 @@ def iso_date(value):
 
 
 def rss_items(data, source, symbols):
-    if b"<!DOCTYPE" in data.upper() or b"<!ENTITY" in data.upper():
-        raise ValueError("Unsupported RSS declarations")
-    root = ElementTree.fromstring(data)
+    from backend.news_sources import safe_xml  # ponytail: local import avoids a circular import at module load
+    root = safe_xml(data)
     channel = root.find("channel")
     if channel is None:
         raise ValueError("Expected an RSS channel")
@@ -321,9 +320,24 @@ class IntelligenceWorker:
         except Exception as error:
             self.status(store, source, "ERROR", error=str(error) if isinstance(error, MarketError) else type(error).__name__)
 
+    async def news(self, store):
+        from backend import news_worker  # lazy: news_classify imports this module
+        fetch, now = news_worker.bytes_fetch(self.fetch), int(time())
+        try:
+            result = await run_in_threadpool(news_worker.run_cycle, store, self.market, fetch, now=now)
+            await run_in_threadpool(news_worker.review_cycle, store, fetch, now, market=self.market)
+        except Exception as error:
+            self.status(store, "news", "ERROR", error=type(error).__name__)
+            return
+        for source, counts in result["sources"].items():  # one status row per enabled news source; none when all disabled
+            self.status(store, source, "ERROR" if counts["error"] else "OK", counts["new"], counts["error"])
+
     @staticmethod
     def persist(store, selected, records):
-        return sum(bool(ingest(store, row)) for row in records if row.category in selected.categories or SUSPECT.search(row.title))
+        # D4: Upstox news is media, so a rumour word tags the item instead of creating an issuer hold (holds block BUY at the gate)
+        media = lambda row: row.source == "upstox_news"
+        return sum(bool(ingest(store, row, suspect_hold=not media(row))) for row in records
+                   if row.category in selected.categories or (SUSPECT.search(row.title) and not media(row)))
 
     def bursts(self, store, selected, now):
         if "announcement" not in selected.categories:
@@ -367,6 +381,7 @@ class IntelligenceWorker:
                     result.extend(trade_items(json.loads(self.fetch(url)), code, url))
                 return result
             await self.dispatch(store, selected, "world_bank", world_bank)
+            await self.news(store)
             config = load_settings(store)
             enabled = [key for key in selected.providers if key.startswith("upstox_") and key != "upstox_market"]
             if not enabled:

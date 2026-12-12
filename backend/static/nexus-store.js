@@ -3,6 +3,12 @@
  * scroll-position registry, and visibility/route-aware polling lifecycle manager.
  */
 export const WORKSPACES = {
+  mission: { label: "Mission Control", section: "AI OPERATIONS", tabs: [] },
+  radar: { label: "Opportunity Radar", section: "DISCOVERY & TRACKING", tabs: [] },
+  decisions: { label: "Decision Centre", section: "DECISIONS & EVIDENCE", tabs: [] },
+  guardian: { label: "Portfolio Guardian", section: "POSITIONS & ROTATION", tabs: [] },
+  "research-terminal": { label: "Research Terminal", section: "COMPANY RESEARCH", tabs: [] },
+  lab: { label: "Performance Lab", section: "ANALYTICS & VALIDATION", tabs: [] },
   overview: {
     label: "Overview",
     section: "OPERATIONAL SUMMARY",
@@ -60,6 +66,12 @@ export const WORKSPACES = {
 };
 
 export const LEGACY_ROUTE_MAP = {
+  mission: { workspace: "mission", tab: null, view: "mission" },
+  radar: { workspace: "radar", tab: null, view: "radar" },
+  decisions: { workspace: "decisions", tab: null, view: "decisions" },
+  guardian: { workspace: "guardian", tab: null, view: "guardian" },
+  "research-terminal": { workspace: "research-terminal", tab: null, view: "research-terminal" },
+  lab: { workspace: "lab", tab: null, view: "lab" },
   overview: { workspace: "overview", tab: null, view: "overview" },
   command: { workspace: "overview", tab: null, view: "overview" },
   terminal: { workspace: "terminal", tab: "chart", view: "chart" },
@@ -92,6 +104,20 @@ export const LEGACY_ROUTE_MAP = {
   recovery: { workspace: "settings", tab: "system", view: "recovery" },
 };
 
+// "#settings/<section>" -> the existing settings tab/view that holds that section.
+const SETTINGS_SUB = {
+  general: { workspace: "settings", tab: "system", view: "settings" },
+  appearance: { workspace: "settings", tab: "system", view: "settings" },
+  "market-data": LEGACY_ROUTE_MAP.upstox,
+  "trading-risk": LEGACY_ROUTE_MAP.risk,
+  research: LEGACY_ROUTE_MAP.engine,
+  "ai-providers": LEGACY_ROUTE_MAP.providers,
+  notifications: LEGACY_ROUTE_MAP.notifications,
+  storage: LEGACY_ROUTE_MAP.recovery,
+  security: { workspace: "settings", tab: "system", view: "settings" },
+  diagnostics: LEGACY_ROUTE_MAP.system,
+};
+
 const activeTabs = {
   terminal: "chart",
   "ai-center": "live",
@@ -101,9 +127,9 @@ const activeTabs = {
 };
 
 const state = {
-  workspace: "overview",
+  workspace: "mission",
   tab: null,
-  page: "overview",
+  page: "mission",
   symbol: "",
   connected: false,
   session: null,
@@ -175,14 +201,21 @@ export const NexusStore = {
   },
 
   resolveRoute(rawHash) {
-    const route = (rawHash || "overview").replace(/^#/, "") || "overview";
-    const mapped = LEGACY_ROUTE_MAP[route];
+    let route = (rawHash || "").replace(/^#/, "").split("?")[0];
+    // "#radar/ipos": base selects the workspace, the sub-view is read by the workspace module (ws/ui.js subview()).
+    let [base, sub = null] = route.split("/");
+    // "#buddy-drawer" is an overlay (ws/buddy-drawer.js), not a view: keep Mission Control underneath, no unknown-route toast.
+    if (route === "buddy-drawer") return { ...LEGACY_ROUTE_MAP.mission, tab: null, route, sub: null };
+    let unknown = null;
+    let mapped = LEGACY_ROUTE_MAP[base] && (sub == null || !LEGACY_ROUTE_MAP[base].tab) ? LEGACY_ROUTE_MAP[base] : LEGACY_ROUTE_MAP[route];
+    if (base === "settings" && sub && SETTINGS_SUB[sub]) mapped = SETTINGS_SUB[sub];
     if (!mapped) {
-      return { workspace: "missing", tab: null, view: "missing", route };
+      // Empty or unknown hash lands on Mission Control; shell.js toasts the unknown case and fixes the URL.
+      unknown = route; route = "mission"; sub = null; mapped = LEGACY_ROUTE_MAP.mission;
     }
     const tab = mapped.tab || activeTabs[mapped.workspace] || null;
     if (tab) activeTabs[mapped.workspace] = tab;
-    return { ...mapped, tab, route };
+    return { ...mapped, tab, route, sub, unknown };
   },
 
   /**

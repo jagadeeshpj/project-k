@@ -1,0 +1,173 @@
+// Settings presentation only: shows an unsaved-changes badge. Save/dirty logic stays in terminal.js (the apply button's disabled state is its dirty flag).
+const save = document.getElementById("apply-settings");
+const bar = save?.closest(".settings-actions");
+if (save && bar) {
+  const badge = document.createElement("span");
+  badge.className = "settings-dirty";
+  badge.setAttribute("role", "status");
+  const sync = () => { badge.textContent = save.disabled ? "" : "Unsaved changes"; bar.classList.toggle("is-dirty", !save.disabled); };
+  bar.prepend(badge);
+  new MutationObserver(sync).observe(save, { attributes: true, attributeFilter: ["disabled"] });
+  sync();
+}
+
+// Intelligence sources (news). Backend owns all state/validation: this only shows what it returns and relays user actions.
+import { h, badge, stateMsg } from "/assets/ws/ui.js";
+
+const newsHost = h("section", { class: "news-sources", "aria-labelledby": "news-sources-h" });
+document.querySelector('section[data-views="settings"]')?.append(newsHost);
+const when = (t) => (t ? new Date(t * 1000).toLocaleString() : "never");
+const age = (t) => { if (!t) return "no items seen"; const d = (Date.now() / 1000 - t) / 86400; return d < 1 ? "under 1 day old" : `${Math.floor(d)} day(s) old`; };
+const detail = (j) => (typeof j?.detail === "string" ? j.detail : "Request refused");
+
+async function call(method, path, body) {
+  const res = await fetch(`/api/news/sources${path}`, { method, cache: "no-store", headers: { "Content-Type": "application/json" }, body: body && JSON.stringify(body) });
+  const json = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(detail(json));
+  return json;
+}
+
+function statusBadge(s) {
+  if (s.status === "VERIFIED") return badge("VERIFIED", "pos");
+  if (s.status.startsWith("FAILED")) return badge(s.status.replace(":", " - "), "neg");
+  return badge("UNVERIFIED - not fetched", "warn");
+}
+
+function row(s) {
+  const msg = h("span", { class: "news-msg", role: "status" });
+  const url = h("input", { type: "url", value: s.url, "aria-label": `${s.label} feed URL`, maxlength: 300, class: "news-url" });
+  const run = (fn) => async () => {
+    msg.textContent = "Working...";
+    try { const next = await fn(); msg.textContent = ""; row.replaceWith(row = build(next)); }
+    catch (e) { msg.textContent = e.message; }
+  };
+  const build = (v) => row_(v, url, msg, run);
+  let row = build(s);
+  return row;
+}
+
+function row_(s, url, msg, run) {
+  const verify = s.verify_report;
+  return h("div", { class: "news-row", dataset: { source: s.key } },
+    h("div", { class: "news-head" }, h("strong", {}, s.label), badge(s.source_class), statusBadge(s),
+      s.url_is_candidate ? badge("candidate URL, unchecked") : null),
+    h("div", { class: "news-line" }, url,
+      h("button", { type: "button", onclick: run(() => call("PUT", `/${s.key}`, { enabled: s.enabled, url: url.value.trim() })) }, "Save URL"),
+      h("label", {}, h("input", { type: "checkbox", checked: s.enabled, onchange: (e) => run(() => call("PUT", `/${s.key}`, { enabled: e.target.checked }))() }), " Enabled"),
+      h("button", { type: "button", class: "news-check", onclick: run(() => call("POST", `/${s.key}/verify`).then(() => call("GET", "").then((r) => r.sources.find((x) => x.key === s.key)))) }, "Check source")),
+    h("div", { class: "news-meta" },
+      h("span", {}, `Last OK fetch: ${when(s.last_ok_at)}`), h("span", {}, `Newest item: ${age(s.newest_item_at)}`),
+      s.last_error ? h("span", { class: "news-err" }, `Last error: ${s.last_error}`) : null,
+      verify?.status && verify.status !== "VERIFIED" ? h("span", { class: "news-err" }, `Verification: ${verify.status}`) : null, msg));
+}
+
+async function load() {
+  if (location.hash.split("/")[0] !== "#settings") return;
+  try {
+    const { sources } = await call("GET", "");
+    newsHost.replaceChildren(h("h3", { id: "news-sources-h" }, "Intelligence sources"),
+      h("p", { class: "news-note" }, "Feeds are off and unverified until you check them. Nothing is fetched until you press Check source."), ...sources.map(row));
+  } catch (e) { newsHost.replaceChildren(h("h3", { id: "news-sources-h" }, "Intelligence sources"), stateMsg("error", `Sources unavailable: ${e.message}`)); }
+}
+window.addEventListener("nexus:view", load);
+window.addEventListener("hashchange", load);
+load();
+
+// Autonomous paper strategies (user decision 1). Backend validates and enforces everything; this only edits the book.
+const stratHost = h("section", { class: "strat-sources strategy-book", "aria-labelledby": "strategy-book-h" });
+document.querySelector('section[data-views="settings"]')?.append(stratHost);
+const STRAT_FIELDS = [["capital_rupees", "Capital ₹"], ["max_positions", "Max positions"], ["max_trade_risk_rupees", "Risk/trade ₹"],
+  ["min_hold_days", "Min hold days"], ["max_hold_days", "Max hold days"], ["min_score", "Min score"],
+  ["min_reward_risk", "Min reward:risk"], ["stop_pct", "Stop %"], ["target_pct", "Target %"]];
+
+async function loadStrategies() {
+  if (location.hash.split("/")[0] !== "#settings") return;
+  const head = h("h3", { id: "strategy-book-h" }, "Autonomous paper strategies");
+  let book;
+  try {
+    const res = await fetch("/api/strategies", { cache: "no-store" });
+    if (!res.ok) throw new Error(detail(await res.json().catch(() => null)));
+    book = await res.json();
+  } catch (e) { stratHost.replaceChildren(head, stateMsg("error", `Strategies unavailable: ${e.message}`)); return; }
+  const msg = h("span", { class: "strat-msg", role: "status" });
+  const rows = Object.entries(book.strategies).map(([name, s]) => h("div", { class: "strat-row", dataset: { strategy: name } },
+    h("div", { class: "strat-head" }, h("strong", {}, name.replace("_", " ")),
+      h("label", {}, h("input", { type: "checkbox", name: "authorized", checked: s.authorized }), " Authorized"),
+      badge(s.authorized ? "AUTHORIZED" : "OFF", s.authorized ? "pos" : "warn")),
+    // collapsed by default: 45 limit inputs would otherwise sit between the keyboard user and the navigation
+    h("details", { class: "strategy-limits" }, h("summary", {}, "Limits"),
+      h("div", { class: "strat-line" }, STRAT_FIELDS.map(([key, label]) =>
+        h("label", { class: "strategy-field" }, label, " ",
+          h("input", { type: "number", name: key, value: s[key], step: "any", min: 0, "aria-label": `${name} ${label}` })))))));
+  const save = async () => {
+    msg.textContent = "Saving...";
+    const strategies = {};
+    for (const row of rows) {
+      const s = { authorized: row.querySelector('[name="authorized"]').checked };
+      for (const [key] of STRAT_FIELDS) s[key] = Number(row.querySelector(`[name="${key}"]`).value);
+      strategies[row.dataset.strategy] = s;
+    }
+    try {
+      const res = await fetch("/api/strategies", { method: "PUT", cache: "no-store", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ strategies }) });
+      if (!res.ok) throw new Error(detail(await res.json().catch(() => null)));
+      await loadStrategies();
+    } catch (e) { msg.textContent = e.message; }
+  };
+  stratHost.replaceChildren(head,
+    h("p", { class: "strat-note" }, "Paper only. Every strategy is off until you authorize it here; research never authorizes trading. Sessions, the five specialist approvals, investor gates, risk checks and Emergency Stop still apply to every entry."),
+    ...rows, h("div", { class: "strat-row" }, h("div", { class: "strat-line" }, h("button", { type: "button", class: "strategy-save", onclick: save }, "Save strategies"), msg)));
+}
+window.addEventListener("nexus:view", loadStrategies);
+window.addEventListener("hashchange", loadStrategies);
+loadStrategies();
+
+// Trading mode. The backend owns the lock (code constant); this only displays readiness and relays a mode request. A refused REAL request is shown verbatim, never as a switch.
+const modeHost = h("section", { class: "mode-sources", "aria-labelledby": "trading-mode-h" });
+const brokerHost = h("div", { class: "mode-broker" });
+document.querySelector('section[data-views="settings"]')?.append(modeHost);
+let brokerMounted = false;
+let modeNote = "";
+
+async function mountBroker() {
+  if (brokerMounted) return;
+  brokerMounted = true;
+  try {
+    const mod = await import("/assets/ws/broker-config.js");
+    await mod.mountBrokerConfig(brokerHost);
+  } catch { brokerHost.replaceChildren(stateMsg("error", "Broker configuration unavailable")); }
+}
+
+async function loadMode() {
+  if (location.hash.split("/")[0] !== "#settings") return;
+  const head = h("h3", { id: "trading-mode-h" }, "Trading mode");
+  let r;
+  try {
+    const res = await fetch("/api/trading-mode", { cache: "no-store" });
+    if (!res.ok) throw new Error(res.status === 404 ? "endpoint not available" : detail(await res.json().catch(() => null)));
+    r = await res.json();
+  } catch (e) { modeHost.replaceChildren(head, stateMsg("error", `Trading mode unavailable: ${e.message}`)); return; }
+  const msg = h("span", { class: "mode-msg", role: "status" }, modeNote);
+  const radios = ["PAPER", "REAL"].map((m) => h("label", {}, h("input", { type: "radio", name: "trading-mode", value: m, checked: m === r.mode }), ` ${m}`));
+  const apply = async () => {
+    const mode = modeHost.querySelector('[name="trading-mode"]:checked')?.value;
+    msg.textContent = "Requesting...";
+    try {
+      const res = await fetch("/api/trading-mode", { method: "PUT", cache: "no-store", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode }) });
+      const json = await res.json().catch(() => null);
+      modeNote = res.ok ? `Mode set to ${mode}.` : `Refused (${res.status}): ${detail(json)}. Mode unchanged.`;
+    } catch (e) { modeNote = `Request failed: ${e.message}. Mode unchanged.`; }
+    await loadMode();
+  };
+  modeHost.replaceChildren(head,
+    h("div", { class: "mode-row mode-head" }, h("span", {}, "Current mode"), badge(r.mode, ""), h("span", {}, "Effective"), badge(r.effective_mode, "pos")),
+    r.real_locked ? h("div", { class: "mode-row mode-locked", role: "status" }, h("strong", {}, "REAL TRADING LOCKED"), h("span", {}, r.lock_reason || "")) : null,
+    h("ul", { class: "mode-checks", "aria-label": "Readiness checklist" }, (r.checks || []).map((c) =>
+      h("li", { class: `mode-check ${c.ok ? "ok" : "bad"}`, dataset: { ok: String(!!c.ok) } }, badge(c.ok ? "OK" : "NOT OK", c.ok ? "pos" : "neg"), " ", h("strong", {}, c.name), " ", h("span", { class: "mode-detail" }, c.detail || "")))),
+    h("div", { class: "mode-row" }, h("div", { class: "mode-line", role: "radiogroup", "aria-label": "Trading mode" }, ...radios,
+      h("button", { type: "button", class: "mode-apply", onclick: apply }, "Request mode"), msg)),
+    brokerHost);
+  mountBroker();
+}
+window.addEventListener("nexus:view", loadMode);
+window.addEventListener("hashchange", loadMode);
+loadMode();

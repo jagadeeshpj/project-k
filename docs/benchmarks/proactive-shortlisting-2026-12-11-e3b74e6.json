@@ -1,0 +1,195 @@
+{
+  "machine": {
+    "cpu_count": 22,
+    "ram_mib": 32188,
+    "python": "3.15.1",
+    "sqlite": "3.53.4",
+    "git_sha": "e3b74e6",
+    "calibration_s": 0.336,
+    "cpu_busy_pct": 67.2,
+    "calibration_after_ai_s": 0.188
+  },
+  "dataset": {
+    "symbols": 5000,
+    "sessions": 260
+  },
+  "targets": {
+    "t4": 180,
+    "t5": 900,
+    "t1_backend_ms": 2000
+  },
+  "t4": {
+    "target_s": 180,
+    "cases": {
+      "2s_local": {
+        "first_new_s": 61.067,
+        "first_reused_s": 2.187,
+        "first_dispatch_s": 7.841,
+        "first_research_done_s": 61.261,
+        "first_cycle_s": 61.456,
+        "reused_cycle_s": 72.178,
+        "reused_dispatched": 0,
+        "cycles": 6,
+        "pass": true
+      },
+      "10s_local": {
+        "first_new_s": 62.4,
+        "first_reused_s": 2.384,
+        "first_dispatch_s": 8.705,
+        "first_research_done_s": 62.488,
+        "first_cycle_s": 62.583,
+        "reused_cycle_s": 94.907,
+        "reused_dispatched": 0,
+        "cycles": 9,
+        "pass": true
+      },
+      "30s_local": {
+        "first_new_s": 164.022,
+        "first_reused_s": 2.331,
+        "first_dispatch_s": 8.71,
+        "first_research_done_s": 164.085,
+        "first_cycle_s": 61.175,
+        "reused_cycle_s": 44.477,
+        "reused_dispatched": 0,
+        "cycles": 18,
+        "pass": true
+      },
+      "2s_cloud": {
+        "first_new_s": 74.204,
+        "first_reused_s": 2.301,
+        "first_dispatch_s": 8.319,
+        "first_research_done_s": 74.26,
+        "first_cycle_s": 75.225,
+        "reused_cycle_s": 48.059,
+        "reused_dispatched": 0,
+        "cycles": 3,
+        "pass": true
+      },
+      "10s_cloud": {
+        "first_new_s": 53.816,
+        "first_reused_s": 1.866,
+        "first_dispatch_s": 8.483,
+        "first_research_done_s": 53.98,
+        "first_cycle_s": 54.151,
+        "reused_cycle_s": 41.178,
+        "reused_dispatched": 0,
+        "cycles": 5,
+        "pass": true
+      },
+      "30s_cloud": {
+        "first_new_s": 90.23,
+        "first_reused_s": 1.742,
+        "first_dispatch_s": 5.917,
+        "first_research_done_s": 90.372,
+        "first_cycle_s": 40.379,
+        "reused_cycle_s": 43.879,
+        "reused_dispatched": 0,
+        "cycles": 9,
+        "pass": true
+      }
+    },
+    "pass": true,
+    "symbols": 5000,
+    "cycle_poll_s": 5.0,
+    "timeout_s": 1200.0,
+    "workers": 3,
+    "production_cycle_s": 900
+  },
+  "t5": {
+    "target_s": 900,
+    "top_n": 20,
+    "cases": {
+      "2s_local": {
+        "top20_s": 456.77,
+        "completed": 25,
+        "failed": 0,
+        "research_rows": 35,
+        "stopped": "target",
+        "run_s": 456.782,
+        "mock_review_calls": 55,
+        "pass": true
+      },
+      "10s_local": {
+        "top20_s": 717.968,
+        "completed": 21,
+        "failed": 0,
+        "research_rows": 29,
+        "stopped": "target",
+        "run_s": 717.977,
+        "mock_review_calls": 55,
+        "pass": true
+      },
+      "30s_local": {
+        "top20_s": null,
+        "completed": 9,
+        "failed": 0,
+        "research_rows": 21,
+        "stopped": "timeout",
+        "run_s": 1200.089,
+        "mock_review_calls": 39,
+        "pass": false
+      },
+      "2s_cloud": {
+        "top20_s": 319.542,
+        "completed": 22,
+        "failed": 0,
+        "research_rows": 33,
+        "stopped": "target",
+        "run_s": 319.566,
+        "mock_review_calls": 55,
+        "pass": true
+      },
+      "10s_cloud": {
+        "top20_s": 311.623,
+        "completed": 20,
+        "failed": 0,
+        "research_rows": 31,
+        "stopped": "target",
+        "run_s": 311.63,
+        "mock_review_calls": 55,
+        "pass": true
+      },
+      "30s_cloud": {
+        "top20_s": 421.184,
+        "completed": 20,
+        "failed": 0,
+        "research_rows": 29,
+        "stopped": "target",
+        "run_s": 421.191,
+        "mock_review_calls": 55,
+        "pass": true
+      }
+    },
+    "pass": false,
+    "symbols": 5000,
+    "cycle_poll_s": 5.0,
+    "timeout_s": 1200.0,
+    "workers": 3,
+    "production_cycle_s": 900
+  },
+  "t1_backend": {
+    "p50_ms": 29.288,
+    "p95_ms": 95.123,
+    "max_ms": 153.154,
+    "requests": 100,
+    "rows": 200,
+    "cold_start_s": 2.812,
+    "cold_start_runs_s": [
+      2.812
+    ],
+    "target_ms": 2000,
+    "pass": true
+  },
+  "notes": [
+    "Synthetic universe only; fixture transport; temp DB; no network.",
+    "machine.calibration_s is a fixed pure-Python loop timed at start; compare it across runs to judge CPU contention. machine.cpu_busy_pct is the system-wide CPU use over 0.5 s at start (the machine is shared with other agents).",
+    "Mock provider latencies; real-provider results require a user-run benchmark.",
+    "t4/t5: full ShortlistPipeline worker loop with production default sizes (pool 200, detail 50, ai 20, 10 research jobs per market cycle, 2 outstanding jobs) and a real ResearchService lane; only Engine.review is mocked (MockReviewer, injected latency), evidence is a fixed synthetic bundle, and the clock is pinned to a Friday 12:00 IST market window.",
+    "mode local = one review at a time (Free Only local gate); cloud = reviews in parallel. Mock reviews bypass the AI router, so ai_daily_calls is never consumed and its cap is not exercised.",
+    "first_new_s = start to the first Stage-5 outcome built on a review made in this run (no previous snapshot). first_reused_s = a restarted pipeline over the left-over snapshot: start to the first outcome that carries completed research, with no new review.",
+    "t5 counts DONE Stage-4 rows; the run stops at 20 completions, when no research remains, or at timeout_s (1200.0 s). The pipeline re-runs a cycle every cycle_poll_s (5.0 s) here; the app's cadence is rescore_minutes (900 s), and the 10-per-cycle cap means 20 completions need at least two cycles, so production T5 adds cadence waits.",
+    "ai cases ran with 3 worker process(es); parallel cases share the CPU.",
+    "ai wall time 1795.6 s.",
+    "t1_backend: GET /api/shortlist (200 published rows, all horizons) through the FastAPI TestClient; the target is the page-visible time, so this is only its backend slice. cold_start_s = uvicorn process start to first 200 on a minimal app hosting shortlist_router (backend.app wiring is T15), reported separately and not counted against T1."
+  ]
+}

@@ -2,14 +2,67 @@
 
 import json
 from math import isfinite
+import re
 from urllib.parse import urlsplit
 
 from backend.activity import label
+from backend.investor_analysis import LATEST_KEYS, SERIES
+
+YOY_KEYS = ("revenue_pct", "net_profit_pct", "operating_margin_pp")
+OWNERSHIP_SERIES = frozenset(SERIES.values())  # promoters, fii, dii, mutual_funds
 
 
 def numeric(data, fields):
     return {field: data[field] for field in fields if isinstance(data.get(field), (int, float))
             and not isinstance(data[field], bool) and isfinite(data[field])}
+
+
+def pattern(value, shape):
+    return label(value, "—") if isinstance(value, str) and re.fullmatch(shape, value) else "—"
+
+
+def day(value):
+    return pattern(str(value or "")[:10], r"\d{4}-\d{2}-\d{2}")
+
+
+def number(value):
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) and isfinite(value) else None
+
+
+def choice(value, allowed):
+    return value if isinstance(value, str) and value in allowed else None
+
+
+def period(block):
+    if not isinstance(block, dict):
+        return None
+    return {**{key: number(block.get(key)) for key in LATEST_KEYS if key != "period_ending" and number(block.get(key)) is not None},
+            "period_ending": day(block.get("period_ending"))}
+
+
+def earnings_block(raw):
+    flags = raw.get("flags")
+    yoy = raw.get("yoy")
+    return {"data_state": choice(raw.get("data_state"), {"FRESH", "STALE", "MISSING"}) or "MISSING",
+            "reporting_period_end": day(raw.get("reporting_period_end")),
+            "age_days": number(raw.get("age_days")),
+            "latest": period(raw.get("latest")), "year_ago": period(raw.get("year_ago")), "ttm": period(raw.get("ttm")),
+            "yoy": {key: number(yoy.get(key)) for key in YOY_KEYS if number(yoy.get(key)) is not None} if isinstance(yoy, dict) else None,
+            "flags": [flag for flag in (flags if isinstance(flags, list) else [])
+                      if choice(flag, {"ONE_OFF_PROFIT", "NO_OPERATING_LINE", "PROFIT_DOWN_YOY"})]}
+
+
+def ownership_block(raw):
+    series = raw.get("series") if isinstance(raw.get("series"), dict) else {}
+    pledge = raw.get("pledge") if isinstance(raw.get("pledge"), dict) else None
+    return {"available": raw.get("available") is True,
+            "periods": [pattern(item, r"[A-Z][a-z]{2} \d{4}") for item in raw.get("periods", [])[:8]] if isinstance(raw.get("periods"), list) else [],
+            "series": {pattern(name, r"[a-z_]{1,24}"): {"values": [number(item) for item in row.get("values", [])[:8]] if isinstance(row.get("values"), list) else [],
+                                     "delta_pp": number(row.get("delta_pp")), "comparable": row.get("comparable") is True,
+                                     "trend": choice(row.get("trend"), {"up", "down", "flat"})}
+                       for name, row in list(series.items())[:8] if name in OWNERSHIP_SERIES and isinstance(row, dict)},
+            "pledge": {"value": number(pledge.get("value")), "delta_pp": number(pledge.get("delta_pp")),
+                       "comparable": pledge.get("comparable") is True} if pledge else None}
 
 
 def financial_metrics(body):
@@ -52,7 +105,9 @@ def cloud_bundle(bundle):
                 continue
             domain = label(host, "")
             if domain:
-                documents.append({"publisher": domain, "date": label(item.get("published_at", "")[:10])})
+                documents.append({"publisher": domain, "date": label(item.get("published_at", "")[:10]),
+                                  "tags": [label(tag) for tag in item.get("tags", [])[:6]],
+                                  "important": bool(item.get("important")), "kind": label(item.get("kind"), "headline")})
         if documents:
             target["news"] = {"documents": documents, "limitations": "Only publication details were cleared for cloud processing"}
     if "fundamental" in source:
@@ -66,7 +121,19 @@ def cloud_bundle(bundle):
         if ratios:
             metrics["reported_ratios"] = ratios
         if metrics:
-            target["fundamental"] = metrics
+            if isinstance(source["fundamental"].get("earnings"), dict):
+                target["fundamental"] = {**metrics, "earnings": earnings_block(source["fundamental"]["earnings"])}
+            else:
+                target["fundamental"] = metrics
+    if isinstance(source.get("ownership"), dict):
+        own = source["ownership"]
+        target["ownership"] = ownership_block(own)
+    if source.get("red_flags"):
+        target["red_flags"] = [{key: label(flag.get(key)) for key in ("id", "code", "severity", "subject", "evidence_key")}
+                               | {"as_of": label(str(flag.get("as_of") or "")[:10])}
+                               | {"confirmed": bool(flag.get("confirmed"))}
+                               | ({"message": label(flag.get("message"))} if flag.get("evidence_key") != "news" else {})
+                               for flag in source["red_flags"][:8]]
     if "public_intelligence" in source:
         target["public_intelligence"] = [{"category": label(item.get("category")), "contradiction": bool(item.get("conflict")),
             **numeric(item, ("materiality", "published_at", "source_count"))} for item in source["public_intelligence"][:4]]

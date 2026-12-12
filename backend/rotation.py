@@ -8,10 +8,11 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from backend import daily_loss, strategy_book
 from backend.cash_equity_costs import Charges, adverse_price, affordable_shares, paper_charges, stored_terms
 from backend.intelligence import canonical_symbol, held as compliance_hold
 from backend.lifecycle import (IST, PAPER_STRATEGY_VERSION, UNIVERSE_SYMBOL, active, day_key, entry_cutoff, guard_order_window,
-                               paise, reconcile, round_div)
+                               paise, reconcile)
 from backend.market_intelligence import collect, validate_candidate
 from backend.upstox import MarketError, load_settings
 from backend.upstox_routes import localhost_settings
@@ -117,6 +118,8 @@ def guard_book(store, conn, symbol, side, quantity, total, now, *, protective=Fa
         cash = paise(conn.execute("SELECT value FROM settings WHERE key='cash'").fetchone()[0])
         if total > cash - cash_reserved(conn, exempt):
             raise ValueError("Paper cash is reserved for an authorized rotation")
+        if rotation:  # the rotation's capital sleeve is its strategy horizon; its own reservation is exempt
+            strategy_book.guard(conn, rotation["capital_sleeve"], total, except_rotation=exempt)
     elif side == "SELL":
         held = conn.execute("SELECT quantity FROM positions WHERE symbol=?", (symbol,)).fetchone()
         reserved = conn.execute("""SELECT COALESCE(SUM(quantity),0) FROM paper_rotations
@@ -180,6 +183,7 @@ def reserve(store, body):
             raise ValueError("Choose eligible shares from a managed intraday position opened by this session")
         if conn.execute("SELECT 1 FROM positions WHERE symbol=?", (replacement,)).fetchone():
             raise ValueError("Choose a replacement that has no open paper position")
+        strategy_book.guard(conn, "intraday", 0, ignore_symbol=source if held["quantity"] == body.quantity else None)
         if conn.execute("""SELECT 1 FROM paper_rotations WHERE status IN ('EXIT_RESERVED','PROCEEDS_RESERVED')
             AND (source_symbol IN (?,?) OR replacement_symbol IN (?,?))""", (source, replacement, source, replacement)).fetchone():
             raise ValueError("An active rotation already uses one of these instruments")
@@ -263,7 +267,15 @@ def live_books(store, market, rotation):
     return ticks, {symbol: results[symbol][0] for symbol in symbols}
 
 
-def approval(conn, identifier, rotation, now):
+def specialists_approved(reports):
+    # Import locally because the engine also calls this service.
+    from backend.engine import ROLES
+
+    return not (len(reports) != len(ROLES) or {report["agent"] for report in reports} != set(ROLES)
+                or any(report["verdict"] != "BUY" or report.get("objections") or not report.get("source") for report in reports))
+
+
+def approval(conn, identifier, rotation, now, issuer=None):
     # Import locally because the engine also calls this service.
     from backend.engine import ROLES
 
@@ -275,15 +287,16 @@ def approval(conn, identifier, rotation, now):
             or row["task_state"] != "running" or (row["lease_until"] or 0) <= now or row["expires"] <= now
             or (row["evidence_at"] or 0) < rotation["created"] or now - row["evidence_at"] > 90):
         raise ValueError("No current approved replacement with a valid research lease")
-    reports = json.loads(row["reports"])
-    if (len(reports) != len(ROLES) or {report["agent"] for report in reports} != set(ROLES)
-            or any(report["verdict"] != "BUY" or report.get("objections") or not report.get("source") for report in reports)):
+    if not specialists_approved(json.loads(row["reports"])):
         raise ValueError("All five specialist approvals are required for rotation")
     if conn.execute("""SELECT 1 FROM intel_events e WHERE e.symbol IN (?,?,?,?) AND e.updated_at>? AND e.materiality>=60
         AND EXISTS (SELECT 1 FROM intel_evidence f WHERE f.event_id=e.id AND f.verified=1) LIMIT 1""",
         (rotation["source_symbol"], rotation["replacement_symbol"], canonical_symbol(rotation["source_symbol"]),
          canonical_symbol(rotation["replacement_symbol"]), row["evidence_at"])).fetchone():
         raise ValueError("New verified corporate evidence requires a new rotation review")
+    from backend.investor_gate import require_investor_gate
+    require_investor_gate(conn, rotation["replacement_symbol"], "BUY", protective=False, autonomous=True, now=now,
+                          candidate_id=identifier, issuer=issuer)
 
 
 def values(conn, rotation, terms, old_terms, config, ticks, books, samples, now, volume):
@@ -370,6 +383,7 @@ def reviewed_books(store, market, rotation, candidate, evidence):
     return ticks, books, instrument
 
 
+@daily_loss.persist_breach
 def run_rotation(store, market, rotation, identifier, candidate, evidence, volume):
     from backend.core import PAPER_BUY_CAP, commit_paper_fill, paper_order_terms
 
@@ -386,7 +400,7 @@ def run_rotation(store, market, rotation, identifier, candidate, evidence, volum
                     or current["candidate"] not in (None, identifier)):
                 raise ValueError("Rotation changed before execution")
             session, config = authorized(conn, current, now)
-            approval(conn, identifier, current, now)
+            approval(conn, identifier, current, now, issuer=getattr(instrument, "isin", None))
             if reconcile(conn)["unresolved"]:
                 raise ValueError("The paper ledger needs reconciliation")
             if conn.execute("SELECT 1 FROM positions WHERE symbol=?", (target,)).fetchone():
@@ -403,13 +417,17 @@ def run_rotation(store, market, rotation, identifier, candidate, evidence, volum
                 if remaining and not remaining["stop"] < ticks[source]["price"] < remaining["target"]:
                     raise ValueError("Protective execution takes priority for the remaining shares")
             comparison = values(conn, current, terms, exit_terms, config, ticks, books, samples, now, volume)
+            strategy_book.guard(conn, current["capital_sleeve"], comparison["modeled_settlement_paise"], except_rotation=current["id"],
+                                risk_paise=comparison["quantity"] * (comparison["entry_paise"] - comparison["stop_paise"]),
+                                ignore_symbol=source if phase == "EXIT_RESERVED" and held["quantity"] == current["quantity"] else None)
             if phase == "EXIT_RESERVED":
-                realized = conn.execute("SELECT COALESCE(SUM(realized_paise),0) FROM orders WHERE trading_day=?",
-                                        (day_key(now),)).fetchone()[0]
-                sold_basis = round_div(held["cost_paise"] * current["quantity"], held["quantity"])
-                post_exit_loss = realized + comparison["modeled_proceeds_paise"] - sold_basis
+                marks = {symbol: paise(tick["price"]) for symbol, tick in ticks.items()} | {source: comparison["exit_paise"]}
+                exit_charges = max(0, current["quantity"] * comparison["exit_paise"] - comparison["modeled_proceeds_paise"])
+                verdict = daily_loss.check_buy(conn, "paper", now, marks=marks, pending_charges=exit_charges)
+                if not verdict["ok"]:  # never sell for a replacement the daily loss limit would refuse
+                    raise daily_loss.DailyLossBlocked(verdict)
                 exposure = conn.execute("SELECT COUNT(*) FROM positions").fetchone()[0] - int(held["quantity"] == current["quantity"])
-                if post_exit_loss <= -config.max_daily_loss_rupees * 100 or exposure >= 3:
+                if exposure >= 3:
                     raise ValueError("The projected exit would leave no independent risk capacity for the replacement")
                 fill = commit_paper_fill(store, conn, source, "SELL", current["quantity"], comparison["exit_paise"],
                                          current["exit_request"], quote_observed_at=books[source]["at"], rotation=current)
@@ -417,7 +435,8 @@ def run_rotation(store, market, rotation, identifier, candidate, evidence, volum
                 proceeds = gross - fee
                 committed = conn.execute("SELECT COALESCE(SUM(cost_paise),0) FROM positions").fetchone()[0]
                 reserve_paise = max(0, min(proceeds, PAPER_BUY_CAP * 100,
-                                           config.capital_rupees * 100 - committed - cash_reserved(conn)))
+                                           config.capital_rupees * 100 - committed - cash_reserved(conn),
+                                           strategy_book.capital_room(conn, current["capital_sleeve"])))
                 rotation = dict(update(store, conn, current, "PROCEEDS_RESERVED", now, exit_order=fill["id"],
                                        candidate=identifier, proceeds=proceeds, reserved=reserve_paise, comparison=comparison))
                 if reconcile(conn)["unresolved"]:
@@ -435,6 +454,7 @@ def run_rotation(store, market, rotation, identifier, candidate, evidence, volum
                                      current["entry_request"], managed=(comparison["stop_paise"] / 100, comparison["target_paise"] / 100),
                                      issuer=instrument.isin, session_id=current["session_id"], instrument=instrument, sizing_volume=volume,
                                      quote_observed_at=books[target]["at"], rotation=current, approved_quote_paise=approved_price)
+            conn.execute("INSERT INTO paper_position_strategy VALUES (?,?,?)", (target, current["capital_sleeve"], now))
             update(store, conn, current, "COMPLETED", now, entry_order=fill["id"], comparison=comparison)
             if reconcile(conn)["unresolved"]:
                 raise ValueError("The completed rotation failed reconciliation")

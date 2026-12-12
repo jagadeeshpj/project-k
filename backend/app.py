@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import re
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from datetime import date
@@ -26,10 +27,11 @@ from backend.market_board import board_router
 from backend.walkforward import strategy_router
 from backend.core import FEE_RATE, INSTRUMENTS, PAPER_BUY_CAP, STARTING_CAPITAL, Store, consensus, execute, paper_order_terms, snapshot, utcnow
 from backend.terminal import INTERVALS, Preferences, candles, disk_status, preference_history, preferences, save_preferences, scanner_rows
-from backend.upstox import INDEX_KEYS, MarketError, UpstoxMarket, load_settings
+from backend.upstox import INDEX_KEYS, MarketError, MarketSettings, UpstoxMarket, load_settings
 from backend.upstox_routes import localhost_settings, upstox_router
 from backend.engine import Engine
 from backend.engine_routes import engine_router
+from backend.guardian_routes import guardian_router
 from backend.holdings import holdings_router
 from backend.intelligence_routes import intelligence_router
 from backend.intelligence_sources import IntelligenceWorker
@@ -48,10 +50,24 @@ from backend.trade_plan import trade_plan_router
 from backend.rotation import cancel_pending as cancel_rotations, rotation_router
 from backend.exchange_archive import archive_router
 from backend.discovery_policy import discovery_router
+from backend.investor_routes import investor_router
 from backend.buddy import Buddy, buddy_router
+from backend.forecast_routes import forecast_router
+from backend.decision_routes import decision_router
+from backend.tracking_routes import tracking_router
+from backend.news_routes import news_router
+from backend.buddy_analysis import buddy_analysis_router
+from backend import shortlist_recovery
+from backend.shortlist_pipeline import ShortlistPipeline
+from backend.shortlist_routes import shortlist_router
+from backend.trading_mode import trading_mode_router
+from backend.real_risk import real_risk_router
+from backend.real_broker import real_orders_router
+from backend.daily_loss import use_market
 
 store = Store()
 market = UpstoxMarket()
+use_market(market)  # daily loss marks every held symbol from fresh LIVE quotes
 providers = Providers()
 ai_router = AIRouter(providers)
 discovery = MarketDiscovery(market)
@@ -59,10 +75,21 @@ engine = Engine(market, providers, ai_router, discovery)
 intelligence = IntelligenceWorker(market)
 sessions = SessionService(market, providers, ai_router)
 research = ResearchService(market, engine)
+def shortlist_market_settings(store):
+    # Fixture mode never reads the saved Upstox settings, so a saved token cannot reach live REST (I2).
+    return MarketSettings() if fixture_mode() else load_settings(store)
+
+
+shortlist = ShortlistPipeline(market, research, market_settings=shortlist_market_settings)
 
 
 def fixture_mode():
     return os.environ.get("NEXUS_MARKET_MODE") == "fixture"
+
+def shortlist_worker_allowed():
+    # Real mode only; fixture mode (tests, e2e) needs the explicit flag so nothing fetches by accident.
+    return not fixture_mode() or os.environ.get("NEXUS_SHORTLIST_FIXTURES") == "1"
+
 
 class OrderRequest(BaseModel):
     symbol: str
@@ -144,6 +171,7 @@ async def lifespan(_app):
         await run_in_threadpool(recover, store)
         await run_in_threadpool(recover_research, store)
         await run_in_threadpool(buddy.recover, store)
+        await run_in_threadpool(shortlist_recovery.recover, store)
         buddy.wake = asyncio.Event()
         if not fixture_mode():
             with store.connect() as conn:
@@ -164,6 +192,8 @@ async def lifespan(_app):
             tasks.append(asyncio.create_task(research.worker(store, shutdown)))
             tasks.append(asyncio.create_task(research.reopen_worker(store, shutdown)))
             tasks.append(asyncio.create_task(ipo_worker(store, market, shutdown)))
+        if shortlist_worker_allowed():
+            tasks.append(asyncio.create_task(supervise("shortlist", shortlist.worker, shutdown)))
         try:
             yield
         finally:
@@ -176,7 +206,51 @@ async def lifespan(_app):
                 await market.change_connection(config.model_copy(update={"enabled": False}))
 
 
-app = FastAPI(title="NEXUS PRO", version="2.2.0", description="Paper-trading only", lifespan=lifespan)
+LOCAL_HOST = re.compile(r"(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?")
+DEV_DOCS = os.environ.get("NEXUS_DEV_DOCS") == "1"
+SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+FRAME_HEADERS = [(b"x-frame-options", b"DENY"), (b"content-security-policy", b"frame-ancestors 'none'")]
+
+
+def local_host(host):
+    return bool(host) and LOCAL_HOST.fullmatch(host.lower()) is not None
+
+
+class LocalGuard:
+    """Pure ASGI: DNS-rebinding defence (Host) + cross-origin defence (Origin) for http and websocket, and anti-framing headers."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] not in ("http", "websocket"):
+            return await self.app(scope, receive, send)
+        headers = {key.decode("latin-1").lower(): value.decode("latin-1") for key, value in scope["headers"]}
+        host, origin = headers.get("host", ""), headers.get("origin")
+        names = [key.lower() for key, _ in scope["headers"]]
+        duplicated = names.count(b"host") > 1 or names.count(b"origin") > 1  # handlers read the first value; refuse the ambiguity
+        unsafe = scope["type"] == "websocket" or scope["method"] not in SAFE_METHODS
+        if duplicated or not local_host(host) or (unsafe and origin is not None and origin.lower() not in {f"http://{host.lower()}", f"https://{host.lower()}"}):
+            if scope["type"] == "websocket":
+                await receive()
+                return await send({"type": "websocket.close", "code": 1008})
+            body = b'{"detail":"Open Nexus on the local address"}'
+            await send({"type": "http.response.start", "status": 403, "headers": [
+                (b"content-type", b"application/json"), (b"content-length", str(len(body)).encode()), *FRAME_HEADERS]})
+            return await send({"type": "http.response.body", "body": body})
+
+        async def framed(message):
+            if message["type"] == "http.response.start":
+                message = {**message, "headers": [*message.get("headers", []), *FRAME_HEADERS]}
+            await send(message)
+
+        await self.app(scope, receive, framed)
+
+
+app = FastAPI(title="NEXUS PRO", version="2.2.0", description="Paper-trading only", lifespan=lifespan,
+              docs_url="/docs" if DEV_DOCS else None, redoc_url="/redoc" if DEV_DOCS else None,
+              openapi_url="/openapi.json" if DEV_DOCS else None)
+app.add_middleware(LocalGuard)
 buddy = Buddy(market, research)
 app.include_router(upstox_router(market, lambda: store))
 app.include_router(engine_router(engine, providers, lambda: store, ai_router))
@@ -196,8 +270,25 @@ app.include_router(portfolio_router(lambda: store, market, fixture_mode))
 app.include_router(watchlist_router(lambda: store, market))
 app.include_router(workstation_market_router(lambda: store, market, fixture_mode))
 app.include_router(trade_plan_router(lambda: store, market))
+from backend.broker_config import broker_config_router
+app.include_router(broker_config_router(lambda: store))
 app.include_router(rotation_router(lambda: store, market, fixture_mode))
 app.include_router(trend_router(lambda: store, market))
+app.include_router(investor_router(market, lambda: store, fixture_mode))
+app.include_router(forecast_router(lambda: store, market, fixture_mode))
+app.include_router(decision_router(lambda: store))
+app.include_router(guardian_router(lambda: store, market))
+app.include_router(tracking_router(lambda: store))
+app.include_router(trading_mode_router(lambda: store))
+app.include_router(real_risk_router(lambda: store))
+app.include_router(real_orders_router(lambda: store))
+app.include_router(news_router(lambda: store))
+app.include_router(shortlist_router(shortlist, lambda: store, market, research))
+app.include_router(buddy_analysis_router(lambda: store, market, providers, fixture_mode))
+from backend.demo_routes import demo_router
+app.include_router(demo_router)
+from backend.strategy_book import strategy_router
+app.include_router(strategy_router(lambda: store, localhost_settings))
 
 
 @app.exception_handler(MarketError)
@@ -274,7 +365,8 @@ def dashboard_data():
 @app.websocket("/api/stream")
 async def dashboard_stream(socket: WebSocket, delta: bool = False):
     origin = socket.headers.get("origin")
-    if origin and origin not in {f"http://{socket.headers.get('host')}", f"https://{socket.headers.get('host')}"}:
+    if socket.url.hostname not in {"localhost", "127.0.0.1", "::1"} or (
+            origin and origin not in {f"http://{socket.headers.get('host')}", f"https://{socket.headers.get('host')}"}):
         await socket.close(code=1008)
         return
     await socket.accept()
@@ -448,10 +540,13 @@ def save_paper_cost_config(plan: BrokeragePlan, request: Request):
 
 @app.post("/api/orders")
 def paper_order(order: OrderRequest, request: Request):
+    if order.request_id is None and not fixture_mode():
+        raise HTTPException(422, "request_id is required so a retry cannot double-fill")
     symbol, price, instrument, observed = confirmed_order_quote(order, request)
     request_id = str(order.request_id) if order.request_id else None
     try: return execute(store, symbol, order.side.upper(), order.quantity, price, request_id,
-                        require_manual_authorization=not fixture_mode(), instrument=instrument, quote_observed_at=observed,
+                        require_manual_authorization=not fixture_mode(), instrument=instrument,
+                        issuer=instrument.isin if instrument else None, quote_observed_at=observed,
                         trade_plan_id=str(order.plan_id) if order.plan_id else None, require_trade_plan=not fixture_mode())
     except ValueError as exc: raise HTTPException(422, str(exc))
 

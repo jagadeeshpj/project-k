@@ -1,0 +1,187 @@
+"""Read routes and Mission Control telemetry for proactive shortlisting. GETs never write and never touch the network."""
+import json
+import sqlite3
+import time
+
+from fastapi import APIRouter, HTTPException, Request
+
+from backend import shortlist_store
+from backend.shortlist_config import ShortlistSettings, load_settings, save_settings
+from backend.shortlist_research import ResearchDispatcher
+from backend.shortlist_triggers import freshness_label
+from backend.shortlist_types import HORIZONS, Horizon
+from backend.upstox import load_settings as load_market_settings
+from backend.upstox_routes import localhost_settings
+
+HEARTBEAT_FRESH_S = 90  # heartbeat is written every 30 s
+ROW_KEYS = ("rank", "symbol", "score", "status", "freshness")
+
+
+def _rows(conn, sql, args=()):
+    """Read helper: a table that does not exist yet means no data, not an error."""
+    try:
+        return [dict(r) for r in conn.execute(sql, args)]
+    except sqlite3.OperationalError:
+        return []
+
+
+def _json(v):
+    try:
+        return json.loads(v) if isinstance(v, str) else v
+    except ValueError:
+        return v
+
+
+def ai_current(conn, research_service):
+    """The proactive research job now running, with the five specialist roles (panel contract: symbol, horizon, research_id,
+    roles[{role,state}]). A role is "running" while the engine holds its activity, else "waiting"; None when nothing runs."""
+    from backend.engine import ROLES
+    from backend.research_state import activity_key
+    rows = _rows(conn, "SELECT s.research_id,s.symbol,s.horizon FROM shortlist_research s JOIN research_runs r ON r.id=s.research_id "
+                       "WHERE s.state='DISPATCHED' AND r.state='RUNNING' ORDER BY s.dispatched_at LIMIT 1")
+    if not rows:
+        return None
+    active = getattr(getattr(research_service, "engine", None), "active", {}) or {}
+    rid = rows[0]["research_id"]
+    return {**rows[0], "roles": [{"role": r, "state": "running" if activity_key(rid, r) in active else "waiting"} for r in ROLES]}
+
+
+def shortlist_router(pipeline, current_store, market, research_service) -> APIRouter:
+    router = APIRouter(prefix="/api/shortlist")
+
+    def pending_symbols(conn) -> dict[str, list[str]]:
+        out: dict[str, list[str]] = {}
+        for t in _rows(conn, "SELECT symbol,kind FROM shortlist_triggers WHERE state='NEW'"):
+            out.setdefault(t["symbol"], []).append(t["kind"])
+        return out
+
+    def monitoring(store, conn, settings, now) -> dict:
+        hb = shortlist_store.read_heartbeat(shortlist_store.heartbeat_path(store))
+        stop = _rows(conn, "SELECT value FROM settings WHERE key='emergency_stop'")
+        if not settings.enabled:
+            state = "DISABLED"
+        elif stop and stop[0]["value"] == "true":
+            state = "EMERGENCY_STOP"
+        elif hb and hb.get("stopped_at") is None and now - float(hb.get("now") or 0) <= HEARTBEAT_FRESH_S:
+            state = "ACTIVE"
+        else:
+            state = "INACTIVE"
+        gaps = _rows(conn, "SELECT from_at,to_at,kind,recovered_at,recovery FROM shortlist_gaps ORDER BY from_at DESC LIMIT 20")
+        return {"state": state, "gaps": [g for g in gaps if g["recovered_at"] is None]}
+
+    def read_rows(conn, settings, horizon, since, now) -> dict:
+        pub = shortlist_store.published(conn, horizon, since_revision=since)
+        trig = pending_symbols(conn)
+        rows = []
+        for r in pub["rows"]:
+            res = r.get("research") if isinstance(r.get("research"), dict) else {}
+            if r["freshness"] not in ("STALE", "BLOCKED"):  # the pipeline knows about price drift; keep its verdict
+                r["freshness"] = freshness_label(
+                    age_s=max(0, now - (res.get("completed_at") or r["published_at"])),
+                    ttl_s=settings.ttl_seconds[r["horizon"]], drift_pct=None, drift_limit=settings.drift_pct[r["horizon"]],
+                    trigger_pending=r["symbol"] in trig, blocked=r["status"] == "BLOCKED",
+                    available=r["score"] is not None)
+            rows.append(r)
+        at = _rows(conn, "SELECT MAX(published_at) AS m FROM shortlist_published" + (" WHERE horizon=?" if horizon else ""),
+                   (horizon,) if horizon else ())
+        return {"revision": pub["revision"], "rows": rows, "snapshot_at": at[0]["m"] if at else None}
+
+    @router.get("")
+    def shortlist(horizon: Horizon | None = None, since: int = 0):
+        store, now = current_store(), time.time()
+        with store.connect() as conn:
+            settings = load_settings(store)
+            out = read_rows(conn, settings, horizon, since, now)
+            return {"revision": out["revision"], "monitoring": monitoring(store, conn, settings, now),
+                    "rows": out["rows"], "snapshot_at": out["snapshot_at"]}
+
+    @router.get("/telemetry")
+    def telemetry():
+        store, now = current_store(), time.time()
+        st = pipeline.status() or {}
+        with store.connect() as conn:
+            settings = load_settings(store)
+            by_h = {h: [] for h in HORIZONS}
+            for r in read_rows(conn, settings, None, 0, now)["rows"]:
+                by_h[r["horizon"]].append({k: r[k] for k in ROW_KEYS})
+            reasons: dict[str, list[str]] = {}
+            for t in _rows(conn, "SELECT symbol,reason,source FROM tracked_instruments WHERE status='TRACKING'"):
+                reasons.setdefault(t["symbol"], []).append(f"user: {t['reason']}")
+            for p in _rows(conn, "SELECT symbol FROM positions WHERE quantity<>0"):
+                reasons.setdefault(p["symbol"], []).append("open_position")
+            for sym, rs in (st.get("pool") or {}).items():
+                reasons.setdefault(sym, []).extend(rs)
+            for sym, kinds in pending_symbols(conn).items():
+                reasons.setdefault(sym, []).extend(f"trigger_{k.lower()}" for k in kinds)
+            decisions = [{"symbol": d["symbol"], "horizon": d["horizon"], "outcome": d["status"], "decided_at": d["decided_at"],
+                          "reasons": _json(d["reasons"]) or [], "evidence": _json(d["evidence"])}
+                         for d in _rows(conn, "SELECT * FROM shortlist_outcomes ORDER BY decided_at DESC, rowid DESC LIMIT 30")]
+            blocked = list(st.get("blocked") or [])
+            seen = {(b["symbol"], b["horizon"]) for b in blocked}
+            blocked += [{"symbol": d["symbol"], "horizon": d["horizon"], "reasons": d["reasons"]}
+                        for d in decisions if d["outcome"] == "BLOCKED" and (d["symbol"], d["horizon"]) not in seen]
+            due = [{"symbol": t["symbol"], "kind": t["kind"]} for t in _rows(
+                conn, "SELECT symbol,kind FROM shortlist_triggers WHERE state='NEW' ORDER BY materiality DESC, detected_at LIMIT 20")]
+            ai = ResearchDispatcher.usage_today(None, conn, now=int(now)) if _rows(conn, "SELECT 1 FROM sqlite_master WHERE name='research_ai_requests'") else {}
+            mon = monitoring(store, conn, settings, now)
+            current_ai = None if mon["state"] == "EMERGENCY_STOP" else ai_current(conn, research_service)
+        sp = st.get("speed") or {}
+        enough = (sp.get("samples") or 0) >= 3  # measured speed only once there are 3 samples
+        speed = {k: sp.get(k) if enough else None for k in ("instruments_per_s", "reviews_per_h", "eta_s")}
+        ms = market.status(load_market_settings(store))
+        upstox = {"websocket": ms.get("websocket"), "rate_limit_count": ms.get("rate_limit_count"),
+                  "retry_after_seconds": ms.get("retry_after_seconds"),
+                  **{f"reads_{b['window_seconds']}s": f"{b['used']}/{b['limit']}" for b in ms.get("read_budget") or []}}
+        nxt = st.get("next") or {}
+        return {
+            "pipeline": st.get("pipeline") or {}, "stage1": st.get("stage1") or {}, "data": st.get("data") or {},
+            "shortlist": by_h,
+            "tracked": {"count": len(reasons), "items": [{"symbol": s, "reasons": r} for s, r in sorted(reasons.items())]},
+            "ai": {"current": current_ai},
+            "decisions": decisions,
+            "next": {"reassessment_at": nxt.get("reassessment_at"), "window_at": nxt.get("window_at"), "due": due},
+            "last_ok": st.get("last_ok") or {}, "speed": speed,
+            "usage": {"upstox": upstox, "ai": ai, "resources": st.get("resources") or {}},
+            "delays": st.get("delays") or [], "blocked": blocked, "monitoring": mon}
+
+    @router.get("/settings")
+    def get_settings(request: Request):
+        localhost_settings(request)
+        return load_settings(current_store()).model_dump()
+
+    @router.put("/settings")
+    def put_settings(body: ShortlistSettings, request: Request):  # pydantic rejects bad sizes with 422
+        localhost_settings(request)
+        save_settings(current_store(), body)
+        return body.model_dump()
+
+    @router.post("/wake")
+    def wake(request: Request):
+        localhost_settings(request)
+        s = load_settings(current_store())
+        if not (s.enabled and s.on_demand):
+            return {"accepted": False, "reason": "disabled"}
+        ok = bool(pipeline.wake("on_demand"))
+        return {"accepted": ok, "reason": "woken" if ok else "rate_limited"}
+
+    @router.get("/gaps")
+    def gaps():
+        with current_store().connect() as conn:
+            return {"gaps": _rows(conn, "SELECT * FROM shortlist_gaps ORDER BY from_at DESC LIMIT 100")}
+
+    @router.get("/candidates/{symbol}")
+    def candidate(symbol: str):
+        sym = symbol.strip().upper()
+        if not sym or len(sym) > 50:
+            raise HTTPException(422, "Invalid symbol")
+        with current_store().connect() as conn:
+            dossiers = {r["horizon"]: r for r in shortlist_store.published(conn)["rows"] if r["symbol"] == sym}
+            research = _rows(conn, "SELECT * FROM shortlist_research WHERE symbol=? ORDER BY id DESC LIMIT 20", (sym,))
+            for r in research:
+                r["outcome"] = _json(r["outcome"])
+            outcomes = [{**o, "reasons": _json(o["reasons"]), "evidence": _json(o["evidence"])} for o in _rows(
+                conn, "SELECT * FROM shortlist_outcomes WHERE symbol=? ORDER BY decided_at DESC LIMIT 20", (sym,))]
+            triggers = _rows(conn, "SELECT * FROM shortlist_triggers WHERE symbol=? ORDER BY detected_at DESC LIMIT 20", (sym,))
+        return {"symbol": sym, "dossiers": dossiers, "research": research, "outcomes": outcomes, "triggers": triggers}
+
+    return router

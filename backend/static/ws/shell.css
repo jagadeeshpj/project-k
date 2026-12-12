@@ -1,0 +1,78 @@
+/* Application shell: top bar + navigation rail. Overrides terminal.css; tokens only. */
+
+
+/* ---- Top bar ---- */
+.topbar { min-height: var(--topbar-h); gap: 10px; padding: 0 12px; background: var(--rail); border-bottom: 1px solid var(--line-strong); position: relative; z-index: var(--z-sticky); }
+.topbar .icon-button { min-width: 32px; background: transparent; border-color: transparent; color: var(--muted); }
+.topbar .icon-button:hover:not(:disabled) { color: var(--text); border-color: var(--line-strong); }
+.topbar .brand { color: var(--text); font-family: var(--font-fig); font-size: 15px; letter-spacing: .08em; padding: 4px 2px; border-radius: var(--radius-sm); }
+.topbar .brand b { color: var(--accent); }
+.topbar .mark { background: var(--selected); border-color: var(--line-strong); border-radius: var(--radius-sm); }
+.search-button { flex: 0 1 340px; min-width: 0; margin-left: 8px; width: auto; background: var(--panel); border-color: var(--line-strong); color: var(--muted); font-size: 12px; }
+.search-button:hover:not(:disabled) { border-color: var(--control); color: var(--text); }
+.search-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.search-button kbd, .topbar kbd { background: var(--raised); border-color: var(--line-strong); color: var(--muted); border-radius: var(--radius-sm); }
+.ask-button { display: inline-flex; align-items: center; gap: 6px; background: var(--accent-tint); border-color: var(--accent); color: var(--accent); font-weight: 600; font-size: 12px; white-space: nowrap; }
+.ask-button:hover:not(:disabled) { background: var(--accent); color: var(--on-accent); }
+.top-session { color: var(--muted); font: 600 11px var(--font-mono); letter-spacing: .06em; white-space: nowrap; padding: 4px 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--panel); }
+.top-right { margin-left: auto; gap: 10px; }
+#clock { color: var(--muted); font-size: 12px; }
+.topbar .paper-chip { color: var(--warn); background: var(--warn-tint); border-color: var(--warn); border-radius: var(--radius-sm); font: 700 11px var(--font-mono); letter-spacing: .08em; padding: 4px 8px; }
+#emergency { background: var(--stop); color: var(--on-stop); border-color: var(--stop); font-weight: 700; letter-spacing: .02em; white-space: nowrap; }
+#emergency:hover:not(:disabled) { background: var(--stop); filter: brightness(1.15); }
+#emergency:disabled { opacity: .75; }
+.topbar a:focus-visible, .topbar button:focus-visible, #rail a:focus-visible, #rail summary:focus-visible, .skip-workspace:focus-visible {
+  outline: 2px solid var(--focus); outline-offset: 2px; }
+.skip-workspace { z-index: var(--z-toast); background: var(--accent); color: var(--on-accent); border-radius: var(--radius-sm); font-weight: 600; }
+
+/* ---- Rail ---- */
+.app-shell { grid-template-columns: var(--rail-w) minmax(0, 1fr); }
+#rail { background: var(--rail); border-right: 1px solid var(--line-strong); overflow-y: auto; }
+#rail nav { flex: 0 0 auto; overflow: visible; padding: 8px 8px 4px; }
+#rail nav a { position: relative; gap: 10px; padding: 7px 10px; margin: 1px 0; font-size: 13px; color: var(--muted); border-radius: var(--radius-sm); }
+#rail nav a:hover { background: var(--hover); color: var(--text); }
+#rail nav a .ico { width: 18px; flex: 0 0 18px; text-align: center; color: var(--control); font-size: 15px; }
+#rail nav a[aria-current="page"] { background: var(--selected); color: var(--text); border-color: var(--line-strong); font-weight: 600; }
+#rail nav a[aria-current="page"]::before { content: ""; position: absolute; left: -9px; top: 6px; bottom: 6px; width: 3px; background: var(--accent); border-radius: 0 var(--radius-sm) var(--radius-sm) 0; }
+#rail nav a[aria-current="page"] .ico { color: var(--accent); }
+.rail-classic { margin: 6px 8px 0; border-top: 1px solid var(--line); }
+.rail-classic summary { display: flex; align-items: center; gap: 10px; padding: 8px 10px; cursor: pointer; list-style: none; color: var(--dim); font: 600 11px var(--font-ui); letter-spacing: .08em; text-transform: uppercase; border-radius: var(--radius-sm); }
+.rail-classic summary::-webkit-details-marker { display: none; }
+.rail-classic summary:hover { color: var(--text); }
+.rail-classic summary .ico { width: 18px; text-align: center; transition: transform var(--t-fast); }
+.rail-classic:not([open]) summary .ico { transform: rotate(-90deg); }
+.rail-classic nav { padding: 0 0 4px; }
+.rail-foot { margin-top: auto; background: var(--rail); border-top: 1px solid var(--line); font-size: 12px; }
+
+/* Below 1280px the rail collapses to icons (labels stay in title tooltips). */
+@media (min-width: 851px) and (max-width: 1279px) {
+  .app-shell { grid-template-columns: var(--rail-w-icon) minmax(0, 1fr); }
+  #rail nav { padding-inline: 6px; }
+  #rail nav a { justify-content: center; padding: 9px 0; }
+  #rail nav a .lbl, .rail-classic summary .lbl, .rail-foot { display: none; }
+  #rail nav a[aria-current="page"]::before { left: -7px; }
+  .rail-classic { margin-inline: 6px; }
+  .rail-classic summary { justify-content: center; padding-inline: 0; }
+}
+@media (max-width: 1100px) { .search-button kbd { display: none; } .top-session { display: none; } }
+@media (max-width: 850px) {
+  .app-shell { grid-template-columns: minmax(0, 1fr); }
+  .app-shell aside { width: min(272px, 85vw); box-shadow: var(--shadow-overlay); z-index: var(--z-drawer); }
+  #rail-scrim { z-index: calc(var(--z-drawer) - 1); }
+  .search-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } /* visually hidden, still the button name */
+  .search-button { flex: 0 0 auto; margin-left: 0; }
+  .ask-label { display: none; }
+}
+@media (max-width: 560px) {
+  .topbar { gap: 6px; padding: 4px 8px; }
+  .topbar .brand-name b { display: none; }
+  .top-right { gap: 6px; }
+  #emergency { padding-inline: 8px; font-size: 12px; }
+  .topbar .paper-chip { font-size: 10px; padding-inline: 6px; }
+  .topbar .demo-chip { font-size: 10px !important; padding-inline: 6px !important; }
+  .topbar .demo-more { display: none; } /* ponytail: label shortens to DEMO on phones */
+}
+/* Chromium puts keyboard focus on the date picker button inside the input, which never matches :focus-visible on the input itself. */
+input[type="date"]:focus-within { outline: 2px solid var(--focus); outline-offset: 1px; }
+/* Until navigate() has chosen the visible views, every legacy section is still in the DOM: keep it out of paint so the first frame is not shifted when the route is applied. */
+html:not([data-nexus-view]) #workspace { visibility: hidden; }

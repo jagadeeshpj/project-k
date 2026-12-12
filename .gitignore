@@ -9,3 +9,18 @@ data/*.db-*
 data/*.instance
 data/backups/
 data/restores/
+dist/
+nexus.local.env
+data/migration-backups/
+data/*.premigrate-*
+data/.migrate-stage-*/
+
+# Local runtime data and portable release copies
+/data/
+/new verion 2.0/
+/nexus-pro-*/
+*.dpapi
+*.sqlite
+*.sqlite-*
+.env.*
+!.env.example

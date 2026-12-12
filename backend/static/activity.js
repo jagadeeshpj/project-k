@@ -375,12 +375,12 @@ $("live-open-monitor").addEventListener("click", (event) => {
 });
 $("live-pause").addEventListener("click", async () => {
   const action = state.session.state === "PAUSED" ? "resume" : "pause";
-  if (action === "resume" && !confirm("Resume the current paper session?")) return;
+  if (action === "resume" && !await window.nexusConfirm("Resume session", "Resume the current paper session?")) return;
   try { await api(`sessions/${state.session.id}/action`, "POST", { action }); await render(); }
   catch (error) { write("live-message", error.message); }
 });
 $("live-stop").addEventListener("click", async () => {
-  if (!confirm("Activate the emergency stop for new entries?")) return;
+  if (!await window.nexusConfirm("Emergency stop", "Activate the emergency stop for new entries?")) return;
   try { await api("emergency-stop", "POST", { active: true }); await render(); }
   catch (error) { write("live-message", error.message); }
 });

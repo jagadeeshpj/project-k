@@ -341,7 +341,7 @@ $("buddy-rename").addEventListener("click", run(async () => {
   if (title?.trim()) { await api("/chats/" + chat.id, "PUT", { title }); await openChat(chat.id); }
 }));
 $("buddy-delete").addEventListener("click", run(async () => {
-  if (!window.confirm("Delete this conversation and its saved reports?")) return;
+  if (!await window.nexusConfirm("Delete conversation", "Delete this conversation and its saved reports?")) return;
   await api("/chats/" + chat.id, "DELETE");
   watcher?.close(); chat = null; pending = null; render([]); $("buddy-title").textContent = "NEXUS AI Buddy";
   $("buddy-rename").disabled = $("buddy-delete").disabled = $("buddy-stop").disabled = true;

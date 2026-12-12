@@ -110,7 +110,8 @@ def backup(path, *, keep=7, min_free_mb=128, label="manual"):
         temporary_meta.write_text(json.dumps(result), encoding="utf-8")
         temporary.replace(destination)
         temporary_meta.replace(meta)
-        for old in index_backups(path)[keep:]:
+        # pre-schema / pre-restore backups are safety nets: never pruned by routine retention
+        for old in [item for item in index_backups(path) if not str(item.get("label", "")).startswith("pre-")][keep:]:
             target = directory / old["name"]
             target.unlink(missing_ok=True)
             target.with_suffix(".sqlite.json").unlink(missing_ok=True)

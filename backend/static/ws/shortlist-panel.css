@@ -1,0 +1,15 @@
+.sl-panel { display: grid; gap: var(--gap); min-width: 0; }
+.sl-down { padding: var(--panel-pad); border: 1px solid var(--neg); background: var(--neg-tint); color: var(--neg); border-radius: var(--radius-lg); font-weight: 600; }
+.sl-down[hidden] { display: none; }
+.sl-top { display: flex; flex-wrap: wrap; gap: var(--gap) 16px; font-size: 13px; }
+.sl-k { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; }
+.sl-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line-strong); overflow-x: auto; }
+.sl-tabs button { background: none; border: 0; border-bottom: 2px solid transparent; color: var(--muted); padding: 6px 12px; font: inherit; font-size: 13px; cursor: pointer; white-space: nowrap; }
+.sl-tabs button[aria-pressed="true"] { color: var(--text); border-bottom-color: var(--accent); }
+.sl-grid { display: grid; gap: var(--gap); grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); }
+.sl-grid > :first-child { grid-column: 1 / -1; }
+.sl-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: 13px; }
+.sl-list li { overflow-wrap: anywhere; }
+.sl-name { color: var(--muted); overflow-wrap: anywhere; }
+.sl-panel p { margin: 0 0 4px; font-size: 13px; overflow-wrap: anywhere; }
+.sl-panel .ws-body { overflow-x: auto; }

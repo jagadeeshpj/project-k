@@ -47,6 +47,7 @@ function drawMembers(items) {
     modify.addEventListener("click", () => { for (const key of ["symbol", "added_reason", "thesis"]) add.elements[key].value = item[key] ?? ""; add.elements.added_reason.focus(); });
     const remove = node("button", "Remove");
     remove.addEventListener("click", async () => {
+      if (!await window.nexusConfirm("Remove instrument", `Remove ${item.trading_symbol} from this watchlist?`)) return;
       try { await request(`/${item.watchlist_id}/members/${encodeURIComponent(item.instrument_key)}`, "DELETE"); await open(item.watchlist_id); }
       catch (error) { message(error.message); }
     });
@@ -103,7 +104,7 @@ add.addEventListener("submit", async (event) => {
   catch (error) { message(error.message); }
 });
 $("watchlist-remove").addEventListener("click", async () => {
-  if (!current || !window.confirm(`Delete ${current.name}${current.members.length ? " and its instruments" : ""}?`)) return;
+  if (!current || !await window.nexusConfirm("Delete watchlist", `Delete ${current.name}${current.members.length ? " and its instruments" : ""}?`)) return;
   try { await request(`/${current.id}?confirm=true`, "DELETE"); message("Watchlist deleted."); await load(""); }
   catch (error) { message(error.message); }
 });

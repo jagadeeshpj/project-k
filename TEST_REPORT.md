@@ -1,5 +1,18 @@
 # NEXUS PRO test report
 
+## Baseline before Investor Analysis Stage 1 · 10 December 2026
+
+`.venv` on Python 3.15.1: `python -m pytest -q` → 152 passed in 78.54 s. `npm ci` could not run (corporate TLS inspection: SELF_SIGNED_CERT_IN_CHAIN), so Playwright e2e was not run.
+
+
+## Investor Analysis Stage 1 final verification · 10 December 2026
+
+| Scope | Observed result |
+| --- | --- |
+| Python suite on the merged branch | `python -m pytest -q`: **405 passed**, 0 xfailed (baseline was 152 passed). |
+| Playwright `tests/terminal.e2e.mjs` | PASS at 4 viewports against an isolated fixture server, including the `#chart-investor` Investor analysis card. |
+| Playwright `tests/workstation-bugs.e2e.mjs` | Fails at its precondition: the offline fixture has no live market coverage. Environmental. This test predates Stage 1. |
+
 ## Phase A and B checkpoints · 7 December 2026
 
 | Scope | Observed result |

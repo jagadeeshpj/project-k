@@ -40,6 +40,17 @@ async function isolatedServer() {
   throw new Error("Isolated server did not start\n" + logs);
 }
 
+async function seedPassVerdict(symbol) {
+  // A manual BUY with no investor verdict is refused by design; record a fresh PASS as the engine would.
+  const python = process.env.NEXUS_TEST_PYTHON || join(".venv", "Scripts", "python.exe");
+  const code = "import sqlite3,sys,time\nfrom backend.investor_gate import record_verdict\n"
+    + "c=sqlite3.connect(sys.argv[1])\n"
+    + "record_verdict(c,symbol=sys.argv[2],issuer=None,result={'verdict':'PASS','data_state':'FRESH','reasons':[],'flags':[],'warnings':[]},"
+    + "original_reviews={},forced=None,threshold_days=135,now=int(time.time()))\nc.commit()";
+  await new Promise((resolve, reject) => execFile(python, ["-c", code, isolatedDatabase, symbol], { windowsHide: true },
+    (error, _out, stderr) => (error ? reject(new Error(stderr || error.message)) : resolve())));
+}
+
 async function stopIsolatedServer() {
   if (!server?.pid || server.exitCode !== null || server.signalCode !== null) return;
   const stopped = new Promise((resolve) => server.once("exit", resolve));
@@ -65,7 +76,7 @@ async function legacy(page, hash) {
 async function ready(page, url, marketBars = true) {
   await page.goto(url);
   await page.locator("#connection").filter({ hasText: "Backend stream connected" }).waitFor();
-  assert.equal(await page.locator("#rail nav a").count(), 6);
+  assert.equal(await page.locator("#rail .rail-primary a").count(), 8);
   await workspace(page, "terminal");
   await page.locator("#chart canvas").first().waitFor();
   if (marketBars) await page.locator("#ohlc").filter({ hasText: "O " }).waitFor({ state: "attached" });
@@ -81,9 +92,9 @@ try {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, "viewport overflow");
     const rect = await page.locator("#chart").boundingBox();
     assert(rect.width > 280 && rect.height >= 250, "visible chart dimensions");
-    assert.equal(await page.locator("h1").textContent(), "Trading Terminal");
+    assert.equal(await page.locator("#page-title").textContent(), "Trading Terminal");
     await workspace(page, "overview");
-    assert.equal(await page.locator("h1").textContent(), "Overview");
+    assert.equal(await page.locator("#page-title").textContent(), "Overview");
     await page.screenshot({ path: join(directory, "command-" + width + "x" + height + ".png") });
     if (width === 1366) {
       await workspace(page, "settings");
@@ -172,6 +183,7 @@ try {
     await ready(page, test);
     await page.getByRole("button", { name: "ICICIBANK · NSE", exact: true }).click();
     await page.locator("#instrument").filter({ hasText: "ICICIBANK" }).waitFor();
+    await page.locator("#chart-investor").filter({ hasText: "Investor analysis" }).waitFor({ state: "visible" });
     const priceResponse = page.waitForResponse((response) => /candles\/ICICIBANK\?interval=1m$/.test(response.url()));
     await page.getByRole("button", { name: "1m", exact: true }).click();
     assert((await priceResponse).ok());
@@ -186,6 +198,10 @@ try {
     const download = page.waitForEvent("download");
     await page.getByRole("button", { name: "CSV" }).click();
     assert.equal((await download).suggestedFilename(), "nexus-simulator-watchlist.csv");
+    await page.getByRole("button", { name: "Review paper order" }).click();
+    await page.getByRole("button", { name: "Confirm", exact: true }).click();
+    await page.locator("#ticket-message").filter({ hasText: /Investor gate:.*No investor analysis on record/ }).waitFor();
+    await seedPassVerdict("ICICIBANK");
     await page.getByRole("button", { name: "Review paper order" }).click();
     await page.getByRole("button", { name: "Confirm", exact: true }).click();
     await page.locator("#ticket-message").filter({ hasText: "Paper fill" }).waitFor();
@@ -284,8 +300,8 @@ try {
     await page.locator("#intel-issuer").fill("INFY");
     await page.getByRole("button", { name: "Flag and block new automated entries" }).click();
     await page.locator("#intel-holds").filter({ hasText: "Unverified leak" }).waitFor();
-    page.once("dialog", (dialog) => dialog.accept());
     await page.getByRole("button", { name: "Discard and clear hold" }).click();
+    await page.locator("#confirm button[value=confirm]").click();
     await page.locator("#intel-holds").filter({ hasText: "No active information compliance holds" }).waitFor();
     await page.getByRole("link", { name: "Source settings", exact: true }).click();
     await page.locator("#intel-providers input").first().waitFor();
@@ -314,6 +330,8 @@ try {
     await legacy(page, "live");
     await page.locator("#live-read").click();
     await page.locator("#live-unread").filter({ hasText: /^0 unread$/ }).waitFor();
+    // Research is held while Emergency Stop is active; release it for this segment, re-engage after.
+    await page.request.post(test + "/api/emergency-stop", { data: { active: false } });
     await legacy(page, "market-research");
     await page.locator("#research-mode").selectOption("individual");
     await page.locator("#research-symbols").fill("INFY");
@@ -327,6 +345,7 @@ try {
     await page.locator('[data-research-action="stop"]').click();
     await page.locator("#research-state").filter({ hasText: /^Stopped$/ }).waitFor();
     assert.equal((await page.request.get(test + "/api/sessions").then((response) => response.json())).active, null);
+    await page.request.post(test + "/api/emergency-stop", { data: { active: true } });
     await legacy(page, "session");
     await page.locator("#sessions-state").filter({ hasText: /^IDLE$/ }).waitFor();
     await page.locator("#session-duration").selectOption("15");
@@ -342,8 +361,8 @@ try {
     await page.locator('[data-session-action="extend"]').click();
     assert((await extended).ok());
     assert.equal((await sessionRead()).active.ends, before + 1800);
-    page.once("dialog", (dialog) => dialog.accept());
     await page.locator("#sessions-end").click();
+    await page.locator("#confirm button[value=confirm]").click();
     await page.locator("#sessions-ready").filter({ hasText: /^READY$/ }).waitFor();
     await legacy(page, "live");
     await page.locator("#live-json").waitFor();

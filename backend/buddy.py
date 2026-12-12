@@ -21,6 +21,7 @@ from backend.ai_providers import ProviderError, local_inference
 from backend.engine import ROLES, engine_config, local_evidence_required
 from backend.intelligence import detail as intelligence_detail, held, preferences as intelligence_settings, public_url, research_evidence
 from backend.investment import financial_evidence
+from backend.investor_routes import build_analysis
 from backend.lifecycle import IST
 from backend.market_board import board
 from backend.research import instrument_search
@@ -331,7 +332,8 @@ class Buddy:
             risks.append("Public evidence contains a recorded disagreement.")
         trend = technical.get("return_pct")
         assessment = "Watchlist" if trend is not None and not blocked else "Insufficient evidence"
-        return {"symbol": symbol, "name": listing.get("name") or symbol, "mark": mark, "technical": technical,
+        investor = None if blocked else build_analysis(store, key)  # research_cache only, no Upstox call
+        card = {"symbol": symbol, "name": listing.get("name") or symbol, "mark": mark, "technical": technical,
                 "fundamentals": fundamentals.get("ratios", []), "financials": fundamentals.get("reported_financials"),
                 "events": sources[:8], "candles": [] if blocked else list(reversed(candles)), "risks": risks, "blocked": blocked,
                 "verdict": assessment, "confidence": "Provisional" if technical and fundamentals and not any(item.get("conflict") for item in events)
@@ -343,6 +345,11 @@ class Buddy:
                 "bull": f"Observed 20-session return was positive ({trend:.2f}%)." if trend is not None and trend > 0 else None,
                 "bear": f"Observed 20-session return was negative ({trend:.2f}%)." if trend is not None and trend < 0 else None,
                 "sources": [{"name": "Daily histories", "url": CANDLES_URL, "date": metrics.get("session_date"), "kind": metrics.get("source")}] if technical else []}
+        if investor:
+            analysis = investor["analysis"]
+            card["investor"] = {"red_flags": analysis["red_flags"],
+                                "ownership_trend": {name: item["trend"] for name, item in analysis["ownership"]["series"].items()}}
+        return card
 
     def portfolio(self, store, question):
         from backend.core import snapshot
@@ -574,19 +581,24 @@ class Buddy:
     async def worker(self, store, shutdown):
         try:
             while not shutdown.is_set():
+                self.wake.clear()  # clear before scanning so a wake set during the scan is not lost
                 if time() - self.last_alert >= 5:
                     self.last_alert = time()
                     await run_in_threadpool(self.check_alerts, store)
+                running, busy = set(), None
                 with store.connect() as conn:
-                    conn.execute("BEGIN IMMEDIATE")
-                    conn.execute("""UPDATE buddy_turns SET status='INTERRUPTED',completed=unixepoch()
-                        WHERE status IN ('QUEUED','RUNNING') AND expires<=unixepoch()""")
-                    running = {row[0] for row in conn.execute("SELECT id FROM buddy_turns WHERE status='RUNNING'")}
-                    queued = conn.execute("SELECT * FROM buddy_turns WHERE status='QUEUED' ORDER BY created,rowid LIMIT 1").fetchone()
-                    if queued and len(self.tasks) < 2:
-                        conn.execute("UPDATE buddy_turns SET status='RUNNING' WHERE id=?", (queued["id"],))
-                        self.tasks[queued["id"]] = asyncio.create_task(self.work(store, dict(queued)))
-                        running.add(queued["id"])
+                    # Idle: a plain read takes no write lock. Work is announced through self.wake.
+                    busy = conn.execute("SELECT 1 FROM buddy_turns WHERE status IN ('QUEUED','RUNNING') LIMIT 1").fetchone()
+                    if busy:
+                        conn.execute("BEGIN IMMEDIATE")
+                        conn.execute("""UPDATE buddy_turns SET status='INTERRUPTED',completed=unixepoch()
+                            WHERE status IN ('QUEUED','RUNNING') AND expires<=unixepoch()""")
+                        running = {row[0] for row in conn.execute("SELECT id FROM buddy_turns WHERE status='RUNNING'")}
+                        queued = conn.execute("SELECT * FROM buddy_turns WHERE status='QUEUED' ORDER BY created,rowid LIMIT 1").fetchone()
+                        if queued and len(self.tasks) < 2:
+                            conn.execute("UPDATE buddy_turns SET status='RUNNING' WHERE id=?", (queued["id"],))
+                            self.tasks[queued["id"]] = asyncio.create_task(self.work(store, dict(queued)))
+                            running.add(queued["id"])
                 for identifier, task in tuple(self.tasks.items()):
                     if task.done():
                         self.tasks.pop(identifier)
@@ -595,10 +607,9 @@ class Buddy:
                     elif identifier not in running:
                         task.cancel()
                 try:
-                    await asyncio.wait_for(self.wake.wait(), timeout=1)
+                    await asyncio.wait_for(self.wake.wait(), timeout=1 if busy or self.tasks else 5)
                 except TimeoutError:
                     pass
-                self.wake.clear()
         finally:
             for task in self.tasks.values():
                 task.cancel()

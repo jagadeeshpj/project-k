@@ -6,8 +6,9 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from backend import rotation
+from backend import rotation, strategy_book
 from backend.cash_equity_costs import EquityInstrument
+from tests.gate_helpers import seed_pass
 from backend.core import Store, execute
 from backend.engine import ROLES
 from backend.lifecycle import IST, SessionSettings, active_session, authorize, claim, enqueue, reconcile, recover
@@ -30,7 +31,9 @@ def desk(tmp_path):
     store = ClockStore(tmp_path / "rotation.db")
     config = SessionSettings(mode="paper", end_policy="close_intraday", manual_buy=True, manual_sell=True)
     session = authorize(store, config, STAMP + 7200, now=STAMP)
-    execute(store, "INFY", "BUY", 8, 250, managed=(245, 260), session_id=session, instrument=SOURCE)
+    strategy_book.authorize(store, "intraday", capital_rupees=10000, max_positions=3, max_trade_risk_rupees=250)
+    seed_pass(store, "INFY", "rot-infy")  # seed: test bypasses engine evaluation
+    execute(store, "INFY", "BUY", 8, 250, "rot-infy", issuer="INE000TEST01", managed=(245, 260), session_id=session, instrument=SOURCE)
     request = rotation.RotationRequest(id=uuid4(), session_id=session, source_symbol="INFY", replacement_symbol="TCS", quantity=3)
     return store, request
 
@@ -72,6 +75,7 @@ def approval(desk, monkeypatch):
                                 (approved, datetime.fromtimestamp(STAMP, IST).isoformat())).lastrowid
         conn.execute("INSERT INTO research_decisions VALUES (?,?)", (task["id"], decision))
         conn.execute("UPDATE opportunity_records SET state='APPROVED',evidence_at=? WHERE id=?", (STAMP, task["id"]))
+    seed_pass(store, "TCS", task["id"])  # seed: test bypasses engine evaluation
     monkeypatch.setattr(rotation, "historical_samples", lambda *_: {
         "slot": 615, "from": "2026-10-26", "to": "2026-12-04", "samples": [(Decimal(-700), Decimal(800))] * 25,
     })

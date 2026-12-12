@@ -1,5 +1,14 @@
 # Changelog
 
+## Investor Analysis Stage 1 · 10 December 2026
+
+- Added deterministic investor analysis (`backend/investor_analysis.py`): same-quarter YoY earnings, trailing-twelve-month totals, promoter/FII/DII/mutual-fund ownership trends, tagged news and filings, and red flags, using data already fetched from Upstox. Rules and methods adapted from trader-skill (MIT); see `THIRD_PARTY_NOTICES`.
+- Added mandatory investor gate (`backend/investor_gate.py`): FRESH/STALE/MISSING data state, PASS/HOLD/INSUFFICIENT_DATA verdicts, validated `flag_reviews`, and schema 15 table `investor_gate_verdicts`. Stale threshold defaults to 135 days (30 to 365).
+- Added `GET /api/investor-analysis/{symbol}` and `GET`/`PUT /api/investor-gate/settings` (localhost only) and the Investor analysis card.
+- Enforced the gate at engine approval, `commit_paper_fill` (before `RiskEngine`) and rotation `approval()`. SELL, protective and cancel orders are never gated; manual BUY is blocked by a non-PASS latest verdict for the symbol or the same ISIN. Live trading stays disabled.
+- A confirmed CRITICAL flag cannot be cleared by AI review, only by fresh data (decision of 2026-12-10). Fail-closed handling of stale or unknown age, malformed flags, case-varied severity and PASS with non-FRESH data. Strict negation, full-title scan, and an allowlisted cloud projection with no headline text.
+- Limits: Upstox gives no filing publication timestamps; Stage 3 sources are absent; live share-holdings shape verified only against a stub; `source_retrieved_at` is evidence build time; more than 6 flags gives a conservative HOLD. Pre-existing endpoints without `localhost_settings` (emergency-stop, PUT preferences, backtests, upstox instruments, WS stream) are unchanged.
+
 ## Critical fixes and six-workspace redesign · 7 December 2026
 
 - Restored Performance & Stress, accessible workspace tabs, deep links and history. Added a dedicated Notifications tab.

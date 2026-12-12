@@ -338,7 +338,7 @@ def activity_router(current_store, engine, market, research=None):
         data["price_trace"] = price_trace
         details = json.loads(task[0]) if task else {}
         fields = ("reason_code", "evidence_available", "evidence_missing", "queue_wait_ms", "evidence_fetch_ms", "evidence_validate_ms",
-                  "specialist_wall_ms", "main_brain_ms", "risk_check_ms", "score_factors")
+                  "specialist_wall_ms", "main_brain_ms", "risk_check_ms", "score_factors", "news_influence")
         data["candidate_details"] = {name: details[name] for name in fields if name in details}
         data["models"] = [{**model, "model": label(model["model"])} for model in model_choices]
         with market.lock:

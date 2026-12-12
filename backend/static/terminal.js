@@ -31,6 +31,8 @@ const signed = (element, value) => {
   element.classList.toggle("down", value < 0);
 };
 const text = (id, value) => { $(id).textContent = value; };
+// Ticket outcome line: kind drives styling only; the message is always the backend's own text.
+const ticketNote = (value, kind) => { const el = $("ticket-message"); el.textContent = value; if (value && kind) el.dataset.kind = kind; else delete el.dataset.kind; };
 const setPressed = (element, active) => element.setAttribute("aria-pressed", String(active));
 const states = { command: "Trading desk", chart: "Trading", scanner: "Trading", portfolio: "Trading", holdings: "Trading", intelligence: "Intelligence",
   "market-research": "Research", investment: "Research", buddy: "Research",
@@ -122,6 +124,7 @@ function renderWatch() {
   for (const item of rows.slice(state.watchPage * WATCH_PAGE, (state.watchPage + 1) * WATCH_PAGE)) {
     const row = node("tr");
     row.classList.toggle("selected", item.symbol === state.symbol);
+    if (item.symbol === state.symbol) row.setAttribute("aria-current", "true");
     const cell = node("td");
     const select = button(displayLabel(item.symbol, item.exchange), () => selectSymbol(item.symbol));
     select.className = "symbol-button";
@@ -213,7 +216,7 @@ function selectSymbol(symbol, { prioritize = true } = {}) {
   if ([...$("backtest-symbol").options].some((item) => item.value === symbol)) $("backtest-symbol").value = symbol;
   updateSymbolQuote(symbol);
   text("marker-status", "");
-  $("ticket-message").textContent = "";
+  ticketNote("");
   showDecision(state.decisions.find((decision) => decision.symbol === symbol));
   renderWatch();
   renderSymbolPicker();
@@ -869,10 +872,15 @@ function navigate() {
     ? window.NexusStore.resolveRoute(location.hash)
     : { workspace: "overview", tab: null, view: (location.hash.slice(1) || "overview"), route: location.hash.slice(1) || "overview" };
   const { workspace, tab, view } = resolved;
-  if (state.page === "settings" && view !== "settings" && settingsDirty() && !window.confirm("Discard unsaved settings?")) {
+  if (resolved.unknown) window.dispatchEvent(new CustomEvent("nexus:route-unknown", { detail: resolved.unknown }));
+  if (state.page === "settings" && view !== "settings" && settingsDirty() && !discardConfirmed) {
+    const target = location.hash;
     history.replaceState(null, "", "#settings");
+    confirmAction("Discard unsaved settings?", "Your unsaved settings changes will be lost.")
+      .then((ok) => { if (ok) { discardConfirmed = true; location.hash = target; } });
     return;
   }
+  discardConfirmed = false;
   if (state.page === "settings" && view !== "settings" && state.saved) renderSettings(state.saved);
   NexusStore.rememberScroll($("workspace"));
   state.page = view;
@@ -914,6 +922,8 @@ function confirmAction(title, description) {
   dialog.querySelector('[value="cancel"]').focus();
   return new Promise((resolve) => dialog.addEventListener("close", () => resolve(dialog.returnValue === "confirm"), { once: true }));
 }
+window.nexusConfirm = confirmAction;
+let discardConfirmed = false;
 
 function connection(online, label) {
   state.connected = online;
@@ -1167,7 +1177,7 @@ $("ticket").addEventListener("submit", async (event) => {
         ...report.blocking_reasons.map((reason) => node("p", reason)));
       result.hidden = false;
       if (!report.plan_id) {
-        text("ticket-message", "Paper buy blocked. Review the checklist.");
+        ticketNote("Paper buy blocked. Review the checklist.", "blocked");
         return;
       }
       order.plan_id = report.plan_id;
@@ -1177,14 +1187,14 @@ $("ticket").addEventListener("submit", async (event) => {
     order.price = estimate.price;
     const fill = await api("orders", "POST", order);
     try { renderAccount(await api("dashboard")); } catch { /* The stream will refresh the balance after reconnect. */ }
-    text("ticket-message", "Paper fill #" + fill.id + " · " + money(fill.price));
-  } catch (error) { text("ticket-message", error.message); }
+    ticketNote("Paper fill #" + fill.id + " · " + money(fill.price), "filled");
+  } catch (error) { ticketNote(error.message, "blocked"); }
   finally { state.orderReview = false; renderTicket(); }
 });
 $("emergency").addEventListener("click", async () => {
   const active = !state.data.emergency_stop;
   if (!await confirmAction(active ? "Pause paper orders" : "Resume paper orders", active
-    ? "Pause all manual paper fills. Existing positions stay open." : "Allow new manual paper fills again.")) return;
+    ? "Pause all paper orders except protective exits." : "Resume paper orders, including autonomous entries.")) return;
   state.stopPending = true;
   $("emergency").disabled = true;
   try {

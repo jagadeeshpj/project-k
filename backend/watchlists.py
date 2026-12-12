@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.lifecycle import UNIVERSE_SYMBOL
-from backend.upstox import load_settings
+from backend.upstox import MarketError, load_settings
 from backend.upstox_routes import localhost_settings
 
 
@@ -47,11 +47,21 @@ def ensure_list(conn, identifier):
     return dict(row)
 
 
+UNAVAILABLE = "Instrument list unavailable; try again later"
+
+
 def catalog_identity(market, store, symbol):
     symbol = symbol.upper()
     if not UNIVERSE_SYMBOL.fullmatch(symbol):
         raise HTTPException(422, "Use an NSE trading symbol or BSE:SYMBOL")
-    key = market.symbol_key(load_settings(store), symbol)
+    try:
+        key = market.symbol_key(load_settings(store), symbol)
+    except MarketError as error:
+        if error.status < 500:
+            raise HTTPException(error.status, str(error)) from None
+        raise HTTPException(502, UNAVAILABLE) from None
+    except Exception:  # master fetch/parse failures must not surface as a bare 500
+        raise HTTPException(502, UNAVAILABLE) from None
     venue = "BSE" if symbol.startswith("BSE:") else "NSE"
     if not key.startswith(venue + "_EQ|"):
         raise HTTPException(422, "Choose a cash-equity instrument")

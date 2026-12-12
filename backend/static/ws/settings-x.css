@@ -1,0 +1,34 @@
+/* settings: easier scanning. Presentation only; ids and behaviour live in terminal.js. */
+[data-views="settings"] .setting-group { border: 1px solid var(--line); border-radius: var(--radius-lg); margin: var(--gap, 8px); overflow: hidden; }
+[data-views="settings"] .setting-group > h3 { margin: 0; padding: 8px 12px; font-size: 12px; letter-spacing: .06em; text-transform: uppercase; color: var(--accent); background: var(--raised); border-bottom: 1px solid var(--line-strong); }
+[data-views="settings"] .setting-row { border-bottom: 1px solid var(--line); }
+[data-views="settings"] .setting-row:last-child { border-bottom: 0; }
+[data-views="settings"] .setting-row small { color: var(--muted); }
+#settings-form .settings-actions { position: sticky; bottom: 0; z-index: var(--z-sticky, 10); background: var(--panel); border-top: 1px solid var(--line-strong); }
+#settings-form .settings-actions.is-dirty { border-top-color: var(--warn); box-shadow: 0 -2px 0 var(--warn-tint); }
+.settings-dirty { color: var(--warn); font-weight: 600; font-size: 12px; min-width: 7em; }
+.settings-dirty:empty { display: none; }
+/* The recovery section fills in asynchronously and grows past the fold: reserve a viewport so the panels below it never jump into view (CLS). */
+.intelligence-workspace[data-views="recovery"] { min-height: 100dvh; }
+/* Intelligence sources (news) */
+.news-sources, .strat-sources { border: 1px solid var(--line); border-radius: var(--radius-lg); margin: var(--gap, 8px); overflow: hidden; }
+.news-sources > h3, .strat-sources > h3 { margin: 0; padding: 8px 12px; font-size: 12px; letter-spacing: .06em; text-transform: uppercase; color: var(--accent); background: var(--raised); border-bottom: 1px solid var(--line-strong); }
+.news-note, .strat-note { margin: 0; padding: 8px 12px; color: var(--muted); font-size: 12px; }
+.news-row, .strat-row { padding: 8px 12px; border-bottom: 1px solid var(--line); display: grid; gap: 6px; }
+.news-row:last-child, .strat-row:last-child { border-bottom: 0; }
+.news-head, .news-line, .news-meta, .strat-head, .strat-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.news-url { flex: 1 1 280px; min-width: 0; }
+.news-meta { color: var(--muted); font-size: 12px; }
+.news-err { color: var(--neg); }
+/* Autonomous paper strategies: strat-* share the news-sources row styles */
+.strategy-field { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); }
+.strategy-field input { width: 7em; }
+/* Trading mode: mode-* mirror the strat-* section look */
+.mode-sources { border: 1px solid var(--line); border-radius: var(--radius-lg); margin: var(--gap, 8px); overflow: hidden; }
+.mode-sources > h3 { margin: 0; padding: 8px 12px; font-size: 12px; letter-spacing: .06em; text-transform: uppercase; color: var(--accent); background: var(--raised); border-bottom: 1px solid var(--line-strong); }
+.mode-row { padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.mode-head, .mode-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.mode-locked { display: grid; gap: 4px; border: 2px solid var(--neg); color: var(--neg); font-size: 14px; margin: 8px 12px; border-radius: var(--radius-lg); }
+.mode-checks { list-style: none; margin: 0; padding: 0; }
+.mode-check { padding: 6px 12px; border-bottom: 1px solid var(--line); font-size: 12px; }
+.mode-detail { color: var(--muted); }

@@ -1,0 +1,27 @@
+/* guardian: owned by its lane. Tokens only. */
+#ws-guardian .g-head { display: flex; align-items: center; gap: var(--gap); flex-wrap: wrap; }
+#ws-guardian .g-head h1 { margin: 0; font-size: 16px; }
+#ws-guardian .g-note, #ws-guardian .g-sub { color: var(--muted); font-size: 12px; }
+#ws-guardian .g-sub { display: block; }
+#ws-guardian .g-stack { display: grid; gap: var(--gap); min-width: 0; }
+#ws-guardian .g-pos, #ws-guardian strong.g-pos { color: var(--pos); }
+#ws-guardian .g-neg, #ws-guardian strong.g-neg { color: var(--neg); }
+#ws-guardian .g-flat { color: var(--muted); }
+#ws-guardian .g-sym { background: none; border: 0; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; padding: 0 var(--cell-x); min-width: var(--target-min); }
+#ws-guardian .g-sym[aria-pressed="true"] { text-decoration: underline; }
+#ws-guardian .g-link { color: var(--accent); white-space: nowrap; }
+#ws-guardian .g-bar { display: grid; grid-template-columns: minmax(80px, 1fr) 2fr 56px; gap: var(--gap); align-items: center; padding: 2px 0; font-size: 12px; }
+#ws-guardian .g-bar strong { text-align: right; font-family: var(--font-mono); }
+#ws-guardian .g-track { background: var(--raised); height: 8px; border-radius: var(--radius-sm); overflow: hidden; }
+#ws-guardian .g-track i { display: block; height: 100%; background: var(--accent); }
+#ws-guardian .g-real-banner { border: 1px dashed var(--warn); background: var(--warn-tint); padding: var(--panel-pad); border-radius: var(--radius-lg); font-size: 13px; }
+#ws-guardian .g-real { display: grid; gap: var(--gap); border-left: 3px solid var(--warn); padding-left: var(--gap); }
+#ws-guardian .g-form { display: grid; gap: var(--gap); max-width: 420px; }
+#ws-guardian .g-form label { font-size: 12px; color: var(--muted); }
+#ws-guardian .g-result.refused { color: var(--neg); }
+#ws-guardian .g-result.ok { color: var(--pos); }
+#ws-guardian .g-dl { display: grid; grid-template-columns: minmax(140px, 1fr) 2fr; gap: 4px var(--gap); margin: 0; font-size: 13px; }
+#ws-guardian .g-dl dt { color: var(--muted); }
+#ws-guardian .g-dl dd { margin: 0; font-family: var(--font-fig); }
+#ws-guardian .g-detail h3 { margin: 0 0 4px; font-size: 14px; }
+#ws-guardian .ws-table td { overflow-wrap: anywhere; }

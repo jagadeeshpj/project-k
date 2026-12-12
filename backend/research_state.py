@@ -117,8 +117,8 @@ def research_window(conn, identifier, now):
     return row if row and row["state"] == "RUNNING" and now < row["expires"] else None
 
 
-def event(conn, identifier, event_type, message, severity=0, metadata=None, dedupe=None):
-    publish(conn, event_type, "research", severity, message, {**(metadata or {}), "research_id": identifier}, dedupe=dedupe)
+def event(conn, identifier, event_type, message, severity=0, metadata=None, dedupe=None, quiet=None):
+    publish(conn, event_type, "research", severity, message, {**(metadata or {}), "research_id": identifier}, dedupe=dedupe, quiet=quiet)
 
 
 def activity_key(identifier, agent):
@@ -160,7 +160,8 @@ def finish(conn, identifier, state, now, message, error=None):
                            (state, now, error, identifier)).rowcount
     if changed:
         conn.execute("UPDATE historical_findings SET state='INTERRUPTED' WHERE run_id=? AND state='ANALYSING'", (identifier,))
-        event(conn, identifier, "RESEARCH_FINISHED", message, 1 if not error else 2, dedupe=f"research-end:{identifier}:{state}")
+        event(conn, identifier, "RESEARCH_FINISHED", message, 1 if not error else 2, dedupe=f"research-end:{identifier}:{state}",
+              quiet=600 if error else None)  # identical failures (e.g. AI unavailable) show once per 10 minutes
 
 
 def recover_research(store):

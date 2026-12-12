@@ -1,0 +1,43 @@
+{
+  "machine": {
+    "cpu_count": 22,
+    "ram_mib": 32188,
+    "python": "3.15.1",
+    "sqlite": "3.53.4",
+    "git_sha": "cce6982",
+    "calibration_s": 0.432
+  },
+  "dataset": {
+    "symbols": 5000,
+    "sessions": 260,
+    "archive_files": 320,
+    "archive_bars": 798475,
+    "cache_bars": 499608,
+    "cache_ranges": 5000
+  },
+  "targets": {
+    "t2": 15,
+    "t3": 60
+  },
+  "t2": {
+    "cold_s": [
+      75.474,
+      68.018,
+      84.424
+    ],
+    "warm_s": [
+      17.889,
+      15.282,
+      22.987
+    ],
+    "instruments_per_s": 66.248,
+    "pass": false
+  },
+  "notes": [
+    "Synthetic universe only; fixture transport; temp DB; no network.",
+    "Long-term and multibagger use one fixed synthetic fundamentals record.",
+    "machine.calibration_s is a fixed pure-Python loop timed at start; compare it across runs to judge CPU contention.",
+    "instruments_per_s = symbols / median(cold_s).",
+    "t3 is trigger to pool committed: quote fetch through the scheduler and UpstoxMarket, then scoring and persist."
+  ]
+}

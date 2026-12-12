@@ -244,9 +244,10 @@ async def ipo_worker(store, market, shutdown):
     last_run = float("-inf")
     previous = None
     while not shutdown.is_set():
-        settings = await run_in_threadpool(ipo_settings, store)
         config = await run_in_threadpool(load_settings, store)
-        if not settings.enabled or not config.enabled or await run_in_threadpool(store.setting, "shutdown_prepared") == "true":
+        # Disconnected market data is the common idle state: stop after one read instead of three.
+        settings = await run_in_threadpool(ipo_settings, store) if config.enabled else previous
+        if not config.enabled or not settings.enabled or await run_in_threadpool(store.setting, "shutdown_prepared") == "true":
             last_run = float("-inf")
         elif settings != previous or monotonic() - last_run >= settings.refresh_minutes * 60:
             last_run = monotonic()

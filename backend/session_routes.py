@@ -182,16 +182,19 @@ class SessionService:
         last_maintained = 0
         while not shutdown.is_set():
             try:
-                ended = await run_in_threadpool(finish_session, store)
+                active_work, prepared = await run_in_threadpool(worker_probe, store)
+                ended = await run_in_threadpool(finish_session, store) if active_work else None
                 if ended:
                     await run_in_threadpool(checkpoint, store, "session", "ENDED", {"id": ended})
                 now = int(time())
                 if now - last_maintained >= 30:
                     last_maintained = now
                     with store.connect() as conn:
-                        conn.execute("DELETE FROM research_cache WHERE expires<=?", (now,))
+                        if conn.execute("SELECT 1 FROM research_cache WHERE expires<=? LIMIT 1", (now,)).fetchone():
+                            conn.execute("DELETE FROM research_cache WHERE expires<=?", (now,))
                     await run_in_threadpool(passive_checkpoint, store)
-                status = await run_in_threadpool(self.status, store)
+                # status() reconciles the whole ledger; only a prepared shutdown can need it here.
+                status = await run_in_threadpool(self.status, store) if prepared else {"active": True, "shutdown": None}
                 if not status["active"] and status["shutdown"] == "PREPARING" and now >= self.backup_retry_after:
                     async with self.start_lock:
                         status = await run_in_threadpool(self.status, store)
@@ -214,6 +217,15 @@ class SessionService:
                 await asyncio.wait_for(shutdown.wait(), timeout=3)
             except TimeoutError:
                 pass
+
+
+def worker_probe(store):
+    """Read-only idle check: (session or rotation needs finish_session, shutdown prepared)."""
+    with store.connect() as conn:
+        work = conn.execute("""SELECT 1 FROM trading_sessions WHERE state IN ('ACTIVE','PAUSED','ENDING')
+            UNION ALL SELECT 1 FROM paper_rotations WHERE status IN ('EXIT_RESERVED','PROCEEDS_RESERVED') LIMIT 1""").fetchone()
+        prepared = conn.execute("SELECT value FROM settings WHERE key='shutdown_prepared'").fetchone()
+    return bool(work), bool(prepared and prepared[0] == "true")
 
 
 def passive_checkpoint(store):

@@ -1,5 +1,22 @@
 # NEXUS PRO requirements audit
 
+## Investor Analysis Stage 1 · 10 December 2026
+
+| Requirement | Status | Where enforced and which test covers it |
+| --- | --- | --- |
+| Stale, missing or unknown-age statements never PASS | COMPLETE | `evaluate_gate` in [backend/investor_gate.py](backend/investor_gate.py). [Gate tests](tests/test_investor_gate.py) · [Edge cases](tests/test_investor_edge_cases.py) |
+| Confirmed CRITICAL flag cannot be cleared by AI review | COMPLETE | `evaluate_gate` (reason "requires fresh data; AI review cannot clear it"). `test_confirmed_critical_resolved_by_ai_still_holds` in [tests/test_investor_gate.py](tests/test_investor_gate.py) |
+| Engine approval requires a gate PASS | COMPLETE | `gate_check` and approval in [backend/engine.py](backend/engine.py). [Flow tests](tests/test_investor_gate_flow.py) |
+| `commit_paper_fill` gates BUYs before the RiskEngine; manual BUY blocked by non-PASS verdict for the symbol or same ISIN | COMPLETE | `require_investor_gate` in [backend/core.py](backend/core.py). [Execution tests](tests/test_investor_gate_execution.py) |
+| Rotation gated in `approval()` before the SELL | COMPLETE | [backend/rotation.py](backend/rotation.py). `test_rotation_gate_fails_before_sell` in [tests/test_investor_gate_execution.py](tests/test_investor_gate_execution.py) |
+| SELL, protective and cancel orders never gated | COMPLETE | `require_investor_gate`. `test_protective_sell_never_gated`, `test_manual_sell_never_gated`, `test_rotation_cancel_never_gated` in the execution tests |
+| Cloud projection uses allowlists and sends no headline text | COMPLETE | `cloud_bundle` in [backend/external_evidence.py](backend/external_evidence.py). [Evidence tests](tests/test_investor_evidence.py) |
+| Strict negation, full-title scan, same-quarter YoY, ownership trend | COMPLETE | [backend/investor_analysis.py](backend/investor_analysis.py). [Analysis tests](tests/test_investor_analysis.py) · [Edge cases](tests/test_investor_edge_cases.py) |
+| Localhost-only endpoints and settings bounds (30 to 365 days) | COMPLETE | [backend/investor_routes.py](backend/investor_routes.py). [Route tests](tests/test_investor_routes.py) |
+| Investor analysis card | COMPLETE | [backend/static/investor-analysis.js](backend/static/investor-analysis.js). `#chart-investor` in [tests/terminal.e2e.mjs](tests/terminal.e2e.mjs) |
+| Live share-holdings payload, filing publication times, Stage 3 sources | OPEN | Verified only against a stub; Upstox supplies no publication timestamps; Stage 3 sources absent. [Limitations](docs/INVESTOR_ANALYSIS.md) |
+| Pre-existing endpoints without `localhost_settings` (emergency-stop, PUT preferences, backtests, upstox instruments, WS stream hostname) | OPEN | Predate Stage 1 and were not changed. |
+
 ## Phase A and B acceptance · 7 December 2026
 
 | Requirement | Status | Evidence and remaining acceptance |

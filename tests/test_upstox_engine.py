@@ -11,6 +11,7 @@ import pytest
 
 from backend import app as server
 from backend.ai_providers import ProviderConfig, ProviderError, Providers
+from tests.gate_helpers import seed_pass
 from backend.core import Store, execute
 from backend.engine import Engine, EngineConfig, ROLES, Review, save_engine, unanimous
 from backend.lifecycle import SessionSettings, authorize, transition
@@ -96,7 +97,7 @@ def test_connection_routes_stream_disconnect_redaction_and_read_only_gate(tmp_pa
     monkeypatch.setattr(server.market, "socket", socket)
     with TestClient(server.app, base_url="http://localhost") as client:
         assert client.get("/api/dashboard").json()["quotes"] == {}
-        order = {"symbol": "INFY", "quantity": 1, "side": "BUY"}
+        order = {"symbol": "INFY", "quantity": 1, "side": "BUY", "request_id": str(uuid4())}
         assert client.post("/api/orders", json=order).status_code == 409
         before = len(calls)
         assert client.get("/api/upstox/data/funds-margin").status_code == 403
@@ -118,10 +119,11 @@ def test_connection_routes_stream_disconnect_redaction_and_read_only_gate(tmp_pa
         assert client.get("/api/upstox/status").json()["tick_count"] == 1
         assert "No active authorization" in client.post("/api/orders", json=order).json()["detail"]
         authorize(database, SessionSettings(mode="paper", symbols=["INFY"], manual_buy=True), int(time()) + 3600)
-        blocked = client.post("/api/orders", json=order)
+        blocked = client.post("/api/orders", json={**order, "request_id": str(uuid4())})
         assert blocked.status_code == 422 and "checklist" in blocked.json()["detail"]
+        seed_pass(database, "INFY")
         execute(database, "INFY", "BUY", 1, 100)
-        assert "disabled" in client.post("/api/orders", json={**order, "side": "SELL"}).json()["detail"]
+        assert "disabled" in client.post("/api/orders", json={**order, "side": "SELL", "request_id": str(uuid4())}).json()["detail"]
         bars = client.get("/api/candles/INFY?interval=5m&start=2026-12-04&end=2026-12-04").json()
         assert bars["source"] == "HISTORICAL"
         assert [row["close"] for row in bars["candles"]] == [99, 101]
@@ -152,7 +154,7 @@ def test_missing_news_runs_other_specialists_and_cannot_approve_entry(tmp_path, 
     invoked = []
 
     async def evidence(*_):
-        return {"symbol": "INFY", "evidence": {"market": {"source": "fixture"}, "fundamental": {"source": "fixture"}},
+        return {"symbol": "INFY", "issuer": "INE009A01021", "evidence": {"market": {"source": "fixture"}, "fundamental": {"source": "fixture"}},
                 "issues": {"news": "No verified instrument articles in the past 72 hours"}}
 
     async def review(_store, role, *_):
@@ -263,6 +265,8 @@ def test_agent_fails_closed_on_timeout_unavailable_and_invalid_output(tmp_path):
 
 def test_automatic_paper_entry_duplicate_and_protective_exit_while_paused(tmp_path, monkeypatch):
     database = Store(str(tmp_path / "engine.db"))
+    from backend.strategy_book import authorize as authorize_strategy
+    authorize_strategy(database, "intraday")  # decision 1: autonomous entries need the strategy authorized
     config = EngineConfig(running=True, entries_paused=False, mode="paper")
     save_engine(database, config)
     provider = Providers()
@@ -272,9 +276,10 @@ def test_automatic_paper_entry_duplicate_and_protective_exit_while_paused(tmp_pa
     engine = Engine(feed, provider)
 
     async def evidence(*_):
-        return {"symbol": "INFY", "evidence": {
+        return {"symbol": "INFY", "issuer": "INE009A01021", "evidence": {
             "market": {"bars": [{"volume": 1_000, "close": p} for p in [90, 95, 99]]}, "fundamental": {}, "news": {},
-        }}
+        }, "investor_analysis": {"earnings": {"data_state": "FRESH", "age_days": 40, "reporting_period_end": "2026-09-30"},
+                                 "red_flags": []}}
 
     async def review(_store, role, *_):
         key = {"News": "news", "Fundamental Research": "fundamental"}.get(role, "market")

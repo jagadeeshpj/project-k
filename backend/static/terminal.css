@@ -313,6 +313,14 @@ dialog::backdrop { background: #050911b3; }
 .board-detail-grid details { padding: 5px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 #company-overview-title { min-width: 0; }
 #chart-company .cluster { flex-wrap: wrap; }
+.investor-body { display: grid; gap: 8px; padding: 10px 12px; }
+.investor-row { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 10px; overflow-wrap: anywhere; }
+.investor-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; }
+.investor-gate { margin: 0; padding: 8px 10px; border-top: 1px solid var(--line); line-height: 1.4; min-width: 0; overflow-wrap: anywhere; }
+.investor-list a { text-decoration: underline; }
+.investor-list .chip { white-space: normal; }
+#chart-investor h2 { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 560px) { .investor-row { grid-template-columns: 1fr; gap: 2px; } }
 @media (min-width: 851px) {
   [data-nexus-view="command"]:not([data-market-mode="fixture"]) .market-grid { grid-template-columns: minmax(0, 1.4fr) minmax(320px, 1fr); }
   [data-nexus-view="command"]:not([data-market-mode="fixture"]) .market-board td:nth-child(4),

@@ -1,0 +1,4089 @@
+{
+ "routes": {
+  "d:mission": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "BUTTON \"Start research\" -> changed (#mission)",
+    "ERR click #0: location is not defined",
+    "BUTTON \"Start session\" -> changed (#mission)",
+    "ERR click #1: location is not defined",
+    "BUTTON \"Pause new entries\" -> changed (#mission)",
+    "ERR click #2: location is not defined",
+    "BUTTON \"Stop session\" -> changed (#mission)",
+    "ERR click #3: location is not defined",
+    "BUTTON \"Cancel\" -> changed (#mission)",
+    "ERR click #4: location is not defined",
+    "A \"All decisions\" -> changed (#decisions)",
+    "A \"ICICIBANK\nBUY\nMomentum: [DEMO] Momentum \" -> changed (#decisions)",
+    "A \"MARUTI\nHOLD\nMomentum: [DEMO] Momentum vi\" -> changed (#decisions)",
+    "A \"TATAMOTORS\nSELL\nMomentum: [DEMO] Momentu\" -> changed (#decisions)",
+    "A \"WIPRO\nREJECT\nNews: [DEMO] News view on W\" -> changed (#decisions)",
+    "A \"SBIN\nWAIT\nMomentum: [DEMO] Momentum view\" -> changed (#decisions)",
+    "A \"TCS\nHOLD\nMomentum: [DEMO] Momentum view \" -> changed (#decisions)",
+    "A \"INFY\nBUY\nMomentum: [DEMO] Momentum view \" -> changed (#decisions)",
+    "A \"RELIANCE\nBUY\nMomentum: [DEMO] Momentum v\" -> changed (#decisions)",
+    "A \"Open radar\" -> changed (#radar)",
+    "A \"TITAN\" -> changed (#radar)",
+    "A \"MARUTI\" -> changed (#radar)",
+    "A \"HDFCBANK\" -> changed (#radar)",
+    "A \"KOTAKBANK\" -> changed (#radar)",
+    "A \"NTPC\" -> changed (#radar)",
+    "A \"AXISBANK\" -> changed (#radar)",
+    "A \"LT\" -> changed (#radar)",
+    "A \"ICICIBANK\" -> changed (#radar)",
+    "A \"Open guardian\" -> changed (#guardian)",
+    "A \"HDFCBANK\" -> changed (#guardian)",
+    "A \"ICICIBANK\" -> changed (#guardian)",
+    "A \"INFY\" -> changed (#guardian)",
+    "A \"Holds and blocks\" -> changed (#decisions/holds)",
+    "BUTTON \"intraday\" -> no visible change",
+    "ERR click #28: location is not defined",
+    "BUTTON \"swing\" -> changed (#mission)",
+    "ERR click #29: location is not defined",
+    "BUTTON \"short term\" -> changed (#mission)",
+    "ERR click #30: location is not defined",
+    "BUTTON \"long term\" -> changed (#mission)",
+    "ERR click #31: location is not defined",
+    "BUTTON \"multibagger\" -> changed (#mission)",
+    "ERR click #32: location is not defined"
+   ],
+   "posts": [
+    "POST /api/shortlist/wake",
+    "POST /api/research/sessions",
+    "POST /api/sessions",
+    "POST /api/sessions/b4691e36-182a-4e43-974c-59b0a8596509/action",
+    "POST /api/shortlist/wake",
+    "POST /api/shortlist/wake",
+    "POST /api/shortlist/wake",
+    "POST /api/shortlist/wake",
+    "POST /api/shortlist/wake",
+    "POST /api/shortlist/wake",
+    "POST /api/shortlist/wake",
+    "POST /api/shortlist/wake",
+    "POST /api/shortlist/wake",
+    "POST /api/shortlist/wake",
+    "POST /api/shortlist/wake",
+    "POST /api/shortlist/wake",
+    "POST /api/shortlist/wake",
+    "POST /api/shortlist/wake",
+    "POST /api/shortlist/wake",
+    "POST /api/shortlist/wake",
+    "POST /api/shortlist/wake",
+    "POST /api/shortlist/wake",
+    "POST /api/shortlist/wake",
+    "POST /api/shortlist/wake",
+    "POST /api/shortlist/wake",
+    "POST /api/shortlist/wake",
+    "POST /api/shortlist/wake"
+   ],
+   "info": {
+    "ws": "mission",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [
+     "ws-mission"
+    ],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 11364,
+    "hash": "#mission",
+    "states": [
+     "empty: No AI tasks running. Start research or a session to see live work here",
+     "empty: No AI task running.",
+     "empty: No delays.",
+     "empty: Nothing blocked."
+    ]
+   },
+   "perf": {
+    "Nodes": 9227,
+    "LayoutCount": 10,
+    "JSHeapUsedSize": 2994372
+   }
+  },
+  "d:radar": {
+   "console": [
+    "error: Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ],
+   "failed": [
+    "404 /api/investment/ipos?status=upcoming"
+   ],
+   "exceptions": [],
+   "clicks": [
+    "A \"Ranked\" -> changed (#radar/ranked)",
+    "ERR click #28: location is not defined",
+    "A \"Tracking\" -> changed (#radar/tracking)",
+    "ERR click #29: location is not defined",
+    "A \"Momentum\" -> changed (#radar/momentum)",
+    "ERR click #30: location is not defined",
+    "A \"Volume\" -> changed (#radar/volume)",
+    "ERR click #31: location is not defined",
+    "A \"Breakouts\" -> changed (#radar/breakouts)",
+    "ERR click #32: location is not defined",
+    "A \"Sectors\" -> changed (#radar/sectors)",
+    "ERR click #33: location is not defined",
+    "A \"Events\" -> changed (#radar/events)",
+    "ERR click #34: location is not defined",
+    "A \"News\" -> changed (#radar/news)",
+    "ERR click #35: location is not defined",
+    "A \"IPOs\" -> changed (#radar/ipos) [NEW 4xx/5xx] [NEW console err]",
+    "ERR click #36: location is not defined",
+    "A \"Watchlists\" -> changed (#radar/watchlists)",
+    "ERR click #37: location is not defined"
+   ],
+   "posts": [],
+   "info": {
+    "ws": "radar",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [
+     "ws-radar"
+    ],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 2329,
+    "hash": "#radar",
+    "states": []
+   },
+   "perf": {
+    "Nodes": 10864,
+    "LayoutCount": 273,
+    "JSHeapUsedSize": 35193948
+   }
+  },
+  "d:radar/ranked": {
+   "console": [
+    "error: Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ],
+   "failed": [
+    "404 /api/investment/ipos?status=upcoming"
+   ],
+   "exceptions": [],
+   "clicks": [
+    "A \"Ranked\" -> no visible change",
+    "ERR click #28: location is not defined",
+    "A \"Tracking\" -> changed (#radar/tracking)",
+    "ERR click #29: location is not defined",
+    "A \"Momentum\" -> changed (#radar/momentum)",
+    "ERR click #30: location is not defined",
+    "A \"Volume\" -> changed (#radar/volume)",
+    "ERR click #31: location is not defined",
+    "A \"Breakouts\" -> changed (#radar/breakouts)",
+    "ERR click #32: location is not defined",
+    "A \"Sectors\" -> changed (#radar/sectors)",
+    "ERR click #33: location is not defined",
+    "A \"Events\" -> changed (#radar/events)",
+    "ERR click #34: location is not defined",
+    "A \"News\" -> changed (#radar/news)",
+    "ERR click #35: location is not defined",
+    "A \"IPOs\" -> changed (#radar/ipos) [NEW 4xx/5xx] [NEW console err]",
+    "ERR click #36: location is not defined",
+    "A \"Watchlists\" -> changed (#radar/watchlists)",
+    "ERR click #37: location is not defined"
+   ],
+   "posts": [],
+   "info": {
+    "ws": "radar",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [
+     "ws-radar"
+    ],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 2329,
+    "hash": "#radar/ranked",
+    "states": []
+   },
+   "perf": {
+    "Nodes": 10139,
+    "LayoutCount": 325,
+    "JSHeapUsedSize": 46665184
+   }
+  },
+  "d:radar/funnel": {
+   "console": [
+    "error: Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ],
+   "failed": [
+    "404 /api/investment/ipos?status=upcoming"
+   ],
+   "exceptions": [],
+   "clicks": [
+    "A \"Ranked\" -> changed (#radar/ranked)",
+    "ERR click #28: location is not defined",
+    "A \"Tracking\" -> changed (#radar/tracking)",
+    "ERR click #29: location is not defined",
+    "A \"Momentum\" -> changed (#radar/momentum)",
+    "ERR click #30: location is not defined",
+    "A \"Volume\" -> changed (#radar/volume)",
+    "ERR click #31: location is not defined",
+    "A \"Breakouts\" -> changed (#radar/breakouts)",
+    "ERR click #32: location is not defined",
+    "A \"Sectors\" -> changed (#radar/sectors)",
+    "ERR click #33: location is not defined",
+    "A \"Events\" -> changed (#radar/events)",
+    "ERR click #34: location is not defined",
+    "A \"News\" -> changed (#radar/news)",
+    "ERR click #35: location is not defined",
+    "A \"IPOs\" -> changed (#radar/ipos) [NEW 4xx/5xx] [NEW console err]",
+    "ERR click #36: location is not defined",
+    "A \"Watchlists\" -> changed (#radar/watchlists)",
+    "ERR click #37: location is not defined"
+   ],
+   "posts": [],
+   "info": {
+    "ws": "radar",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [
+     "ws-radar"
+    ],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 2329,
+    "hash": "#radar/funnel",
+    "states": []
+   },
+   "perf": {
+    "Nodes": 10030,
+    "LayoutCount": 375,
+    "JSHeapUsedSize": 12518740
+   }
+  },
+  "d:radar/tracking": {
+   "console": [
+    "error: Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ],
+   "failed": [
+    "404 /api/investment/ipos?status=upcoming"
+   ],
+   "exceptions": [],
+   "clicks": [
+    "A \"Ranked\" -> changed (#radar/ranked)",
+    "ERR click #28: location is not defined",
+    "A \"Tracking\" -> changed (#radar/tracking)",
+    "ERR click #29: location is not defined",
+    "A \"Momentum\" -> changed (#radar/momentum)",
+    "ERR click #30: location is not defined",
+    "A \"Volume\" -> changed (#radar/volume)",
+    "ERR click #31: location is not defined",
+    "A \"Breakouts\" -> changed (#radar/breakouts)",
+    "ERR click #32: location is not defined",
+    "A \"Sectors\" -> changed (#radar/sectors)",
+    "ERR click #33: location is not defined",
+    "A \"Events\" -> changed (#radar/events)",
+    "ERR click #34: location is not defined",
+    "A \"News\" -> changed (#radar/news)",
+    "ERR click #35: location is not defined",
+    "A \"IPOs\" -> changed (#radar/ipos) [NEW 4xx/5xx] [NEW console err]",
+    "ERR click #36: location is not defined",
+    "A \"Watchlists\" -> changed (#radar/watchlists)",
+    "ERR click #37: location is not defined"
+   ],
+   "posts": [],
+   "info": {
+    "ws": "radar",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [
+     "ws-radar"
+    ],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 1383,
+    "hash": "#radar/tracking",
+    "states": []
+   },
+   "perf": {
+    "Nodes": 9091,
+    "LayoutCount": 430,
+    "JSHeapUsedSize": 15606120
+   }
+  },
+  "d:radar/momentum": {
+   "console": [
+    "error: Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ],
+   "failed": [
+    "404 /api/investment/ipos?status=upcoming"
+   ],
+   "exceptions": [],
+   "clicks": [
+    "A \"Ranked\" -> changed (#radar/ranked)",
+    "ERR click #28: location is not defined",
+    "A \"Tracking\" -> changed (#radar/tracking)",
+    "ERR click #29: location is not defined",
+    "A \"Momentum\" -> changed (#radar/momentum)",
+    "ERR click #30: location is not defined",
+    "A \"Volume\" -> changed (#radar/volume)",
+    "ERR click #31: location is not defined",
+    "A \"Breakouts\" -> changed (#radar/breakouts)",
+    "ERR click #32: location is not defined",
+    "A \"Sectors\" -> changed (#radar/sectors)",
+    "ERR click #33: location is not defined",
+    "A \"Events\" -> changed (#radar/events)",
+    "ERR click #34: location is not defined",
+    "A \"News\" -> changed (#radar/news)",
+    "ERR click #35: location is not defined",
+    "A \"IPOs\" -> changed (#radar/ipos) [NEW 4xx/5xx] [NEW console err]",
+    "ERR click #36: location is not defined",
+    "A \"Watchlists\" -> changed (#radar/watchlists)",
+    "ERR click #37: location is not defined"
+   ],
+   "posts": [],
+   "info": {
+    "ws": "radar",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [
+     "ws-radar"
+    ],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 2332,
+    "hash": "#radar/momentum",
+    "states": []
+   },
+   "perf": {
+    "Nodes": 10056,
+    "LayoutCount": 481,
+    "JSHeapUsedSize": 65626392
+   }
+  },
+  "d:radar/volume": {
+   "console": [
+    "error: Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ],
+   "failed": [
+    "404 /api/investment/ipos?status=upcoming"
+   ],
+   "exceptions": [],
+   "clicks": [
+    "A \"Ranked\" -> changed (#radar/ranked)",
+    "ERR click #28: location is not defined",
+    "A \"Tracking\" -> changed (#radar/tracking)",
+    "ERR click #29: location is not defined",
+    "A \"Momentum\" -> changed (#radar/momentum)",
+    "ERR click #30: location is not defined",
+    "A \"Volume\" -> changed (#radar/volume)",
+    "ERR click #31: location is not defined",
+    "A \"Breakouts\" -> changed (#radar/breakouts)",
+    "ERR click #32: location is not defined",
+    "A \"Sectors\" -> changed (#radar/sectors)",
+    "ERR click #33: location is not defined",
+    "A \"Events\" -> changed (#radar/events)",
+    "ERR click #34: location is not defined",
+    "A \"News\" -> changed (#radar/news)",
+    "ERR click #35: location is not defined",
+    "A \"IPOs\" -> changed (#radar/ipos) [NEW 4xx/5xx] [NEW console err]",
+    "ERR click #36: location is not defined",
+    "A \"Watchlists\" -> changed (#radar/watchlists)",
+    "ERR click #37: location is not defined"
+   ],
+   "posts": [],
+   "info": {
+    "ws": "radar",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [
+     "ws-radar"
+    ],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 3361,
+    "hash": "#radar/volume",
+    "states": []
+   },
+   "perf": {
+    "Nodes": 10702,
+    "LayoutCount": 535,
+    "JSHeapUsedSize": 33415296
+   }
+  },
+  "d:radar/breakouts": {
+   "console": [
+    "error: Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ],
+   "failed": [
+    "404 /api/investment/ipos?status=upcoming"
+   ],
+   "exceptions": [],
+   "clicks": [
+    "A \"Ranked\" -> changed (#radar/ranked)",
+    "ERR click #28: location is not defined",
+    "A \"Tracking\" -> changed (#radar/tracking)",
+    "ERR click #29: location is not defined",
+    "A \"Momentum\" -> changed (#radar/momentum)",
+    "ERR click #30: location is not defined",
+    "A \"Volume\" -> changed (#radar/volume)",
+    "ERR click #31: location is not defined",
+    "A \"Breakouts\" -> changed (#radar/breakouts)",
+    "ERR click #32: location is not defined",
+    "A \"Sectors\" -> changed (#radar/sectors)",
+    "ERR click #33: location is not defined",
+    "A \"Events\" -> changed (#radar/events)",
+    "ERR click #34: location is not defined",
+    "A \"News\" -> changed (#radar/news)",
+    "ERR click #35: location is not defined",
+    "A \"IPOs\" -> changed (#radar/ipos) [NEW 4xx/5xx] [NEW console err]",
+    "ERR click #36: location is not defined",
+    "A \"Watchlists\" -> changed (#radar/watchlists)",
+    "ERR click #37: location is not defined"
+   ],
+   "posts": [],
+   "info": {
+    "ws": "radar",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [
+     "ws-radar"
+    ],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 1076,
+    "hash": "#radar/breakouts",
+    "states": [
+     "unavailable: No breakout scanner endpoint exists in the backend yet, so nothing is "
+    ]
+   },
+   "perf": {
+    "Nodes": 8906,
+    "LayoutCount": 587,
+    "JSHeapUsedSize": 37580308
+   }
+  },
+  "d:radar/sectors": {
+   "console": [
+    "error: Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ],
+   "failed": [
+    "404 /api/investment/ipos?status=upcoming"
+   ],
+   "exceptions": [],
+   "clicks": [
+    "A \"Ranked\" -> changed (#radar/ranked)",
+    "ERR click #28: location is not defined",
+    "A \"Tracking\" -> changed (#radar/tracking)",
+    "ERR click #29: location is not defined",
+    "A \"Momentum\" -> changed (#radar/momentum)",
+    "ERR click #30: location is not defined",
+    "A \"Volume\" -> changed (#radar/volume)",
+    "ERR click #31: location is not defined",
+    "A \"Breakouts\" -> changed (#radar/breakouts)",
+    "ERR click #32: location is not defined",
+    "A \"Sectors\" -> changed (#radar/sectors)",
+    "ERR click #33: location is not defined",
+    "A \"Events\" -> changed (#radar/events)",
+    "ERR click #34: location is not defined",
+    "A \"News\" -> changed (#radar/news)",
+    "ERR click #35: location is not defined",
+    "A \"IPOs\" -> changed (#radar/ipos) [NEW 4xx/5xx] [NEW console err]",
+    "ERR click #36: location is not defined",
+    "A \"Watchlists\" -> changed (#radar/watchlists)",
+    "ERR click #37: location is not defined"
+   ],
+   "posts": [],
+   "info": {
+    "ws": "radar",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [
+     "ws-radar"
+    ],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 1043,
+    "hash": "#radar/sectors",
+    "states": [
+     "empty: No sector snapshots yet. Refresh sector data to load verified closes a"
+    ]
+   },
+   "perf": {
+    "Nodes": 9016,
+    "LayoutCount": 644,
+    "JSHeapUsedSize": 40426660
+   }
+  },
+  "d:radar/events": {
+   "console": [
+    "error: Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ],
+   "failed": [
+    "404 /api/investment/ipos?status=upcoming"
+   ],
+   "exceptions": [],
+   "clicks": [
+    "A \"Ranked\" -> changed (#radar/ranked)",
+    "ERR click #28: location is not defined",
+    "A \"Tracking\" -> changed (#radar/tracking)",
+    "ERR click #29: location is not defined",
+    "A \"Momentum\" -> changed (#radar/momentum)",
+    "ERR click #30: location is not defined",
+    "A \"Volume\" -> changed (#radar/volume)",
+    "ERR click #31: location is not defined",
+    "A \"Breakouts\" -> changed (#radar/breakouts)",
+    "ERR click #32: location is not defined",
+    "A \"Sectors\" -> changed (#radar/sectors)",
+    "ERR click #33: location is not defined",
+    "A \"Events\" -> changed (#radar/events)",
+    "ERR click #34: location is not defined",
+    "A \"News\" -> changed (#radar/news)",
+    "ERR click #35: location is not defined",
+    "A \"IPOs\" -> changed (#radar/ipos) [NEW 4xx/5xx] [NEW console err]",
+    "ERR click #36: location is not defined",
+    "A \"Watchlists\" -> changed (#radar/watchlists)",
+    "ERR click #37: location is not defined"
+   ],
+   "posts": [],
+   "info": {
+    "ws": "radar",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [
+     "ws-radar"
+    ],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 1171,
+    "hash": "#radar/events",
+    "states": []
+   },
+   "perf": {
+    "Nodes": 9013,
+    "LayoutCount": 698,
+    "JSHeapUsedSize": 36860188
+   }
+  },
+  "d:radar/governance": {
+   "console": [
+    "error: Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ],
+   "failed": [
+    "404 /api/investment/ipos?status=upcoming"
+   ],
+   "exceptions": [],
+   "clicks": [
+    "A \"Ranked\" -> changed (#radar/ranked)",
+    "ERR click #28: location is not defined",
+    "A \"Tracking\" -> changed (#radar/tracking)",
+    "ERR click #29: location is not defined",
+    "A \"Momentum\" -> changed (#radar/momentum)",
+    "ERR click #30: location is not defined",
+    "A \"Volume\" -> changed (#radar/volume)",
+    "ERR click #31: location is not defined",
+    "A \"Breakouts\" -> changed (#radar/breakouts)",
+    "ERR click #32: location is not defined",
+    "A \"Sectors\" -> changed (#radar/sectors)",
+    "ERR click #33: location is not defined",
+    "A \"Events\" -> changed (#radar/events)",
+    "ERR click #34: location is not defined",
+    "A \"News\" -> changed (#radar/news)",
+    "ERR click #35: location is not defined",
+    "A \"IPOs\" -> changed (#radar/ipos) [NEW 4xx/5xx] [NEW console err]",
+    "ERR click #36: location is not defined",
+    "A \"Watchlists\" -> changed (#radar/watchlists)",
+    "ERR click #37: location is not defined"
+   ],
+   "posts": [],
+   "info": {
+    "ws": "radar",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [
+     "ws-radar"
+    ],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 2329,
+    "hash": "#radar/governance",
+    "states": []
+   },
+   "perf": {
+    "Nodes": 10141,
+    "LayoutCount": 755,
+    "JSHeapUsedSize": 48245500
+   }
+  },
+  "d:radar/ipos": {
+   "console": [
+    "error: Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "error: Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ],
+   "failed": [
+    "404 /api/investment/ipos?status=upcoming",
+    "404 /api/investment/ipos?status=upcoming"
+   ],
+   "exceptions": [],
+   "clicks": [
+    "A \"Ranked\" -> changed (#radar/ranked)",
+    "ERR click #28: location is not defined",
+    "A \"Tracking\" -> changed (#radar/tracking)",
+    "ERR click #29: location is not defined",
+    "A \"Momentum\" -> changed (#radar/momentum)",
+    "ERR click #30: location is not defined",
+    "A \"Volume\" -> changed (#radar/volume)",
+    "ERR click #31: location is not defined",
+    "A \"Breakouts\" -> changed (#radar/breakouts)",
+    "ERR click #32: location is not defined",
+    "A \"Sectors\" -> changed (#radar/sectors)",
+    "ERR click #33: location is not defined",
+    "A \"Events\" -> changed (#radar/events)",
+    "ERR click #34: location is not defined",
+    "A \"News\" -> changed (#radar/news)",
+    "ERR click #35: location is not defined",
+    "A \"IPOs\" -> changed (#radar/ipos) [NEW 4xx/5xx] [NEW console err]",
+    "ERR click #36: location is not defined",
+    "A \"Watchlists\" -> changed (#radar/watchlists)",
+    "ERR click #37: location is not defined"
+   ],
+   "posts": [],
+   "info": {
+    "ws": "radar",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [
+     "ws-radar"
+    ],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 973,
+    "hash": "#radar/ipos",
+    "states": [
+     "unavailable: IPOs unavailable: Fixture has no such endpoint"
+    ]
+   },
+   "perf": {
+    "Nodes": 8905,
+    "LayoutCount": 808,
+    "JSHeapUsedSize": 23489744
+   }
+  },
+  "d:radar/long-term": {
+   "console": [
+    "error: Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ],
+   "failed": [
+    "404 /api/investment/ipos?status=upcoming"
+   ],
+   "exceptions": [],
+   "clicks": [
+    "A \"Ranked\" -> changed (#radar/ranked)",
+    "ERR click #28: location is not defined",
+    "A \"Tracking\" -> changed (#radar/tracking)",
+    "ERR click #29: location is not defined",
+    "A \"Momentum\" -> changed (#radar/momentum)",
+    "ERR click #30: location is not defined",
+    "A \"Volume\" -> changed (#radar/volume)",
+    "ERR click #31: location is not defined",
+    "A \"Breakouts\" -> changed (#radar/breakouts)",
+    "ERR click #32: location is not defined",
+    "A \"Sectors\" -> changed (#radar/sectors)",
+    "ERR click #33: location is not defined",
+    "A \"Events\" -> changed (#radar/events)",
+    "ERR click #34: location is not defined",
+    "A \"News\" -> changed (#radar/news)",
+    "ERR click #35: location is not defined",
+    "A \"IPOs\" -> changed (#radar/ipos) [NEW 4xx/5xx] [NEW console err]",
+    "ERR click #36: location is not defined",
+    "A \"Watchlists\" -> changed (#radar/watchlists)",
+    "ERR click #37: location is not defined"
+   ],
+   "posts": [],
+   "info": {
+    "ws": "radar",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [
+     "ws-radar"
+    ],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 2329,
+    "hash": "#radar/long-term",
+    "states": []
+   },
+   "perf": {
+    "Nodes": 10031,
+    "LayoutCount": 863,
+    "JSHeapUsedSize": 48566672
+   }
+  },
+  "d:radar/watchlists": {
+   "console": [
+    "error: Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ],
+   "failed": [
+    "404 /api/investment/ipos?status=upcoming"
+   ],
+   "exceptions": [],
+   "clicks": [
+    "A \"Ranked\" -> changed (#radar/ranked)",
+    "ERR click #28: location is not defined",
+    "A \"Tracking\" -> changed (#radar/tracking)",
+    "ERR click #29: location is not defined",
+    "A \"Momentum\" -> changed (#radar/momentum)",
+    "ERR click #30: location is not defined",
+    "A \"Volume\" -> changed (#radar/volume)",
+    "ERR click #31: location is not defined",
+    "A \"Breakouts\" -> changed (#radar/breakouts)",
+    "ERR click #32: location is not defined",
+    "A \"Sectors\" -> changed (#radar/sectors)",
+    "ERR click #33: location is not defined",
+    "A \"Events\" -> changed (#radar/events)",
+    "ERR click #34: location is not defined",
+    "A \"News\" -> changed (#radar/news)",
+    "ERR click #35: location is not defined",
+    "A \"IPOs\" -> changed (#radar/ipos) [NEW 4xx/5xx] [NEW console err]",
+    "ERR click #36: location is not defined",
+    "A \"Watchlists\" -> changed (#radar/watchlists)",
+    "ERR click #37: location is not defined"
+   ],
+   "posts": [],
+   "info": {
+    "ws": "radar",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [
+     "ws-radar"
+    ],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 980,
+    "hash": "#radar/watchlists",
+    "states": [
+     "empty: No watchlists yet. Create one in Classic views."
+    ]
+   },
+   "perf": {
+    "Nodes": 8645,
+    "LayoutCount": 914,
+    "JSHeapUsedSize": 23644904
+   }
+  },
+  "d:decisions": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "A \"All\" -> changed (#decisions/all)",
+    "ERR click #38: location is not defined",
+    "A \"Timeline\" -> changed (#decisions/timeline)",
+    "ERR click #39: location is not defined",
+    "A \"Holds & blocks\" -> changed (#decisions/holds)",
+    "ERR click #40: location is not defined"
+   ],
+   "posts": [],
+   "info": {
+    "ws": "decisions",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [
+     "ws-decisions"
+    ],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 1643,
+    "hash": "#decisions",
+    "states": [
+     "empty: Select a decision (its time) to see the full explanation."
+    ]
+   },
+   "perf": {
+    "Nodes": 9335,
+    "LayoutCount": 968,
+    "JSHeapUsedSize": 58098576
+   }
+  },
+  "d:decisions/all": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "A \"All\" -> no visible change",
+    "ERR click #38: location is not defined",
+    "A \"Timeline\" -> changed (#decisions/timeline)",
+    "ERR click #39: location is not defined",
+    "A \"Holds & blocks\" -> changed (#decisions/holds)",
+    "ERR click #40: location is not defined"
+   ],
+   "posts": [],
+   "info": {
+    "ws": "decisions",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [
+     "ws-decisions"
+    ],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 1643,
+    "hash": "#decisions/all",
+    "states": [
+     "empty: Select a decision (its time) to see the full explanation."
+    ]
+   },
+   "perf": {
+    "Nodes": 9370,
+    "LayoutCount": 995,
+    "JSHeapUsedSize": 28079544
+   }
+  },
+  "d:decisions/timeline": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "A \"All\" -> changed (#decisions/all)",
+    "ERR click #38: location is not defined",
+    "A \"Timeline\" -> changed (#decisions/timeline)",
+    "ERR click #39: location is not defined",
+    "A \"Holds & blocks\" -> changed (#decisions/holds)",
+    "ERR click #40: location is not defined"
+   ],
+   "posts": [],
+   "info": {
+    "ws": "decisions",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [
+     "ws-decisions"
+    ],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 1439,
+    "hash": "#decisions/timeline",
+    "states": []
+   },
+   "perf": {
+    "Nodes": 9418,
+    "LayoutCount": 1019,
+    "JSHeapUsedSize": 26861160
+   }
+  },
+  "d:decisions/holds": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "A \"All\" -> changed (#decisions/all)",
+    "ERR click #38: location is not defined",
+    "A \"Timeline\" -> changed (#decisions/timeline)",
+    "ERR click #39: location is not defined",
+    "A \"Holds & blocks\" -> changed (#decisions/holds)",
+    "ERR click #40: location is not defined"
+   ],
+   "posts": [],
+   "info": {
+    "ws": "decisions",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [
+     "ws-decisions"
+    ],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 1533,
+    "hash": "#decisions/holds",
+    "states": []
+   },
+   "perf": {
+    "Nodes": 8589,
+    "LayoutCount": 1039,
+    "JSHeapUsedSize": 37880028
+   }
+  },
+  "d:guardian": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "A \"Paper positions\" -> changed (#guardian/paper)",
+    "ERR click #41: location is not defined",
+    "A \"Real holdings\" -> changed (#guardian/real)",
+    "ERR click #42: location is not defined",
+    "A \"Rotation\" -> changed (#guardian/rotation)",
+    "ERR click #43: location is not defined",
+    "A \"Risk\" -> changed (#guardian/risk)",
+    "ERR click #44: location is not defined"
+   ],
+   "posts": [],
+   "info": {
+    "ws": "guardian",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [
+     "ws-guardian"
+    ],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 1404,
+    "hash": "#guardian",
+    "states": [
+     "empty: No marked positions to weigh.",
+     "empty: Select a position to see its investor gate status."
+    ]
+   },
+   "perf": {
+    "Nodes": 9137,
+    "LayoutCount": 1066,
+    "JSHeapUsedSize": 35873560
+   }
+  },
+  "d:guardian/paper": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "A \"Paper positions\" -> no visible change",
+    "ERR click #41: location is not defined",
+    "A \"Real holdings\" -> changed (#guardian/real)",
+    "ERR click #42: location is not defined",
+    "A \"Rotation\" -> changed (#guardian/rotation)",
+    "ERR click #43: location is not defined",
+    "A \"Risk\" -> changed (#guardian/risk)",
+    "ERR click #44: location is not defined"
+   ],
+   "posts": [],
+   "info": {
+    "ws": "guardian",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [
+     "ws-guardian"
+    ],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 1404,
+    "hash": "#guardian/paper",
+    "states": [
+     "empty: No marked positions to weigh.",
+     "empty: Select a position to see its investor gate status."
+    ]
+   },
+   "perf": {
+    "Nodes": 9098,
+    "LayoutCount": 1092,
+    "JSHeapUsedSize": 35144588
+   }
+  },
+  "d:guardian/real": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "A \"Paper positions\" -> changed (#guardian/paper)",
+    "ERR click #41: location is not defined",
+    "A \"Real holdings\" -> changed (#guardian/real)",
+    "ERR click #42: location is not defined",
+    "A \"Rotation\" -> changed (#guardian/rotation)",
+    "ERR click #43: location is not defined",
+    "A \"Risk\" -> changed (#guardian/risk)",
+    "ERR click #44: location is not defined"
+   ],
+   "posts": [],
+   "info": {
+    "ws": "guardian",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [
+     "ws-guardian"
+    ],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 1067,
+    "hash": "#guardian/real",
+    "states": [
+     "empty: No recorded holdings. Add them from the Holdings classic view."
+    ]
+   },
+   "perf": {
+    "Nodes": 8732,
+    "LayoutCount": 1115,
+    "JSHeapUsedSize": 30529956
+   }
+  },
+  "d:guardian/rotation": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "A \"Paper positions\" -> changed (#guardian/paper)",
+    "ERR click #41: location is not defined",
+    "A \"Real holdings\" -> changed (#guardian/real)",
+    "ERR click #42: location is not defined",
+    "A \"Rotation\" -> changed (#guardian/rotation)",
+    "ERR click #43: location is not defined",
+    "A \"Risk\" -> changed (#guardian/risk)",
+    "ERR click #44: location is not defined"
+   ],
+   "posts": [],
+   "info": {
+    "ws": "guardian",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [
+     "ws-guardian"
+    ],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 1246,
+    "hash": "#guardian/rotation",
+    "states": [
+     "unavailable: Rotation needs an authorized real-data paper session with an eligible ",
+     "empty: No position is currently eligible for rotation.",
+     "empty: No rotations recorded."
+    ]
+   },
+   "perf": {
+    "Nodes": 8766,
+    "LayoutCount": 1148,
+    "JSHeapUsedSize": 43591484
+   }
+  },
+  "d:guardian/risk": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "A \"Paper positions\" -> changed (#guardian/paper)",
+    "ERR click #41: location is not defined",
+    "A \"Real holdings\" -> changed (#guardian/real)",
+    "ERR click #42: location is not defined",
+    "A \"Rotation\" -> changed (#guardian/rotation)",
+    "ERR click #43: location is not defined",
+    "A \"Risk\" -> changed (#guardian/risk)",
+    "ERR click #44: location is not defined"
+   ],
+   "posts": [],
+   "info": {
+    "ws": "guardian",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [
+     "ws-guardian"
+    ],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 1186,
+    "hash": "#guardian/risk",
+    "states": []
+   },
+   "perf": {
+    "Nodes": 8617,
+    "LayoutCount": 1176,
+    "JSHeapUsedSize": 48842088
+   }
+  },
+  "d:research-terminal": {
+   "console": [
+    "error: Failed to load resource: the server responded with a status of 422 (Unprocessable Content)"
+   ],
+   "failed": [
+    "422 /api/investment/financials/INFY"
+   ],
+   "exceptions": [],
+   "clicks": [
+    "BUTTON \"Load\" -> no visible change",
+    "ERR click #45: location is not defined",
+    "BUTTON \"Analyse\" -> changed (#research-terminal)",
+    "ERR click #46: location is not defined",
+    "BUTTON \"Ask Buddy\" -> changed (#research-terminal)",
+    "ERR click #47: location is not defined",
+    "A \"Overview\" -> changed (#research-terminal/overview)",
+    "ERR click #48: location is not defined",
+    "A \"Financials\" -> changed (#research-terminal/financials) [NEW 4xx/5xx] [NEW console err]",
+    "ERR click #49: location is not defined",
+    "A \"Technicals\" -> changed (#research-terminal/technicals)",
+    "ERR click #50: location is not defined",
+    "A \"Corporate\" -> changed (#research-terminal/corporate)",
+    "ERR click #51: location is not defined",
+    "A \"News\" -> changed (#research-terminal/news)",
+    "ERR click #52: location is not defined",
+    "A \"Peers\" -> changed (#research-terminal/peers)",
+    "ERR click #53: location is not defined",
+    "A \"Scenarios\" -> changed (#research-terminal/scenarios)",
+    "ERR click #54: location is not defined",
+    "A \"Runs\" -> changed (#research-terminal/runs)",
+    "ERR click #55: location is not defined"
+   ],
+   "posts": [
+    "POST /api/research/sessions",
+    "POST /api/buddy/chats"
+   ],
+   "info": {
+    "ws": "research-terminal",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [
+     "ws-research-terminal"
+    ],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 1999,
+    "hash": "#research-terminal",
+    "states": []
+   },
+   "perf": {
+    "Nodes": 8878,
+    "LayoutCount": 1207,
+    "JSHeapUsedSize": 38140704
+   }
+  },
+  "d:research-terminal/overview": {
+   "console": [
+    "error: Failed to load resource: the server responded with a status of 422 (Unprocessable Content)"
+   ],
+   "failed": [
+    "422 /api/investment/financials/INFY"
+   ],
+   "exceptions": [],
+   "clicks": [
+    "BUTTON \"Load\" -> no visible change",
+    "ERR click #45: location is not defined",
+    "BUTTON \"Analyse\" -> no visible change",
+    "ERR click #46: location is not defined",
+    "BUTTON \"Ask Buddy\" -> no visible change",
+    "ERR click #47: location is not defined",
+    "A \"Overview\" -> no visible change",
+    "ERR click #48: location is not defined",
+    "A \"Financials\" -> changed (#research-terminal/financials)",
+    "ERR click #49: location is not defined",
+    "A \"Technicals\" -> changed (#research-terminal/technicals)",
+    "ERR click #50: location is not defined",
+    "A \"Corporate\" -> changed (#research-terminal/corporate)",
+    "ERR click #51: location is not defined",
+    "A \"News\" -> changed (#research-terminal/news)",
+    "ERR click #52: location is not defined",
+    "A \"Peers\" -> changed (#research-terminal/peers)",
+    "ERR click #53: location is not defined",
+    "A \"Scenarios\" -> changed (#research-terminal/scenarios)",
+    "ERR click #54: location is not defined",
+    "A \"Runs\" -> changed (#research-terminal/runs)",
+    "ERR click #55: location is not defined"
+   ],
+   "posts": [
+    "POST /api/research/sessions"
+   ],
+   "info": {
+    "ws": "research-terminal",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [
+     "ws-research-terminal"
+    ],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 2703,
+    "hash": "#research-terminal/overview",
+    "states": [
+     "empty: No supporting signals from the available data.",
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 8996,
+    "LayoutCount": 1259,
+    "JSHeapUsedSize": 46133644
+   }
+  },
+  "d:research-terminal/financials": {
+   "console": [
+    "error: Failed to load resource: the server responded with a status of 422 (Unprocessable Content)",
+    "error: Failed to load resource: the server responded with a status of 422 (Unprocessable Content)"
+   ],
+   "failed": [
+    "422 /api/investment/financials/INFY",
+    "422 /api/investment/financials/INFY"
+   ],
+   "exceptions": [],
+   "clicks": [
+    "BUTTON \"Load\" -> no visible change",
+    "ERR click #45: location is not defined",
+    "BUTTON \"Analyse\" -> no visible change",
+    "ERR click #46: location is not defined",
+    "BUTTON \"Ask Buddy\" -> no visible change",
+    "ERR click #47: location is not defined",
+    "A \"Overview\" -> changed (#research-terminal/overview)",
+    "ERR click #48: location is not defined",
+    "A \"Financials\" -> changed (#research-terminal/financials) [NEW 4xx/5xx] [NEW console err]",
+    "ERR click #49: location is not defined",
+    "A \"Technicals\" -> changed (#research-terminal/technicals)",
+    "ERR click #50: location is not defined",
+    "A \"Corporate\" -> changed (#research-terminal/corporate)",
+    "ERR click #51: location is not defined",
+    "A \"News\" -> changed (#research-terminal/news)",
+    "ERR click #52: location is not defined",
+    "A \"Peers\" -> changed (#research-terminal/peers)",
+    "ERR click #53: location is not defined",
+    "A \"Scenarios\" -> changed (#research-terminal/scenarios)",
+    "ERR click #54: location is not defined",
+    "A \"Runs\" -> changed (#research-terminal/runs)",
+    "ERR click #55: location is not defined"
+   ],
+   "posts": [
+    "POST /api/research/sessions"
+   ],
+   "info": {
+    "ws": "research-terminal",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [
+     "ws-research-terminal"
+    ],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 1183,
+    "hash": "#research-terminal/financials",
+    "states": [
+     "unavailable: Financial statements unavailable: Financial statements require an elig",
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 8680,
+    "LayoutCount": 1303,
+    "JSHeapUsedSize": 19475872
+   }
+  },
+  "d:research-terminal/technicals": {
+   "console": [
+    "error: Failed to load resource: the server responded with a status of 422 (Unprocessable Content)"
+   ],
+   "failed": [
+    "422 /api/investment/financials/INFY"
+   ],
+   "exceptions": [],
+   "clicks": [
+    "BUTTON \"Load\" -> no visible change",
+    "ERR click #45: location is not defined",
+    "BUTTON \"Analyse\" -> no visible change",
+    "ERR click #46: location is not defined",
+    "BUTTON \"Ask Buddy\" -> no visible change",
+    "ERR click #47: location is not defined",
+    "A \"Overview\" -> changed (#research-terminal/overview)",
+    "ERR click #48: location is not defined",
+    "A \"Financials\" -> changed (#research-terminal/financials) [NEW 4xx/5xx] [NEW console err]",
+    "ERR click #49: location is not defined",
+    "A \"Technicals\" -> changed (#research-terminal/technicals)",
+    "ERR click #50: location is not defined",
+    "A \"Corporate\" -> changed (#research-terminal/corporate)",
+    "ERR click #51: location is not defined",
+    "A \"News\" -> changed (#research-terminal/news)",
+    "ERR click #52: location is not defined",
+    "A \"Peers\" -> changed (#research-terminal/peers)",
+    "ERR click #53: location is not defined",
+    "A \"Scenarios\" -> changed (#research-terminal/scenarios)",
+    "ERR click #54: location is not defined",
+    "A \"Runs\" -> changed (#research-terminal/runs)",
+    "ERR click #55: location is not defined"
+   ],
+   "posts": [
+    "POST /api/research/sessions"
+   ],
+   "info": {
+    "ws": "research-terminal",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [
+     "ws-research-terminal"
+    ],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 1490,
+    "hash": "#research-terminal/technicals",
+    "states": [
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 8853,
+    "LayoutCount": 1350,
+    "JSHeapUsedSize": 44167140
+   }
+  },
+  "d:research-terminal/ownership": {
+   "console": [
+    "error: Failed to load resource: the server responded with a status of 422 (Unprocessable Content)"
+   ],
+   "failed": [
+    "422 /api/investment/financials/INFY"
+   ],
+   "exceptions": [],
+   "clicks": [
+    "BUTTON \"Load\" -> no visible change",
+    "ERR click #45: location is not defined",
+    "BUTTON \"Analyse\" -> no visible change",
+    "ERR click #46: location is not defined",
+    "BUTTON \"Ask Buddy\" -> no visible change",
+    "ERR click #47: location is not defined",
+    "A \"Overview\" -> changed (#research-terminal/overview)",
+    "ERR click #48: location is not defined",
+    "A \"Financials\" -> changed (#research-terminal/financials) [NEW 4xx/5xx] [NEW console err]",
+    "ERR click #49: location is not defined",
+    "A \"Technicals\" -> changed (#research-terminal/technicals)",
+    "ERR click #50: location is not defined",
+    "A \"Corporate\" -> changed (#research-terminal/corporate)",
+    "ERR click #51: location is not defined",
+    "A \"News\" -> changed (#research-terminal/news)",
+    "ERR click #52: location is not defined",
+    "A \"Peers\" -> changed (#research-terminal/peers)",
+    "ERR click #53: location is not defined",
+    "A \"Scenarios\" -> changed (#research-terminal/scenarios)",
+    "ERR click #54: location is not defined",
+    "A \"Runs\" -> changed (#research-terminal/runs)",
+    "ERR click #55: location is not defined"
+   ],
+   "posts": [
+    "POST /api/research/sessions"
+   ],
+   "info": {
+    "ws": "research-terminal",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [
+     "ws-research-terminal"
+    ],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 2717,
+    "hash": "#research-terminal/ownership",
+    "states": [
+     "empty: No supporting signals from the available data.",
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 8915,
+    "LayoutCount": 1398,
+    "JSHeapUsedSize": 38978592
+   }
+  },
+  "d:research-terminal/corporate": {
+   "console": [
+    "error: Failed to load resource: the server responded with a status of 422 (Unprocessable Content)"
+   ],
+   "failed": [
+    "422 /api/investment/financials/INFY"
+   ],
+   "exceptions": [],
+   "clicks": [
+    "BUTTON \"Load\" -> no visible change",
+    "ERR click #45: location is not defined",
+    "BUTTON \"Analyse\" -> changed (#research-terminal/corporate)",
+    "ERR click #46: location is not defined",
+    "BUTTON \"Ask Buddy\" -> no visible change",
+    "ERR click #47: location is not defined",
+    "A \"Overview\" -> changed (#research-terminal/overview)",
+    "ERR click #48: location is not defined",
+    "A \"Financials\" -> changed (#research-terminal/financials) [NEW 4xx/5xx] [NEW console err]",
+    "ERR click #49: location is not defined",
+    "A \"Technicals\" -> changed (#research-terminal/technicals)",
+    "ERR click #50: location is not defined",
+    "A \"Corporate\" -> changed (#research-terminal/corporate)",
+    "ERR click #51: location is not defined",
+    "A \"News\" -> changed (#research-terminal/news)",
+    "ERR click #52: location is not defined",
+    "A \"Peers\" -> changed (#research-terminal/peers)",
+    "ERR click #53: location is not defined",
+    "A \"Scenarios\" -> changed (#research-terminal/scenarios)",
+    "ERR click #54: location is not defined",
+    "A \"Runs\" -> changed (#research-terminal/runs)",
+    "ERR click #55: location is not defined"
+   ],
+   "posts": [
+    "POST /api/research/sessions"
+   ],
+   "info": {
+    "ws": "research-terminal",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [
+     "ws-research-terminal"
+    ],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 1205,
+    "hash": "#research-terminal/corporate",
+    "states": [
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 8832,
+    "LayoutCount": 1448,
+    "JSHeapUsedSize": 34195084
+   }
+  },
+  "d:research-terminal/peers": {
+   "console": [
+    "error: Failed to load resource: the server responded with a status of 422 (Unprocessable Content)"
+   ],
+   "failed": [
+    "422 /api/investment/financials/INFY"
+   ],
+   "exceptions": [],
+   "clicks": [
+    "BUTTON \"Load\" -> no visible change",
+    "ERR click #45: location is not defined",
+    "BUTTON \"Analyse\" -> no visible change",
+    "ERR click #46: location is not defined",
+    "BUTTON \"Ask Buddy\" -> no visible change",
+    "ERR click #47: location is not defined",
+    "A \"Overview\" -> changed (#research-terminal/overview)",
+    "ERR click #48: location is not defined",
+    "A \"Financials\" -> changed (#research-terminal/financials) [NEW 4xx/5xx] [NEW console err]",
+    "ERR click #49: location is not defined",
+    "A \"Technicals\" -> changed (#research-terminal/technicals)",
+    "ERR click #50: location is not defined",
+    "A \"Corporate\" -> changed (#research-terminal/corporate)",
+    "ERR click #51: location is not defined",
+    "A \"News\" -> changed (#research-terminal/news)",
+    "ERR click #52: location is not defined",
+    "A \"Peers\" -> changed (#research-terminal/peers)",
+    "ERR click #53: location is not defined",
+    "A \"Scenarios\" -> changed (#research-terminal/scenarios)",
+    "ERR click #54: location is not defined",
+    "A \"Runs\" -> changed (#research-terminal/runs)",
+    "ERR click #55: location is not defined"
+   ],
+   "posts": [
+    "POST /api/research/sessions"
+   ],
+   "info": {
+    "ws": "research-terminal",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [
+     "ws-research-terminal"
+    ],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 1188,
+    "hash": "#research-terminal/peers",
+    "states": [
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 8849,
+    "LayoutCount": 1494,
+    "JSHeapUsedSize": 59317472
+   }
+  },
+  "d:research-terminal/scenarios": {
+   "console": [
+    "error: Failed to load resource: the server responded with a status of 422 (Unprocessable Content)"
+   ],
+   "failed": [
+    "422 /api/investment/financials/INFY"
+   ],
+   "exceptions": [],
+   "clicks": [
+    "BUTTON \"Load\" -> no visible change",
+    "ERR click #45: location is not defined",
+    "BUTTON \"Analyse\" -> changed (#research-terminal/scenarios)",
+    "ERR click #46: location is not defined",
+    "BUTTON \"Ask Buddy\" -> no visible change",
+    "ERR click #47: location is not defined",
+    "A \"Overview\" -> changed (#research-terminal/overview)",
+    "ERR click #48: location is not defined",
+    "A \"Financials\" -> changed (#research-terminal/financials)",
+    "ERR click #49: location is not defined",
+    "A \"Technicals\" -> changed (#research-terminal/technicals) [NEW 4xx/5xx] [NEW console err]",
+    "ERR click #50: location is not defined",
+    "A \"Corporate\" -> changed (#research-terminal/corporate)",
+    "ERR click #51: location is not defined",
+    "A \"News\" -> changed (#research-terminal/news)",
+    "ERR click #52: location is not defined",
+    "A \"Peers\" -> changed (#research-terminal/peers)",
+    "ERR click #53: location is not defined",
+    "A \"Scenarios\" -> changed (#research-terminal/scenarios)",
+    "ERR click #54: location is not defined",
+    "A \"Runs\" -> changed (#research-terminal/runs)",
+    "ERR click #55: location is not defined",
+    "ERR click #110: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #111: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #112: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #113: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #114: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #115: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #116: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #117: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #118: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #119: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #120: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #121: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #122: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #123: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #124: locator.click: Timeout 2000ms exceeded."
+   ],
+   "posts": [
+    "POST /api/research/sessions"
+   ],
+   "info": {
+    "ws": "research-terminal",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [
+     "ws-research-terminal"
+    ],
+    "wide": [],
+    "canv": [],
+    "svgs": 2,
+    "text": 4289,
+    "hash": "#research-terminal/scenarios",
+    "states": [
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 11439,
+    "LayoutCount": 3808,
+    "JSHeapUsedSize": 54980172
+   }
+  },
+  "d:research-terminal/runs": {
+   "console": [
+    "error: Failed to load resource: the server responded with a status of 422 (Unprocessable Content)"
+   ],
+   "failed": [
+    "422 /api/investment/financials/INFY"
+   ],
+   "exceptions": [],
+   "clicks": [
+    "BUTTON \"Load\" -> no visible change",
+    "ERR click #45: location is not defined",
+    "BUTTON \"Analyse\" -> changed (#research-terminal/runs)",
+    "ERR click #46: location is not defined",
+    "BUTTON \"Ask Buddy\" -> no visible change",
+    "ERR click #47: location is not defined",
+    "A \"Overview\" -> changed (#research-terminal/overview)",
+    "ERR click #48: location is not defined",
+    "A \"Financials\" -> changed (#research-terminal/financials) [NEW 4xx/5xx] [NEW console err]",
+    "ERR click #49: location is not defined",
+    "A \"Technicals\" -> changed (#research-terminal/technicals)",
+    "ERR click #50: location is not defined",
+    "A \"Corporate\" -> changed (#research-terminal/corporate)",
+    "ERR click #51: location is not defined",
+    "A \"News\" -> changed (#research-terminal/news)",
+    "ERR click #52: location is not defined",
+    "A \"Peers\" -> changed (#research-terminal/peers)",
+    "ERR click #53: location is not defined",
+    "A \"Scenarios\" -> changed (#research-terminal/scenarios)",
+    "ERR click #54: location is not defined",
+    "A \"Runs\" -> changed (#research-terminal/runs)",
+    "ERR click #55: location is not defined"
+   ],
+   "posts": [
+    "POST /api/research/sessions"
+   ],
+   "info": {
+    "ws": "research-terminal",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [
+     "ws-research-terminal"
+    ],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 1497,
+    "hash": "#research-terminal/runs",
+    "states": [
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 8760,
+    "LayoutCount": 1589,
+    "JSHeapUsedSize": 51942344
+   }
+  },
+  "d:buddy-drawer": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "BUTTON \"Start research\" -> changed (#buddy-drawer)",
+    "ERR click #0: location is not defined",
+    "ERR click #2: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #3: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #4: locator.click: Timeout 2000ms exceeded.",
+    "A \"All decisions\" -> changed (#decisions)",
+    "A \"ICICIBANK\nBUY\nMomentum: [DEMO] Momentum \" -> changed (#decisions)",
+    "A \"MARUTI\nHOLD\nMomentum: [DEMO] Momentum vi\" -> changed (#decisions)",
+    "A \"TATAMOTORS\nSELL\nMomentum: [DEMO] Momentu\" -> changed (#decisions)",
+    "A \"WIPRO\nREJECT\nNews: [DEMO] News view on W\" -> changed (#decisions)",
+    "A \"SBIN\nWAIT\nMomentum: [DEMO] Momentum view\" -> changed (#decisions)",
+    "A \"TCS\nHOLD\nMomentum: [DEMO] Momentum view \" -> changed (#decisions)",
+    "A \"INFY\nBUY\nMomentum: [DEMO] Momentum view \" -> changed (#decisions)",
+    "A \"RELIANCE\nBUY\nMomentum: [DEMO] Momentum v\" -> changed (#decisions)",
+    "A \"Open radar\" -> changed (#radar)",
+    "A \"TITAN\" -> changed (#radar)",
+    "A \"MARUTI\" -> changed (#radar)",
+    "A \"HDFCBANK\" -> changed (#radar)",
+    "A \"KOTAKBANK\" -> changed (#radar)",
+    "A \"NTPC\" -> changed (#radar)",
+    "A \"AXISBANK\" -> changed (#radar)",
+    "A \"LT\" -> changed (#radar)",
+    "A \"ICICIBANK\" -> changed (#radar)",
+    "ERR click #23: locator.click: Timeout 2000ms exceeded.",
+    "A \"HDFCBANK\" -> changed (#guardian)",
+    "A \"ICICIBANK\" -> changed (#guardian)",
+    "A \"INFY\" -> changed (#guardian)",
+    "A \"Holds and blocks\" -> changed (#decisions/holds)",
+    "BUTTON \"intraday\" -> no visible change",
+    "ERR click #28: location is not defined",
+    "BUTTON \"swing\" -> changed (#buddy-drawer)",
+    "ERR click #29: location is not defined",
+    "BUTTON \"short term\" -> changed (#buddy-drawer)",
+    "ERR click #30: location is not defined",
+    "BUTTON \"long term\" -> no visible change",
+    "ERR click #31: location is not defined",
+    "BUTTON \"multibagger\" -> changed (#buddy-drawer)",
+    "ERR click #32: location is not defined"
+   ],
+   "posts": [
+    "POST /api/shortlist/wake",
+    "POST /api/research/sessions",
+    "POST /api/shortlist/wake",
+    "POST /api/shortlist/wake",
+    "POST /api/shortlist/wake",
+    "POST /api/shortlist/wake",
+    "POST /api/shortlist/wake",
+    "POST /api/shortlist/wake",
+    "POST /api/shortlist/wake",
+    "POST /api/shortlist/wake",
+    "POST /api/shortlist/wake",
+    "POST /api/shortlist/wake",
+    "POST /api/shortlist/wake",
+    "POST /api/shortlist/wake",
+    "POST /api/shortlist/wake",
+    "POST /api/shortlist/wake",
+    "POST /api/shortlist/wake",
+    "POST /api/shortlist/wake",
+    "POST /api/shortlist/wake",
+    "POST /api/shortlist/wake",
+    "POST /api/shortlist/wake",
+    "POST /api/shortlist/wake",
+    "POST /api/shortlist/wake",
+    "POST /api/shortlist/wake"
+   ],
+   "info": {
+    "ws": "mission",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [
+     "ws-mission"
+    ],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 12032,
+    "hash": "#buddy-drawer",
+    "states": [
+     "empty: No AI tasks running. Start research or a session to see live work here",
+     "empty: No delays.",
+     "empty: Nothing blocked.",
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 12323,
+    "LayoutCount": 1646,
+    "JSHeapUsedSize": 27164880
+   }
+  },
+  "d:lab": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "A \"Performance\" -> changed (#lab/performance)",
+    "ERR click #118: location is not defined",
+    "A \"Outcomes\" -> changed (#lab/outcomes)",
+    "ERR click #119: location is not defined",
+    "A \"Backtest\" -> changed (#lab/backtest)",
+    "ERR click #120: location is not defined",
+    "A \"Stress\" -> changed (#lab/stress)",
+    "ERR click #121: location is not defined",
+    "A \"Sessions\" -> changed (#lab/sessions)",
+    "ERR click #122: location is not defined",
+    "ERR click #123: locator.click: Timeout 2000ms exceeded."
+   ],
+   "posts": [],
+   "info": {
+    "ws": "lab",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [
+     "ws-lab"
+    ],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 1025,
+    "hash": "#lab",
+    "states": [
+     "empty: No closed paper fills in the 30D range. Not enough data for returns, w",
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 9748,
+    "LayoutCount": 1904,
+    "JSHeapUsedSize": 53198404
+   }
+  },
+  "d:lab/performance": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "A \"Performance\" -> no visible change",
+    "ERR click #118: location is not defined",
+    "A \"Outcomes\" -> changed (#lab/outcomes)",
+    "ERR click #119: location is not defined",
+    "A \"Backtest\" -> changed (#lab/backtest)",
+    "ERR click #120: location is not defined",
+    "A \"Stress\" -> changed (#lab/stress)",
+    "ERR click #121: location is not defined",
+    "A \"Sessions\" -> changed (#lab/sessions)",
+    "ERR click #122: location is not defined",
+    "ERR click #123: locator.click: Timeout 2000ms exceeded."
+   ],
+   "posts": [],
+   "info": {
+    "ws": "lab",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [
+     "ws-lab"
+    ],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 1025,
+    "hash": "#lab/performance",
+    "states": [
+     "empty: No closed paper fills in the 30D range. Not enough data for returns, w",
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 8878,
+    "LayoutCount": 1941,
+    "JSHeapUsedSize": 21865528
+   }
+  },
+  "d:lab/outcomes": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "A \"Performance\" -> changed (#lab/performance)",
+    "ERR click #118: location is not defined",
+    "A \"Outcomes\" -> changed (#lab/outcomes)",
+    "ERR click #119: location is not defined",
+    "A \"Backtest\" -> changed (#lab/backtest)",
+    "ERR click #120: location is not defined",
+    "A \"Stress\" -> changed (#lab/stress)",
+    "ERR click #121: location is not defined",
+    "A \"Sessions\" -> changed (#lab/sessions)",
+    "ERR click #122: location is not defined",
+    "ERR click #123: locator.click: Timeout 2000ms exceeded."
+   ],
+   "posts": [],
+   "info": {
+    "ws": "lab",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [
+     "ws-lab"
+    ],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 1424,
+    "hash": "#lab/outcomes",
+    "states": [
+     "empty: No closed paper fills in the 30D range.",
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 9063,
+    "LayoutCount": 1971,
+    "JSHeapUsedSize": 55459592
+   }
+  },
+  "d:lab/backtest": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "A \"Performance\" -> changed (#lab/performance)",
+    "ERR click #118: location is not defined",
+    "A \"Outcomes\" -> changed (#lab/outcomes)",
+    "ERR click #119: location is not defined",
+    "A \"Backtest\" -> changed (#lab/backtest)",
+    "ERR click #120: location is not defined",
+    "A \"Stress\" -> changed (#lab/stress)",
+    "ERR click #121: location is not defined",
+    "A \"Sessions\" -> changed (#lab/sessions)",
+    "ERR click #122: location is not defined",
+    "ERR click #123: locator.click: Timeout 2000ms exceeded."
+   ],
+   "posts": [],
+   "info": {
+    "ws": "lab",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [
+     "ws-lab"
+    ],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 1113,
+    "hash": "#lab/backtest",
+    "states": [
+     "empty: No walk-forward evaluations yet.",
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 8988,
+    "LayoutCount": 2002,
+    "JSHeapUsedSize": 56599748
+   }
+  },
+  "d:lab/validation": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "A \"Performance\" -> changed (#lab/performance)",
+    "ERR click #118: location is not defined",
+    "A \"Outcomes\" -> changed (#lab/outcomes)",
+    "ERR click #119: location is not defined",
+    "A \"Backtest\" -> changed (#lab/backtest)",
+    "ERR click #120: location is not defined",
+    "A \"Stress\" -> changed (#lab/stress)",
+    "ERR click #121: location is not defined",
+    "A \"Sessions\" -> changed (#lab/sessions)",
+    "ERR click #122: location is not defined",
+    "ERR click #123: locator.click: Timeout 2000ms exceeded."
+   ],
+   "posts": [],
+   "info": {
+    "ws": "lab",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [
+     "ws-lab"
+    ],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 1025,
+    "hash": "#lab/validation",
+    "states": [
+     "empty: No closed paper fills in the 30D range. Not enough data for returns, w",
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 8880,
+    "LayoutCount": 2036,
+    "JSHeapUsedSize": 59547144
+   }
+  },
+  "d:lab/stress": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "A \"Performance\" -> changed (#lab/performance)",
+    "ERR click #118: location is not defined",
+    "A \"Outcomes\" -> changed (#lab/outcomes)",
+    "ERR click #119: location is not defined",
+    "A \"Backtest\" -> changed (#lab/backtest)",
+    "ERR click #120: location is not defined",
+    "A \"Stress\" -> changed (#lab/stress)",
+    "ERR click #121: location is not defined",
+    "A \"Sessions\" -> changed (#lab/sessions)",
+    "ERR click #122: location is not defined",
+    "ERR click #123: locator.click: Timeout 2000ms exceeded."
+   ],
+   "posts": [],
+   "info": {
+    "ws": "lab",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [
+     "ws-lab"
+    ],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 1027,
+    "hash": "#lab/stress",
+    "states": [
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 8994,
+    "LayoutCount": 2066,
+    "JSHeapUsedSize": 58273080
+   }
+  },
+  "d:lab/sessions": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "A \"Performance\" -> changed (#lab/performance)",
+    "ERR click #118: location is not defined",
+    "A \"Outcomes\" -> changed (#lab/outcomes)",
+    "ERR click #119: location is not defined",
+    "A \"Backtest\" -> changed (#lab/backtest)",
+    "ERR click #120: location is not defined",
+    "A \"Stress\" -> changed (#lab/stress)",
+    "ERR click #121: location is not defined",
+    "A \"Sessions\" -> changed (#lab/sessions)",
+    "ERR click #122: location is not defined",
+    "ERR click #123: locator.click: Timeout 2000ms exceeded."
+   ],
+   "posts": [],
+   "info": {
+    "ws": "lab",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [
+     "ws-lab"
+    ],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 1064,
+    "hash": "#lab/sessions",
+    "states": [
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 8803,
+    "LayoutCount": 2095,
+    "JSHeapUsedSize": 53858272
+   }
+  },
+  "d:lab/reports": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "A \"Performance\" -> changed (#lab/performance)",
+    "ERR click #118: location is not defined",
+    "A \"Outcomes\" -> changed (#lab/outcomes)",
+    "ERR click #119: location is not defined",
+    "A \"Backtest\" -> changed (#lab/backtest)",
+    "ERR click #120: location is not defined",
+    "A \"Stress\" -> changed (#lab/stress)",
+    "ERR click #121: location is not defined",
+    "A \"Sessions\" -> changed (#lab/sessions)",
+    "ERR click #122: location is not defined",
+    "ERR click #123: locator.click: Timeout 2000ms exceeded."
+   ],
+   "posts": [],
+   "info": {
+    "ws": "lab",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [
+     "ws-lab"
+    ],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 1025,
+    "hash": "#lab/reports",
+    "states": [
+     "empty: No closed paper fills in the 30D range. Not enough data for returns, w",
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 8880,
+    "LayoutCount": 2129,
+    "JSHeapUsedSize": 63924432
+   }
+  },
+  "d:settings": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "BUTTON \"Upstox & Market Data\" -> changed (#upstox)",
+    "BUTTON \"AI Providers & Engine\" -> changed (#providers)",
+    "BUTTON \"Risk & Costs\" -> changed (#risk)",
+    "BUTTON \"Notifications\" -> changed (#notifications)",
+    "BUTTON \"System, Recovery & Preferences\" -> no visible change",
+    "ERR click #4: location is not defined",
+    "ERR click #359: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #360: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #361: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #362: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"All agents\nMain Brain\nMomentum\nNews\nFund\" -> no visible change",
+    "ERR click #363: location is not defined",
+    "ERR click #364: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #420: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"Dark\nLight\" -> changed (#settings)",
+    "ERR click #421: location is not defined",
+    "SELECT \"Compact\nStandard\nComfortable\" -> no visible change",
+    "ERR click #422: location is not defined",
+    "ERR click #423: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"1m\n5m\n15m\n30m\" -> no visible change",
+    "ERR click #424: location is not defined",
+    "SELECT \"Candles\nBars\nLine\nArea\" -> no visible change",
+    "ERR click #425: location is not defined",
+    "ERR click #426: locator.click: Timeout 2000ms exceeded.",
+    "BUTTON \"Load defaults\" -> changed (#settings)",
+    "ERR click #429: location is not defined",
+    "BUTTON \"Save & apply\" -> changed (#settings)",
+    "ERR click #430: location is not defined",
+    "SKIP(destructive) BUTTON \"Export settings\"",
+    "SKIP(destructive) BUTTON \"Import settings\"",
+    "SUMMARY \"Configuration history\" -> changed (#settings)",
+    "ERR click #433: location is not defined",
+    "SUMMARY \"Integrations\" -> changed (#settings)",
+    "ERR click #434: location is not defined",
+    "A \"Upstox market data\" -> changed (#upstox)",
+    "A \"AI integrations\" -> changed (#providers)",
+    "A \"Autonomous engine\" -> changed (#engine)",
+    "A \"Corporate Intelligence\" -> changed (#intelligence-settings)"
+   ],
+   "posts": [
+    "PUT /api/preferences"
+   ],
+   "info": {
+    "ws": "settings",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 4273,
+    "hash": "#settings",
+    "states": [
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 9404,
+    "LayoutCount": 2168,
+    "JSHeapUsedSize": 11898504
+   }
+  },
+  "d:settings/general": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "BUTTON \"Upstox & Market Data\" -> changed (#upstox)",
+    "BUTTON \"AI Providers & Engine\" -> changed (#providers)",
+    "BUTTON \"Risk & Costs\" -> changed (#risk)",
+    "BUTTON \"Notifications\" -> changed (#notifications)",
+    "BUTTON \"System, Recovery & Preferences\" -> changed (#settings)",
+    "ERR click #4: location is not defined",
+    "ERR click #392: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #393: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #394: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #395: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"All agents\nMain Brain\nMomentum\nNews\nFund\" -> no visible change",
+    "ERR click #396: location is not defined",
+    "ERR click #397: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #453: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"Dark\nLight\" -> changed (#settings)",
+    "ERR click #454: location is not defined",
+    "SELECT \"Compact\nStandard\nComfortable\" -> no visible change",
+    "ERR click #455: location is not defined",
+    "ERR click #456: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"1m\n5m\n15m\n30m\" -> no visible change",
+    "ERR click #457: location is not defined",
+    "SELECT \"Candles\nBars\nLine\nArea\" -> no visible change",
+    "ERR click #458: location is not defined",
+    "ERR click #459: locator.click: Timeout 2000ms exceeded.",
+    "BUTTON \"Load defaults\" -> changed (#settings)",
+    "ERR click #462: location is not defined",
+    "SKIP(destructive) BUTTON \"Export settings\"",
+    "SKIP(destructive) BUTTON \"Import settings\"",
+    "SUMMARY \"Configuration history\" -> changed (#settings)",
+    "ERR click #466: location is not defined",
+    "SUMMARY \"Integrations\" -> changed (#settings)",
+    "ERR click #467: location is not defined",
+    "ERR click #472: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #474: locator.click: Timeout 2000ms exceeded."
+   ],
+   "posts": [],
+   "info": {
+    "ws": "settings",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 4410,
+    "hash": "#settings/general",
+    "states": [
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 10890,
+    "LayoutCount": 2331,
+    "JSHeapUsedSize": 23005764
+   }
+  },
+  "d:settings/appearance": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "BUTTON \"Upstox & Market Data\" -> changed (#upstox)",
+    "BUTTON \"AI Providers & Engine\" -> changed (#providers)",
+    "BUTTON \"Risk & Costs\" -> changed (#risk)",
+    "BUTTON \"Notifications\" -> changed (#notifications)",
+    "BUTTON \"System, Recovery & Preferences\" -> changed (#settings)",
+    "ERR click #4: location is not defined",
+    "ERR click #392: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #393: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #394: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #395: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"All agents\nMain Brain\nMomentum\nNews\nFund\" -> no visible change",
+    "ERR click #396: location is not defined",
+    "ERR click #397: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #453: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"Dark\nLight\" -> changed (#settings)",
+    "ERR click #454: location is not defined",
+    "SELECT \"Compact\nStandard\nComfortable\" -> no visible change",
+    "ERR click #455: location is not defined",
+    "ERR click #456: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"1m\n5m\n15m\n30m\" -> no visible change",
+    "ERR click #457: location is not defined",
+    "SELECT \"Candles\nBars\nLine\nArea\" -> no visible change",
+    "ERR click #458: location is not defined",
+    "ERR click #459: locator.click: Timeout 2000ms exceeded.",
+    "BUTTON \"Load defaults\" -> changed (#settings)",
+    "ERR click #462: location is not defined",
+    "SKIP(destructive) BUTTON \"Export settings\"",
+    "SKIP(destructive) BUTTON \"Import settings\"",
+    "SUMMARY \"Configuration history\" -> changed (#settings)",
+    "ERR click #466: location is not defined",
+    "SUMMARY \"Integrations\" -> changed (#settings)",
+    "ERR click #467: location is not defined",
+    "A \"Upstox market data\" -> changed (#upstox)",
+    "A \"AI integrations\" -> changed (#providers)",
+    "A \"Autonomous engine\" -> changed (#engine)",
+    "A \"Corporate Intelligence\" -> changed (#intelligence-settings)",
+    "ERR click #472: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #474: locator.click: Timeout 2000ms exceeded."
+   ],
+   "posts": [],
+   "info": {
+    "ws": "settings",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 4305,
+    "hash": "#settings/appearance",
+    "states": [
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 10922,
+    "LayoutCount": 2461,
+    "JSHeapUsedSize": 20664180
+   }
+  },
+  "d:settings/market-data": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "BUTTON \"Upstox & Market Data\" -> changed (#upstox)",
+    "BUTTON \"AI Providers & Engine\" -> changed (#providers)",
+    "BUTTON \"Risk & Costs\" -> changed (#risk)",
+    "BUTTON \"Notifications\" -> changed (#notifications)",
+    "BUTTON \"System, Recovery & Preferences\" -> changed (#settings)",
+    "ERR click #4: location is not defined",
+    "ERR click #392: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #393: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #394: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #395: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"All agents\nMain Brain\nMomentum\nNews\nFund\" -> no visible change",
+    "ERR click #396: location is not defined",
+    "ERR click #397: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #453: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"Dark\nLight\" -> changed (#settings)",
+    "ERR click #454: location is not defined",
+    "SELECT \"Compact\nStandard\nComfortable\" -> no visible change",
+    "ERR click #455: location is not defined",
+    "ERR click #456: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"1m\n5m\n15m\n30m\" -> no visible change",
+    "ERR click #457: location is not defined",
+    "SELECT \"Candles\nBars\nLine\nArea\" -> no visible change",
+    "ERR click #458: location is not defined",
+    "ERR click #459: locator.click: Timeout 2000ms exceeded.",
+    "BUTTON \"Load defaults\" -> changed (#settings)",
+    "ERR click #462: location is not defined",
+    "SKIP(destructive) BUTTON \"Export settings\"",
+    "SKIP(destructive) BUTTON \"Import settings\"",
+    "SUMMARY \"Configuration history\" -> changed (#settings)",
+    "ERR click #466: location is not defined",
+    "SUMMARY \"Integrations\" -> changed (#settings)",
+    "ERR click #467: location is not defined",
+    "ERR click #472: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #474: locator.click: Timeout 2000ms exceeded."
+   ],
+   "posts": [],
+   "info": {
+    "ws": "settings",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 2044,
+    "hash": "#settings/market-data",
+    "states": [
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 11145,
+    "LayoutCount": 2631,
+    "JSHeapUsedSize": 41691884
+   }
+  },
+  "d:settings/trading-risk": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "BUTTON \"Upstox & Market Data\" -> changed (#upstox)",
+    "BUTTON \"AI Providers & Engine\" -> changed (#providers)",
+    "BUTTON \"Risk & Costs\" -> changed (#risk)",
+    "BUTTON \"Notifications\" -> changed (#notifications)",
+    "BUTTON \"System, Recovery & Preferences\" -> changed (#settings)",
+    "ERR click #4: location is not defined",
+    "ERR click #392: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #393: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #394: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #395: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"All agents\nMain Brain\nMomentum\nNews\nFund\" -> no visible change",
+    "ERR click #396: location is not defined",
+    "ERR click #397: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #453: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"Dark\nLight\" -> changed (#settings)",
+    "ERR click #454: location is not defined",
+    "SELECT \"Compact\nStandard\nComfortable\" -> no visible change",
+    "ERR click #455: location is not defined",
+    "ERR click #456: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"1m\n5m\n15m\n30m\" -> no visible change",
+    "ERR click #457: location is not defined",
+    "SELECT \"Candles\nBars\nLine\nArea\" -> no visible change",
+    "ERR click #458: location is not defined",
+    "ERR click #459: locator.click: Timeout 2000ms exceeded.",
+    "BUTTON \"Load defaults\" -> changed (#settings)",
+    "ERR click #462: location is not defined",
+    "SKIP(destructive) BUTTON \"Export settings\"",
+    "SKIP(destructive) BUTTON \"Import settings\"",
+    "SUMMARY \"Configuration history\" -> changed (#settings)",
+    "ERR click #466: location is not defined",
+    "SUMMARY \"Integrations\" -> changed (#settings)",
+    "ERR click #467: location is not defined",
+    "A \"Upstox market data\" -> changed (#upstox)"
+   ],
+   "posts": [],
+   "info": {
+    "ws": "settings",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 1233,
+    "hash": "#settings/trading-risk",
+    "states": [
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 11004,
+    "LayoutCount": 2740,
+    "JSHeapUsedSize": 14074408
+   }
+  },
+  "d:settings/research": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "BUTTON \"Upstox & Market Data\" -> changed (#upstox)",
+    "BUTTON \"AI Providers & Engine\" -> changed (#providers)",
+    "BUTTON \"Risk & Costs\" -> changed (#risk)",
+    "BUTTON \"Notifications\" -> changed (#notifications)",
+    "BUTTON \"System, Recovery & Preferences\" -> changed (#settings)",
+    "ERR click #4: location is not defined",
+    "ERR click #392: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #393: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #394: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #395: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"All agents\nMain Brain\nMomentum\nNews\nFund\" -> no visible change",
+    "ERR click #396: location is not defined",
+    "ERR click #397: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #453: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"Dark\nLight\" -> changed (#settings)",
+    "ERR click #454: location is not defined",
+    "SELECT \"Compact\nStandard\nComfortable\" -> no visible change",
+    "ERR click #455: location is not defined",
+    "ERR click #456: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"1m\n5m\n15m\n30m\" -> no visible change",
+    "ERR click #457: location is not defined",
+    "SELECT \"Candles\nBars\nLine\nArea\" -> no visible change",
+    "ERR click #458: location is not defined",
+    "ERR click #459: locator.click: Timeout 2000ms exceeded.",
+    "BUTTON \"Load defaults\" -> changed (#settings)",
+    "ERR click #462: location is not defined",
+    "SKIP(destructive) BUTTON \"Export settings\"",
+    "SKIP(destructive) BUTTON \"Import settings\"",
+    "SUMMARY \"Configuration history\" -> changed (#settings)",
+    "ERR click #466: location is not defined",
+    "SUMMARY \"Integrations\" -> changed (#settings)",
+    "ERR click #467: location is not defined",
+    "ERR click #472: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #474: locator.click: Timeout 2000ms exceeded."
+   ],
+   "posts": [],
+   "info": {
+    "ws": "settings",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 4363,
+    "hash": "#settings/research",
+    "states": [
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 11065,
+    "LayoutCount": 2845,
+    "JSHeapUsedSize": 34303492
+   }
+  },
+  "d:settings/ai-providers": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "BUTTON \"Upstox & Market Data\" -> changed (#upstox)",
+    "BUTTON \"AI Providers & Engine\" -> changed (#providers)",
+    "BUTTON \"Risk & Costs\" -> changed (#risk)",
+    "BUTTON \"Notifications\" -> changed (#notifications)",
+    "BUTTON \"System, Recovery & Preferences\" -> changed (#settings)",
+    "ERR click #4: location is not defined",
+    "ERR click #392: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #393: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #394: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #395: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"All agents\nMain Brain\nMomentum\nNews\nFund\" -> no visible change",
+    "ERR click #396: location is not defined",
+    "ERR click #397: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #453: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"Dark\nLight\" -> changed (#settings)",
+    "ERR click #454: location is not defined",
+    "SELECT \"Compact\nStandard\nComfortable\" -> no visible change",
+    "ERR click #455: location is not defined",
+    "ERR click #456: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"1m\n5m\n15m\n30m\" -> no visible change",
+    "ERR click #457: location is not defined",
+    "SELECT \"Candles\nBars\nLine\nArea\" -> no visible change",
+    "ERR click #458: location is not defined",
+    "ERR click #459: locator.click: Timeout 2000ms exceeded.",
+    "BUTTON \"Load defaults\" -> changed (#settings)",
+    "ERR click #462: location is not defined",
+    "SKIP(destructive) BUTTON \"Export settings\"",
+    "SKIP(destructive) BUTTON \"Import settings\"",
+    "SUMMARY \"Configuration history\" -> changed (#settings)",
+    "ERR click #466: location is not defined",
+    "SUMMARY \"Integrations\" -> changed (#settings)",
+    "ERR click #467: location is not defined",
+    "A \"Upstox market data\" -> changed (#upstox)"
+   ],
+   "posts": [],
+   "info": {
+    "ws": "settings",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 4363,
+    "hash": "#settings/ai-providers",
+    "states": [
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 11425,
+    "LayoutCount": 2952,
+    "JSHeapUsedSize": 23142208
+   }
+  },
+  "d:settings/notifications": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "BUTTON \"Upstox & Market Data\" -> changed (#upstox)",
+    "BUTTON \"AI Providers & Engine\" -> changed (#providers)",
+    "BUTTON \"Risk & Costs\" -> changed (#risk)",
+    "BUTTON \"Notifications\" -> changed (#notifications)",
+    "BUTTON \"System, Recovery & Preferences\" -> changed (#settings)",
+    "ERR click #4: location is not defined",
+    "ERR click #392: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #393: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #394: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #395: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"All agents\nMain Brain\nMomentum\nNews\nFund\" -> no visible change",
+    "ERR click #396: location is not defined",
+    "ERR click #397: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #453: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"Dark\nLight\" -> changed (#settings)",
+    "ERR click #454: location is not defined",
+    "SELECT \"Compact\nStandard\nComfortable\" -> no visible change",
+    "ERR click #455: location is not defined",
+    "ERR click #456: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"1m\n5m\n15m\n30m\" -> no visible change",
+    "ERR click #457: location is not defined",
+    "SELECT \"Candles\nBars\nLine\nArea\" -> no visible change",
+    "ERR click #458: location is not defined",
+    "ERR click #459: locator.click: Timeout 2000ms exceeded.",
+    "BUTTON \"Load defaults\" -> changed (#settings)",
+    "ERR click #462: location is not defined",
+    "SKIP(destructive) BUTTON \"Export settings\"",
+    "SKIP(destructive) BUTTON \"Import settings\"",
+    "SUMMARY \"Configuration history\" -> changed (#settings)",
+    "ERR click #466: location is not defined",
+    "SUMMARY \"Integrations\" -> changed (#settings)",
+    "ERR click #467: location is not defined",
+    "ERR click #472: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #474: locator.click: Timeout 2000ms exceeded."
+   ],
+   "posts": [],
+   "info": {
+    "ws": "settings",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 1328,
+    "hash": "#settings/notifications",
+    "states": [
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 10644,
+    "LayoutCount": 3060,
+    "JSHeapUsedSize": 28892276
+   }
+  },
+  "d:settings/storage": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "BUTTON \"Upstox & Market Data\" -> changed (#upstox)",
+    "BUTTON \"AI Providers & Engine\" -> changed (#providers)",
+    "BUTTON \"Risk & Costs\" -> changed (#risk)",
+    "BUTTON \"Notifications\" -> changed (#notifications)",
+    "BUTTON \"System, Recovery & Preferences\" -> changed (#settings)",
+    "ERR click #4: location is not defined",
+    "ERR click #392: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #393: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #394: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #395: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"All agents\nMain Brain\nMomentum\nNews\nFund\" -> no visible change",
+    "ERR click #396: location is not defined",
+    "ERR click #397: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #453: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"Dark\nLight\" -> changed (#settings)",
+    "ERR click #454: location is not defined",
+    "SELECT \"Compact\nStandard\nComfortable\" -> no visible change",
+    "ERR click #455: location is not defined",
+    "ERR click #456: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"1m\n5m\n15m\n30m\" -> no visible change",
+    "ERR click #457: location is not defined",
+    "SELECT \"Candles\nBars\nLine\nArea\" -> no visible change",
+    "ERR click #458: location is not defined",
+    "ERR click #459: locator.click: Timeout 2000ms exceeded.",
+    "BUTTON \"Load defaults\" -> changed (#settings)",
+    "ERR click #462: location is not defined",
+    "SKIP(destructive) BUTTON \"Export settings\"",
+    "SKIP(destructive) BUTTON \"Import settings\"",
+    "SUMMARY \"Configuration history\" -> changed (#settings)",
+    "ERR click #466: location is not defined",
+    "SUMMARY \"Integrations\" -> changed (#settings)",
+    "ERR click #467: location is not defined",
+    "A \"Upstox market data\" -> changed (#upstox)",
+    "A \"AI integrations\" -> changed (#providers)",
+    "A \"Autonomous engine\" -> changed (#engine)",
+    "A \"Corporate Intelligence\" -> changed (#intelligence-settings)",
+    "ERR click #472: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #474: locator.click: Timeout 2000ms exceeded."
+   ],
+   "posts": [],
+   "info": {
+    "ws": "settings",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 4305,
+    "hash": "#settings/storage",
+    "states": [
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 11140,
+    "LayoutCount": 3167,
+    "JSHeapUsedSize": 36865992
+   }
+  },
+  "d:settings/security": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "BUTTON \"Upstox & Market Data\" -> changed (#upstox)",
+    "BUTTON \"AI Providers & Engine\" -> changed (#providers)",
+    "BUTTON \"Risk & Costs\" -> changed (#risk)",
+    "BUTTON \"Notifications\" -> changed (#notifications)",
+    "BUTTON \"System, Recovery & Preferences\" -> changed (#settings)",
+    "ERR click #4: location is not defined",
+    "ERR click #392: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #393: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #394: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #395: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"All agents\nMain Brain\nMomentum\nNews\nFund\" -> no visible change",
+    "ERR click #396: location is not defined",
+    "ERR click #397: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #453: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"Dark\nLight\" -> changed (#settings)",
+    "ERR click #454: location is not defined",
+    "SELECT \"Compact\nStandard\nComfortable\" -> no visible change",
+    "ERR click #455: location is not defined",
+    "ERR click #456: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"1m\n5m\n15m\n30m\" -> no visible change",
+    "ERR click #457: location is not defined",
+    "SELECT \"Candles\nBars\nLine\nArea\" -> no visible change",
+    "ERR click #458: location is not defined",
+    "ERR click #459: locator.click: Timeout 2000ms exceeded.",
+    "BUTTON \"Load defaults\" -> changed (#settings)",
+    "ERR click #462: location is not defined",
+    "SKIP(destructive) BUTTON \"Export settings\"",
+    "SKIP(destructive) BUTTON \"Import settings\"",
+    "SUMMARY \"Configuration history\" -> changed (#settings)",
+    "ERR click #466: location is not defined",
+    "SUMMARY \"Integrations\" -> changed (#settings)",
+    "ERR click #467: location is not defined",
+    "ERR click #472: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #474: locator.click: Timeout 2000ms exceeded."
+   ],
+   "posts": [],
+   "info": {
+    "ws": "settings",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 4423,
+    "hash": "#settings/security",
+    "states": [
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 10927,
+    "LayoutCount": 3328,
+    "JSHeapUsedSize": 30582452
+   }
+  },
+  "d:settings/diagnostics": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "BUTTON \"Upstox & Market Data\" -> changed (#upstox)",
+    "BUTTON \"AI Providers & Engine\" -> changed (#providers)",
+    "BUTTON \"Risk & Costs\" -> changed (#risk)",
+    "BUTTON \"Notifications\" -> changed (#notifications)",
+    "BUTTON \"System, Recovery & Preferences\" -> changed (#settings)",
+    "ERR click #4: location is not defined",
+    "ERR click #392: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #393: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #394: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #395: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"All agents\nMain Brain\nMomentum\nNews\nFund\" -> no visible change",
+    "ERR click #396: location is not defined",
+    "ERR click #397: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #453: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #454: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"Dark\nLight\" -> changed (#settings)",
+    "ERR click #479: location is not defined",
+    "SELECT \"Compact\nStandard\nComfortable\" -> no visible change",
+    "ERR click #480: location is not defined",
+    "ERR click #481: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"1m\n5m\n15m\n30m\" -> no visible change",
+    "ERR click #482: location is not defined",
+    "SELECT \"Candles\nBars\nLine\nArea\" -> no visible change",
+    "ERR click #483: location is not defined",
+    "ERR click #484: locator.click: Timeout 2000ms exceeded.",
+    "BUTTON \"Load defaults\" -> changed (#settings)",
+    "ERR click #487: location is not defined",
+    "SKIP(destructive) BUTTON \"Export settings\"",
+    "SKIP(destructive) BUTTON \"Import settings\"",
+    "SUMMARY \"Configuration history\" -> changed (#settings)",
+    "ERR click #491: location is not defined",
+    "SUMMARY \"Integrations\" -> changed (#settings)",
+    "ERR click #492: location is not defined",
+    "A \"Upstox market data\" -> changed (#upstox)",
+    "A \"AI integrations\" -> changed (#providers)",
+    "A \"Autonomous engine\" -> changed (#engine)",
+    "A \"Corporate Intelligence\" -> changed (#intelligence-settings)",
+    "ERR click #497: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #499: locator.click: Timeout 2000ms exceeded."
+   ],
+   "posts": [],
+   "info": {
+    "ws": "settings",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 6002,
+    "hash": "#settings/diagnostics",
+    "states": [
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 11590,
+    "LayoutCount": 3477,
+    "JSHeapUsedSize": 18355496
+   }
+  },
+  "d:terminal": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "BUTTON \"Chart & Execution\" -> changed (#chart)",
+    "BUTTON \"Market Scanner\" -> changed (#scanner)",
+    "BUTTON \"Session Controls\" -> changed (#session)",
+    "BUTTON \"INFY · NSE ▾\" -> changed (#terminal)",
+    "ERR click #133: location is not defined",
+    "BUTTON \"INFY · NSE\nInfosys\" -> changed (#terminal)",
+    "ERR click #134: location is not defined",
+    "BUTTON \"Global search\" -> changed (#terminal)",
+    "ERR click #139: location is not defined",
+    "ERR click #140: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #141: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #142: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #143: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #144: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"Candles\nOHLC bars\nLine\nArea\" -> no visible change",
+    "ERR click #145: location is not defined",
+    "SELECT \"1D\n2D\n5D\n7D\n1M\n3M\n6M\nYTD\n1Y\n3Y\n5Y\nMAX\nCu\" -> no visible change",
+    "ERR click #146: location is not defined",
+    "ERR click #147: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #148: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #162: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #163: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #164: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #165: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #166: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #167: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #168: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #169: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #170: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #171: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #181: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"NSE\nBSE\" -> no visible change",
+    "ERR click #182: location is not defined",
+    "SELECT \"Buy\nClose long\" -> no visible change",
+    "ERR click #183: location is not defined",
+    "ERR click #184: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #186: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #195: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #196: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #197: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"BUY\nSELL\" -> no visible change",
+    "ERR click #198: location is not defined",
+    "ERR click #199: locator.click: Timeout 2000ms exceeded."
+   ],
+   "posts": [],
+   "info": {
+    "ws": "terminal",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [],
+    "wide": [],
+    "canv": [
+     {
+      "w": 1056,
+      "h": 446
+     },
+     {
+      "w": 1056,
+      "h": 446
+     },
+     {
+      "w": 64,
+      "h": 446
+     },
+     {
+      "w": 64,
+      "h": 446
+     },
+     {
+      "w": 1056,
+      "h": 28
+     },
+     {
+      "w": 1056,
+      "h": 28
+     },
+     {
+      "w": 64,
+      "h": 28
+     }
+    ],
+    "svgs": 0,
+    "text": 2497,
+    "hash": "#terminal",
+    "states": [
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 10891,
+    "LayoutCount": 3665,
+    "JSHeapUsedSize": 14446316
+   }
+  },
+  "d:overview": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "ERR click #131: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #132: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #133: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #134: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #135: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #136: locator.click: Timeout 2000ms exceeded."
+   ],
+   "posts": [],
+   "info": {
+    "ws": "overview",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 1466,
+    "hash": "#overview",
+    "states": [
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 11346,
+    "LayoutCount": 3858,
+    "JSHeapUsedSize": 29103392
+   }
+  },
+  "d:scanner": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "ERR click #0: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #1: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #2: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"NSE\nBSE\" -> no visible change",
+    "ERR click #186: location is not defined",
+    "SELECT \"Buy\nClose long\" -> no visible change",
+    "ERR click #187: location is not defined",
+    "ERR click #188: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #191: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #196: locator.click: Timeout 2000ms exceeded."
+   ],
+   "posts": [],
+   "info": {
+    "ws": "terminal",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 2035,
+    "hash": "#scanner",
+    "states": [
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 11529,
+    "LayoutCount": 3888,
+    "JSHeapUsedSize": 21377532
+   }
+  },
+  "d:session": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "ERR click #0: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #1: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #2: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #357: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #358: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #359: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #360: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"15 minutes\n30 minutes\n1 hour\n2 hours\n3 h\" -> no visible change",
+    "ERR click #361: location is not defined",
+    "SELECT \"Monitor only\nAutonomous paper\" -> changed (#session)",
+    "ERR click #362: location is not defined",
+    "ERR click #363: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #364: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"Verified momentum\" -> no visible change",
+    "ERR click #365: location is not defined",
+    "SELECT \"Require manual position review\nPause ent\" -> no visible change",
+    "ERR click #366: location is not defined",
+    "ERR click #367: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #369: locator.click: Timeout 2000ms exceeded."
+   ],
+   "posts": [],
+   "info": {
+    "ws": "terminal",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 3481,
+    "hash": "#session",
+    "states": [
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 11508,
+    "LayoutCount": 3925,
+    "JSHeapUsedSize": 24262280
+   }
+  },
+  "d:ai-center": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "ERR click #0: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #1: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #2: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #268: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #269: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #270: locator.click: Timeout 2000ms exceeded.",
+    "SKIP(destructive) SELECT \"All\nImportant\nWarnings\nCritical\"",
+    "SELECT \"All categories\nMarket scanning\nFiltering\" -> changed (#ai-center)",
+    "ERR click #272: location is not defined",
+    "ERR click #273: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #274: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #275: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #276: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #277: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"Current / latest\n2026-12-10 · Completed \" -> changed (#ai-center)",
+    "ERR click #278: location is not defined"
+   ],
+   "posts": [],
+   "info": {
+    "ws": "ai-center",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 11957,
+    "hash": "#ai-center",
+    "states": [
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 13683,
+    "LayoutCount": 4089,
+    "JSHeapUsedSize": 15815356
+   }
+  },
+  "d:agents": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "ERR click #0: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #1: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #2: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #223: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #224: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #225: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #226: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #227: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #228: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #229: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #230: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #231: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #232: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #233: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #234: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #235: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #236: locator.click: Timeout 2000ms exceeded."
+   ],
+   "posts": [],
+   "info": {
+    "ws": "ai-center",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 1430,
+    "hash": "#agents",
+    "states": [
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 11911,
+    "LayoutCount": 4177,
+    "JSHeapUsedSize": 45150468
+   }
+  },
+  "d:ai-router": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "ERR click #0: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #1: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #2: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #401: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #425: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"Free only\nBalanced\nBest quality\" -> no visible change",
+    "ERR click #426: location is not defined",
+    "ERR click #427: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #428: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #429: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #430: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #432: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #433: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #434: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #436: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #439: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #442: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #445: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #448: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"Automatic selection\" -> no visible change",
+    "ERR click #451: location is not defined",
+    "ERR click #456: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"Google Gemini\nGroq\nOpenRouter\nOllama\nOpe\" -> no visible change",
+    "ERR click #457: location is not defined",
+    "ERR click #458: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"Unverified\nVerified free or local\nPaid\" -> no visible change",
+    "ERR click #459: location is not defined",
+    "ERR click #460: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #461: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #462: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #463: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #464: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #465: locator.click: Timeout 2000ms exceeded.",
+    "SKIP(destructive) BUTTON \"Reset cooldowns\"",
+    "ERR click #467: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #468: locator.click: Timeout 2000ms exceeded."
+   ],
+   "posts": [],
+   "info": {
+    "ws": "ai-center",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 3019,
+    "hash": "#ai-router",
+    "states": [
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 11983,
+    "LayoutCount": 4231,
+    "JSHeapUsedSize": 30367580
+   }
+  },
+  "d:usage": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "ERR click #0: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #1: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #2: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #401: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #425: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"Free only\nBalanced\nBest quality\" -> no visible change",
+    "ERR click #426: location is not defined",
+    "ERR click #427: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #428: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #429: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #430: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #432: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #433: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #434: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #436: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #439: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #442: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #445: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #448: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"Automatic selection\" -> no visible change",
+    "ERR click #451: location is not defined",
+    "ERR click #456: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"Google Gemini\nGroq\nOpenRouter\nOllama\nOpe\" -> no visible change",
+    "ERR click #457: location is not defined",
+    "ERR click #458: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"Unverified\nVerified free or local\nPaid\" -> no visible change",
+    "ERR click #459: location is not defined",
+    "ERR click #460: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #461: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #462: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #463: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #464: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #465: locator.click: Timeout 2000ms exceeded.",
+    "SKIP(destructive) BUTTON \"Reset cooldowns\"",
+    "ERR click #467: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #468: locator.click: Timeout 2000ms exceeded."
+   ],
+   "posts": [],
+   "info": {
+    "ws": "ai-center",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 3019,
+    "hash": "#usage",
+    "states": [
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 12363,
+    "LayoutCount": 4324,
+    "JSHeapUsedSize": 35246456
+   }
+  },
+  "d:monitor": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "ERR click #0: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #1: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #2: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #268: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #269: locator.click: Timeout 2000ms exceeded."
+   ],
+   "posts": [],
+   "info": {
+    "ws": "ai-center",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 1056,
+    "hash": "#monitor",
+    "states": [
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 12126,
+    "LayoutCount": 4418,
+    "JSHeapUsedSize": 32637296
+   }
+  },
+  "d:research-studio": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "ERR click #0: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #1: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #2: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #3: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"Automatic\nLive market research\nAfter-mar\" -> no visible change",
+    "ERR click #371: location is not defined",
+    "SELECT \"Live\nBalanced\nDeep research\" -> no visible change",
+    "ERR click #372: location is not defined",
+    "ERR click #373: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #374: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #378: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"NSE and BSE\nNSE\nBSE\" -> no visible change",
+    "ERR click #379: location is not defined",
+    "ERR click #380: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"Current / latest\nBSE:SYN2755 · Blocked ·\" -> no visible change",
+    "ERR click #381: location is not defined",
+    "SELECT \"NSE\nBSE\" -> changed (#research-studio)",
+    "ERR click #383: location is not defined",
+    "SKIP(destructive) BUTTON \"Import report\""
+   ],
+   "posts": [],
+   "info": {
+    "ws": "research-studio",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 4506,
+    "hash": "#research-studio",
+    "states": [
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 12591,
+    "LayoutCount": 4476,
+    "JSHeapUsedSize": 15310704
+   }
+  },
+  "d:buddy": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "ERR click #0: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #1: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #2: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #3: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #385: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #386: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #387: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #390: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #391: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #392: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"Automatic\nQuick Answer\nSmart Research\nDe\" -> no visible change",
+    "ERR click #393: location is not defined",
+    "ERR click #394: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #395: locator.click: Timeout 2000ms exceeded."
+   ],
+   "posts": [],
+   "info": {
+    "ws": "research-studio",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 1337,
+    "hash": "#buddy",
+    "states": [
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 12531,
+    "LayoutCount": 4551,
+    "JSHeapUsedSize": 17455460
+   }
+  },
+  "d:investment": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "ERR click #0: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #1: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #2: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #3: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"New watchlist\" -> no visible change",
+    "ERR click #238: location is not defined",
+    "SELECT \"Manual\nStrategy\nAI shortlist\nIPO\nMultiba\" -> no visible change",
+    "ERR click #239: location is not defined",
+    "ERR click #240: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #244: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"Annual\nQuarterly\" -> no visible change",
+    "ERR click #245: location is not defined",
+    "ERR click #246: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"Upcoming\nOpen\nClosed\nListed\" -> no visible change",
+    "ERR click #247: location is not defined",
+    "SELECT \"All\nMainboard\nSME\" -> no visible change",
+    "ERR click #248: location is not defined",
+    "ERR click #249: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #253: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"3 months\n6 months\n1 year\n3 years\n5 years\" -> no visible change",
+    "ERR click #256: location is not defined",
+    "ERR click #257: locator.click: Timeout 2000ms exceeded."
+   ],
+   "posts": [],
+   "info": {
+    "ws": "research-studio",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 1886,
+    "hash": "#investment",
+    "states": [
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 12595,
+    "LayoutCount": 4597,
+    "JSHeapUsedSize": 26172964
+   }
+  },
+  "d:intelligence": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "ERR click #0: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #1: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #2: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #3: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #299: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #300: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #301: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #302: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #303: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #304: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #305: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #306: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #307: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #308: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #309: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #310: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #311: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #312: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"All categories\nCorporate announcements\nP\" -> changed (#intelligence)",
+    "ERR click #313: location is not defined",
+    "SELECT \"Unverified leak\nSuspected confidential d\" -> no visible change",
+    "ERR click #314: location is not defined",
+    "ERR click #315: locator.click: Timeout 2000ms exceeded.",
+    "SKIP(destructive) BUTTON \"Discard and clear hold\"",
+    "ERR click #317: locator.click: Timeout 2000ms exceeded."
+   ],
+   "posts": [],
+   "info": {
+    "ws": "research-studio",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 3533,
+    "hash": "#intelligence",
+    "states": [
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 12916,
+    "LayoutCount": 4651,
+    "JSHeapUsedSize": 24052268
+   }
+  },
+  "d:portfolio": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "ERR click #0: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #1: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #2: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #3: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #200: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #201: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #211: locator.click: Timeout 2000ms exceeded.",
+    "SKIP(destructive) SUMMARY \"Authorize a replacement\""
+   ],
+   "posts": [],
+   "info": {
+    "ws": "portfolio",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 1567,
+    "hash": "#portfolio",
+    "states": [
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 12903,
+    "LayoutCount": 4723,
+    "JSHeapUsedSize": 39161676
+   }
+  },
+  "d:performance": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "ERR click #0: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #1: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #2: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #3: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #206: locator.click: Timeout 2000ms exceeded.",
+    "SKIP(destructive) BUTTON \"Export journal\"",
+    "ERR click #208: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"Nifty −5%\nNifty −10%\nNifty −20%\nSector d\" -> no visible change",
+    "ERR click #209: location is not defined",
+    "ERR click #210: locator.click: Timeout 2000ms exceeded."
+   ],
+   "posts": [],
+   "info": {
+    "ws": "portfolio",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 1565,
+    "hash": "#performance",
+    "states": [
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 12904,
+    "LayoutCount": 4755,
+    "JSHeapUsedSize": 32176832
+   }
+  },
+  "d:holdings": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "ERR click #0: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #1: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #2: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #3: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #215: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #216: locator.click: Timeout 2000ms exceeded.",
+    "SKIP(destructive) SUMMARY \"Import CSV\"",
+    "ERR click #221: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"Broker holdings\nBroker positions\nAvailab\" -> no visible change",
+    "ERR click #222: location is not defined"
+   ],
+   "posts": [],
+   "info": {
+    "ws": "portfolio",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 1422,
+    "hash": "#holdings",
+    "states": [
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 12809,
+    "LayoutCount": 4789,
+    "JSHeapUsedSize": 37497948
+   }
+  },
+  "d:research": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "ERR click #0: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #1: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #2: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #3: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"SMA trend\nBuy & hold\" -> no visible change",
+    "ERR click #260: location is not defined",
+    "SELECT \"INFY\nICICIBANK\nRELIANCE\nHDFCBANK\nTCS\" -> no visible change",
+    "ERR click #261: location is not defined",
+    "ERR click #262: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"1m\n5m\n15m\n30m\" -> no visible change",
+    "ERR click #263: location is not defined",
+    "SELECT \"Delivery\nIntraday\" -> changed (#research)",
+    "ERR click #264: location is not defined",
+    "SELECT \"Current tariff\nDated tariff\nLegacy 0.035\" -> no visible change",
+    "ERR click #265: location is not defined",
+    "ERR click #266: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #267: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"walk-history\" -> no visible change",
+    "ERR click #268: location is not defined"
+   ],
+   "posts": [],
+   "info": {
+    "ws": "portfolio",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 1742,
+    "hash": "#research",
+    "states": [
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 12815,
+    "LayoutCount": 4820,
+    "JSHeapUsedSize": 22172500
+   }
+  },
+  "d:upstox": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "ERR click #0: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #1: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #2: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #3: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #4: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"Analytics Token\nStandard OAuth access to\" -> no visible change",
+    "ERR click #406: location is not defined",
+    "ERR click #407: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"NSE\nBSE\nBOTH\" -> no visible change",
+    "ERR click #408: location is not defined",
+    "ERR click #409: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #410: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #411: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #412: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #413: locator.click: Timeout 2000ms exceeded.",
+    "SKIP(destructive) BUTTON \"Disconnect\"",
+    "ERR click #415: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #416: locator.click: Timeout 2000ms exceeded."
+   ],
+   "posts": [],
+   "info": {
+    "ws": "settings",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 2163,
+    "hash": "#upstox",
+    "states": [
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 13074,
+    "LayoutCount": 4861,
+    "JSHeapUsedSize": 42551152
+   }
+  },
+  "d:providers": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "ERR click #0: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #1: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #2: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #3: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #4: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #323: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #324: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #325: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #326: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #327: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #328: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #329: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #330: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #331: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #332: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #333: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #334: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #335: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #336: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #337: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #338: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #339: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #340: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #341: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #342: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #343: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #344: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #345: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #346: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #347: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #348: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #349: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #350: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #351: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #352: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #353: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #354: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #355: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #356: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #357: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #358: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #422: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"OpenAI\nGoogle Gemini\nAnthropic Claude\nGr\" -> no visible change",
+    "ERR click #423: location is not defined",
+    "ERR click #424: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #425: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #426: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #427: locator.click: Timeout 2000ms exceeded.",
+    "SKIP(destructive) BUTTON \"Remove key\"",
+    "ERR click #473: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #474: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #475: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"OpenAI\nGoogle Gemini\nAnthropic Claude\nGr\" -> no visible change",
+    "ERR click #476: location is not defined",
+    "ERR click #477: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #479: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"Use default\nOpenAI\nGoogle Gemini\nAnthrop\" -> no visible change",
+    "ERR click #480: location is not defined",
+    "ERR click #485: locator.click: Timeout 2000ms exceeded."
+   ],
+   "posts": [],
+   "info": {
+    "ws": "settings",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 4483,
+    "hash": "#providers",
+    "states": [
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 13530,
+    "LayoutCount": 4919,
+    "JSHeapUsedSize": 27236472
+   }
+  },
+  "d:engine": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "ERR click #0: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #1: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #2: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #3: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #4: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #323: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #324: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #325: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #326: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #327: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #328: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #329: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #330: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #331: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #332: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #333: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #334: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #335: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #336: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #337: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #338: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #339: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #340: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #341: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #342: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #343: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #344: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #345: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #346: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #347: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #348: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #349: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #350: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #351: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #352: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #353: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #354: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #355: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #356: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #357: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #358: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #422: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"OpenAI\nGoogle Gemini\nAnthropic Claude\nGr\" -> no visible change",
+    "ERR click #423: location is not defined",
+    "ERR click #424: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #425: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #426: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #427: locator.click: Timeout 2000ms exceeded.",
+    "SKIP(destructive) BUTTON \"Remove key\"",
+    "ERR click #473: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #474: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #475: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"OpenAI\nGoogle Gemini\nAnthropic Claude\nGr\" -> no visible change",
+    "ERR click #476: location is not defined",
+    "ERR click #477: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #479: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"Use default\nOpenAI\nGoogle Gemini\nAnthrop\" -> no visible change",
+    "ERR click #480: location is not defined",
+    "ERR click #485: locator.click: Timeout 2000ms exceeded."
+   ],
+   "posts": [],
+   "info": {
+    "ws": "settings",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 4483,
+    "hash": "#engine",
+    "states": [
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 13415,
+    "LayoutCount": 5067,
+    "JSHeapUsedSize": 35809600
+   }
+  },
+  "d:risk": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "ERR click #0: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #1: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #2: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #3: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #4: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #259: locator.click: Timeout 2000ms exceeded."
+   ],
+   "posts": [],
+   "info": {
+    "ws": "settings",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 1353,
+    "hash": "#risk",
+    "states": [
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 12993,
+    "LayoutCount": 5240,
+    "JSHeapUsedSize": 37002052
+   }
+  },
+  "d:notifications": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "ERR click #0: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #1: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #2: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #3: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #4: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #281: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #282: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #283: locator.click: Timeout 2000ms exceeded.",
+    "SKIP(destructive) SELECT \"All\nImportant\nWarnings\nCritical\"",
+    "ERR click #285: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #286: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #287: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #288: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #289: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #290: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #291: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #292: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #293: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #294: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #295: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #296: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #297: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #298: locator.click: Timeout 2000ms exceeded."
+   ],
+   "posts": [],
+   "info": {
+    "ws": "settings",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 1448,
+    "hash": "#notifications",
+    "states": [
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 13100,
+    "LayoutCount": 5269,
+    "JSHeapUsedSize": 15510488
+   }
+  },
+  "d:system": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "ERR click #0: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #1: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #2: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #3: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #4: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #399: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #400: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #401: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #402: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"All agents\nMain Brain\nMomentum\nNews\nFund\" -> no visible change",
+    "ERR click #403: location is not defined",
+    "ERR click #404: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #486: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #487: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"Dark\nLight\" -> changed (#system)",
+    "ERR click #512: location is not defined",
+    "SELECT \"Compact\nStandard\nComfortable\" -> no visible change",
+    "ERR click #513: location is not defined",
+    "ERR click #514: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"1m\n5m\n15m\n30m\" -> no visible change",
+    "ERR click #515: location is not defined",
+    "SELECT \"Candles\nBars\nLine\nArea\" -> no visible change",
+    "ERR click #516: location is not defined",
+    "ERR click #517: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #520: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #521: locator.click: Timeout 2000ms exceeded.",
+    "SKIP(destructive) BUTTON \"Export settings\"",
+    "SKIP(destructive) BUTTON \"Import settings\"",
+    "ERR click #524: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #525: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #526: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #527: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #528: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #529: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #530: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #532: locator.click: Timeout 2000ms exceeded."
+   ],
+   "posts": [],
+   "info": {
+    "ws": "settings",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 6240,
+    "hash": "#system",
+    "states": [
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 13770,
+    "LayoutCount": 5363,
+    "JSHeapUsedSize": 28727964
+   }
+  },
+  "d:recovery": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [
+    "ERR click #0: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #1: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #2: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #3: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #4: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #399: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #400: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #401: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #402: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"All agents\nMain Brain\nMomentum\nNews\nFund\" -> no visible change",
+    "ERR click #403: location is not defined",
+    "ERR click #404: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #486: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #487: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"Dark\nLight\" -> no visible change",
+    "ERR click #512: location is not defined",
+    "SELECT \"Compact\nStandard\nComfortable\" -> no visible change",
+    "ERR click #513: location is not defined",
+    "ERR click #514: locator.click: Timeout 2000ms exceeded.",
+    "SELECT \"1m\n5m\n15m\n30m\" -> no visible change",
+    "ERR click #515: location is not defined",
+    "SELECT \"Candles\nBars\nLine\nArea\" -> no visible change",
+    "ERR click #516: location is not defined",
+    "ERR click #517: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #520: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #521: locator.click: Timeout 2000ms exceeded.",
+    "SKIP(destructive) BUTTON \"Export settings\"",
+    "SKIP(destructive) BUTTON \"Import settings\"",
+    "ERR click #524: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #525: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #526: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #527: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #528: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #529: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #530: locator.click: Timeout 2000ms exceeded.",
+    "ERR click #532: locator.click: Timeout 2000ms exceeded."
+   ],
+   "posts": [],
+   "info": {
+    "ws": "settings",
+    "overflowX": false,
+    "sw": 1920,
+    "cw": 1920,
+    "vis": [],
+    "wide": [],
+    "canv": [],
+    "svgs": 0,
+    "text": 6256,
+    "hash": "#recovery",
+    "states": [
+     "empty: Ask about a stock, or press Analyse stock for a structured view."
+    ]
+   },
+   "perf": {
+    "Nodes": 13342,
+    "LayoutCount": 5487,
+    "JSHeapUsedSize": 26053848
+   }
+  },
+  "m:mission": {
+   "console": [],
+   "failed": [],
+   "exceptions": [],
+   "clicks": [],
+   "posts": [
+    "POST /api/shortlist/wake"
+   ],
+   "info": {
+    "ws": "mission",
+    "overflowX": false,
+    "sw": 390,
+    "cw": 390,
+    "vis": [
+     "ws-mission"
+    ],
+    "wide": [
+     "SPAN.index-note#market-session",
+     "TABLE.ws-table#",
+     "THEAD.#",
+     "TR.#",
+     "TH.num#"
+    ],
+    "canv": [],
+    "svgs": 0,
+    "text": 11024,
+    "hash": "#mission",
+    "states": [
+     "empty: No AI tasks running. Start research or a session to see live work here",
+     "empty: No AI task running.",
+     "empty: No delays.",
+     "empty: Nothing blocked."
+    ]
+   },
+   "perf": {
+    "Nodes": 9690,
+    "LayoutCount": 9,
+    "JSHeapUsedSize": 2996312
+   }
+  }
+ }
+}

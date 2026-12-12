@@ -9,6 +9,7 @@ import pytest
 
 from backend.ai_providers import ProviderConfig, ProviderError, Providers
 from backend.ai_router import AIRouter
+from tests.gate_helpers import seed_pass
 from backend.core import RiskEngine, Store, execute
 from backend.discovery_policy import coverage, quote_state
 from backend.engine import ROLES, Engine, EngineConfig, save_engine
@@ -193,6 +194,7 @@ def test_task4_and_task6_specialist_transparency_and_paper_safety(tmp_path):
     with store.connect() as conn:
         conn.execute("INSERT INTO positions(symbol, quantity, average_price, cost_paise, updated_at) VALUES('INFY', 2, 1000.0, 200000, '2026-12-07T00:00:00Z')")
         conn.execute("INSERT INTO managed_positions VALUES('INFY', 990.0, 1100.0)")
+    seed_pass(store, "TCS")  # isolate the stop check from the investor gate
     store.set_setting("emergency_stop", "true")
     with pytest.raises(ValueError, match="Emergency stop"):
         execute(store, "TCS", "BUY", 1, 1500.0, request_id=str(uuid4()), session_id=session["id"], quote_observed_at=now)
@@ -298,7 +300,8 @@ def test_protection_uses_verified_bid_fallback_while_new_entries_paused(tmp_path
     market = _StubMarket()
     now = time()
     identifier = authorize(store, SessionSettings(mode="paper"), int(now) + 3600)
-    execute(store, "INFY", "BUY", 2, 100, managed=(98, 104), session_id=identifier)
+    seed_pass(store, "INFY", "p0-infy")  # seed: test bypasses engine evaluation
+    execute(store, "INFY", "BUY", 2, 100, "p0-infy", managed=(98, 104), session_id=identifier, issuer="INE009A01021")
     store.set_setting("emergency_stop", "true")
     engine = Engine(market, Providers(), discovery=MarketDiscovery(market))
     instrument = "NSE_EQ|INE009A01021"
@@ -308,3 +311,34 @@ def test_protection_uses_verified_bid_fallback_while_new_entries_paused(tmp_path
         "depth": {"buy": [{"price": 97.45, "quantity": 1}, {"price": 97.35, "quantity": 1}], "sell": []}}}
     engine.protect(store)
     assert [(order["side"], order["price"]) for order in store.orders()] == [("SELL", 97.4), ("BUY", 100)]
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_emergency_stop_halts_autonomous_enqueue(tmp_path, monkeypatch, stopped):
+    store = Store(tmp_path / "es.sqlite")
+    # the 2500 paper cap cannot cover modelled costs on a 4% target, so admit the candidate to prove enqueue happens when not stopped
+    monkeypatch.setattr("backend.engine.precheck_paper_costs", lambda *_a, **_k: {"conclusion": "REVIEW"})
+    market = _StubMarket()
+    providers = Providers()
+    engine = Engine(market, providers, AIRouter(providers), MarketDiscovery(market))
+    now = int(time())
+    authorize(store, SessionSettings(mode="paper", duration="60", ai_calls=10), now + 3600, now=now)
+    session = active_session(store)
+    save_engine(store, EngineConfig(minimum_score=70, shortlist=1, cooldown=600, max_reviews_per_day=5))
+    with store.connect() as conn:
+        q, _ = quote_data(_fresh_quote_payload("NSE_EQ|INE075A01022", price=520.0, prev=500.0, now=now), now)
+        conn.execute("INSERT INTO market_observations VALUES(?,?,?,?,?)", (session["id"], "WIPRO", now, None, json.dumps(q)))
+        conn.execute("INSERT INTO session_scan_state VALUES(?,1,'[]',1,'MIXED',?)", (session["id"], now))
+    store.set_setting("emergency_stop", "true" if stopped else "false")
+
+    async def tick():
+        shutdown = asyncio.Event()
+        task = asyncio.create_task(engine.schedule(store, shutdown))
+        await asyncio.sleep(0.25)
+        shutdown.set()
+        await asyncio.wait_for(task, timeout=2)
+
+    asyncio.run(tick())
+    with store.connect() as conn:
+        tasks = conn.execute("SELECT COUNT(*) FROM research_tasks").fetchone()[0]
+    assert (engine.admission is None and tasks == 0) if stopped else (engine.admission is not None and tasks > 0)

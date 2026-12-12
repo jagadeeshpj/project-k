@@ -10,6 +10,7 @@ from uuid import uuid4
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from backend import daily_loss
 from backend.cash_equity_costs import paper_charges
 from backend.lifecycle import IST, UNIVERSE_SYMBOL, active, day_key, guard_manual_order, paise, settings_of
 from backend.setup_score import SetupRequest, collect_setup
@@ -93,9 +94,10 @@ def assess(conn, plan, symbol, tick, terms, setup, now, buy_cap, issuer=None):
     available = min(cash - reserved, buy_cap, settings.capital_rupees * 100 - committed - reserved) if settings else 0
     size_ok = quantity <= held[0] if closing else side == "BUY" and cost <= available and settings and risk <= settings.max_position_risk_rupees * 100
     check("Capital and position size", size_ok, True, f"Settlement {money(cost)} · Available {money(max(0, available))}", "Reduce quantity or review the active session caps.")
-    realized = conn.execute("SELECT COALESCE(SUM(realized_paise),0) FROM orders WHERE trading_day=?", (day,)).fetchone()[0]
-    limit = settings.max_daily_loss_rupees * 100 if settings else 0
-    check("Daily loss limit", closing or max(0, -realized) < limit, not closing, f"Loss used {money(max(0, -realized))} · Limit {money(limit)}", "Wait for a new authorized session within the daily loss cap.")
+    loss = daily_loss.check_buy(conn, "paper", now, marks={symbol: entry}, record=False)  # display only: never records a breach
+    used = max(0, -loss["total_paise"])
+    check("Daily loss limit", closing or loss["ok"], not closing, f"Loss used {money(used)} (IST day, incl. charges) · Limit {money(loss['limit_paise'])}"
+          + ("" if loss["ok"] or used >= loss["limit_paise"] else " · Breached earlier today"), "New buys resume on the next IST trading day.")
     check("Trade reason", len(plan.trade_reason) >= 10, not closing, "A buy requires at least 10 characters", "Record the reason for the entry.")
     problems = []
     try:

@@ -9,6 +9,7 @@ from backend import app as server
 from backend.activity import NotificationSettings, deliver_one, messages, publish
 from backend.activity_routes import session_report
 from backend.backtest import Candle
+from tests.gate_helpers import seed_pass
 from backend.core import Store, execute
 from backend.external_evidence import cloud_bundle
 from backend.lifecycle import SessionSettings, active_session, authorize, claim, enqueue, finish_session, transition
@@ -24,6 +25,7 @@ def store(tmp_path):
 
 
 def test_additive_migration_preserves_ledger_and_verified_v1_restore(store):
+    seed_pass(store, "INFY")
     execute(store, "INFY", "BUY", 1, 100)
     with store.connect() as conn:
         conn.execute("PRAGMA user_version=1")
@@ -34,7 +36,7 @@ def test_additive_migration_preserves_ledger_and_verified_v1_restore(store):
     assert reopened.orders()[0] == before
     assert reopened.setting("cash") == store.setting("cash")
     with reopened.connect() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 14
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 16
         assert conn.execute("PRAGMA foreign_key_check").fetchone() is None
     isolated = Store(restore_isolated(store.path, sealed["name"]))
     assert isolated.orders()[0] == before
@@ -127,8 +129,9 @@ def test_expired_duplicate_proposal_and_paper_events_match_ledger(store):
     with store.connect() as conn:
         conn.execute("UPDATE research_tasks SET expires=unixepoch()-1 WHERE id=?", (task["id"],))
     with pytest.raises(ValueError, match="expired"):
-        execute(store, "INFY", "BUY", 1, 100, task["id"], managed=(90, 120), session_id=session)
+        execute(store, "INFY", "BUY", 1, 100, task["id"], issuer="INE000TEST01", managed=(90, 120), session_id=session)
     assert not any(event["type"] == "PAPER_ORDER_FILLED" for event in messages(store)["events"])
+    seed_pass(store, "INFY")
     order = execute(store, "INFY", "BUY", 1, 100, request_id="fill-id")
     assert execute(store, "INFY", "BUY", 1, 100, request_id="fill-id") == order
     execute(store, "INFY", "SELL", 1, 104)
@@ -199,7 +202,7 @@ def test_opportunity_must_pass_recent_guardian_check_before_paper_fill(store):
     with store.connect() as conn:
         conn.execute("INSERT INTO session_scan_state VALUES(?,1,'[]',1,NULL,unixepoch())", (session,))
     with pytest.raises(ValueError, match="Independent market validation"):
-        execute(store, "INFY", "BUY", 1, 100, task["id"], managed=(90, 120), session_id=session)
+        execute(store, "INFY", "BUY", 1, 100, task["id"], issuer="INE000TEST01", managed=(90, 120), session_id=session)
     assert store.orders() == []
 
 
@@ -230,3 +233,27 @@ def test_walk_forward_fixed_holdout_and_applied_fees():
                for fold in report["folds"])
     assert report["result"] == "SHADOW_REJECTED" and report["challenger"]["charges"] > 0
     assert estimated_delivery_charges(1000, True) > estimated_delivery_charges(1000, False)
+
+
+def test_publish_quiet_suppresses_identical_repeats_only(store):
+    with store.connect() as conn:
+        for _ in range(3):
+            publish(conn, "RESEARCH_FINISHED", "research", 2, "Research worker encountered an error.", quiet=600)
+        publish(conn, "RESEARCH_FINISHED", "research", 2, "A different failure.", quiet=600)
+        publish(conn, "RESEARCH_FINISHED", "research", 1, "Research worker encountered an error.")  # no quiet: always recorded
+        assert [r[0] for r in conn.execute("SELECT message FROM workstation_events ORDER BY id")] == [
+            "Research worker encountered an error.", "A different failure.", "Research worker encountered an error."]
+
+
+def test_discovery_universe_never_below_eligible(store):
+    from backend import discovery_policy
+
+    class Market:
+        import threading
+        lock = threading.RLock()
+        catalog = {f"EXTRA{i}": {"instrument_key": f"NSE_EQ|INE{i:09d}", "autonomous_eligible": True} for i in range(5)}
+        subscribed, segments = set(), {}
+    with store.connect() as conn:
+        discovery_policy.synchronize(conn, {"DBONE": {"instrument_key": "NSE_EQ|INE000000001", "autonomous_eligible": True}}, "2026-12-11")
+        cov = discovery_policy.coverage(conn, Market())
+    assert cov["universe"] >= cov["eligible"] >= 5  # 1 DB row + 5 live-catalogue symbols; was universe 1 < eligible 5

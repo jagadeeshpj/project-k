@@ -1,0 +1,70 @@
+"""Read-only Decision Centre endpoints: decision list with reasons, full gate verdict (incl. flags) and holds/blocks."""
+
+import json
+
+from fastapi import APIRouter, HTTPException, Query, Request
+
+from backend.activity import label, redacted
+from backend.intelligence import canonical_symbol, held
+from backend.upstox_routes import localhost_settings
+
+
+def _verdict(row):
+    if not row:
+        return None
+    out = {k: row[k] for k in ("id", "symbol", "issuer", "verdict", "data_state", "threshold_days", "reporting_period_end",
+                              "publication_at", "source_retrieved_at", "candidate_id", "evaluated_at", "expires_at")}
+    for key in ("reasons", "flags", "warnings"):
+        out[key] = json.loads(row[key])
+    out["forced"] = row["forced"] is not None
+    return out
+
+
+def decision_router(current_store):
+    router = APIRouter(prefix="/api/decision-centre")
+
+    @router.get("/list")
+    def decisions(request: Request, limit: int = Query(200, ge=1, le=500)):
+        localhost_settings(request)
+        with current_store().connect() as conn:
+            rows = conn.execute("""SELECT d.*,o.reason,o.rating,o.state AS state FROM decisions d
+                LEFT JOIN research_decisions r ON r.decision_id=d.id LEFT JOIN opportunity_records o ON o.id=r.candidate
+                ORDER BY d.id DESC LIMIT ?""", (limit,)).fetchall()
+        out = []
+        for row in rows:
+            item = dict(row)
+            item["reports"] = [{"agent": label(r.get("agent")), "verdict": label(r.get("verdict")), "rationale": redacted(r.get("rationale")),
+                                "gate": r.get("gate")} for r in json.loads(row["reports"]) if isinstance(r, dict)]
+            out.append(item)
+        return out
+
+    @router.get("/gate/{symbol}")
+    def gate(symbol: str, request: Request):
+        localhost_settings(request)
+        symbol = symbol.strip().upper()
+        if not symbol or len(symbol) > 54:
+            raise HTTPException(422, "Enter an exchange symbol")
+        key = canonical_symbol(symbol)
+        with current_store().connect() as conn:
+            rows = conn.execute("SELECT * FROM investor_gate_verdicts WHERE symbol=? ORDER BY evaluated_at DESC, id DESC LIMIT 10",
+                                (symbol,)).fetchall()
+            issuers = {key, *(r["issuer"] for r in rows if r["issuer"])}
+            holds = [dict(h) for h in conn.execute(
+                f"SELECT issuer,reason,created_at FROM intel_holds WHERE cleared_at IS NULL AND issuer IN ({','.join('?' * len(issuers))})",
+                tuple(issuers))]
+        if holds:  # same rule as /api/investor-analysis: a held issuer's verdict details are withheld
+            return {"symbol": symbol, "blocked": True, "latest": None, "history": [], "holds": holds}
+        return {"symbol": symbol, "blocked": False, "latest": _verdict(rows[0] if rows else None),
+                "history": [_verdict(r) for r in rows[1:]], "holds": []}
+
+    @router.get("/holds")
+    def holds(request: Request):
+        localhost_settings(request)
+        with current_store().connect() as conn:
+            active = [dict(h) for h in conn.execute("SELECT issuer,reason,created_at FROM intel_holds WHERE cleared_at IS NULL ORDER BY created_at DESC")]
+            latest = conn.execute("""SELECT * FROM investor_gate_verdicts v WHERE id=(SELECT id FROM investor_gate_verdicts
+                WHERE symbol=v.symbol ORDER BY evaluated_at DESC, id DESC LIMIT 1) AND verdict<>'PASS' ORDER BY evaluated_at DESC LIMIT 200""").fetchall()
+            blocks = [_verdict(r) for r in latest if not held(conn, r["symbol"], r["issuer"])]
+        return {"holds": active, "gate_blocks": blocks}
+
+    return router

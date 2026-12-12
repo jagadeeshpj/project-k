@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>fixture sebi</title>
+<item><title>Acme Industries Ltd board approves Q2 results</title><link>https://www.sebi.gov.in/a/1</link><guid>sebi-1</guid><pubDate>Wed, 10 Dec 2026 09:00:00 +0530</pubDate><description>Hand-written fixture.</description></item>
+<item><title>Foreign link must be dropped</title><link>https://evil.example.net/x</link><guid>sebi-2</guid><pubDate>Wed, 10 Dec 2026 09:05:00 +0530</pubDate></item>
+<item><title>Item without link</title><guid>sebi-3</guid></item>
+</channel></rss>

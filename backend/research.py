@@ -5,6 +5,7 @@ from collections import deque
 from datetime import datetime, timedelta
 from hashlib import sha256
 import json
+import logging
 import re
 from math import isfinite
 from statistics import fmean, median, pstdev
@@ -17,7 +18,7 @@ from fastapi.concurrency import run_in_threadpool
 
 from backend.activity import label, redacted
 from backend.ai_router import settings_for as router_settings
-from backend.engine import EVIDENCE_LABELS, REQUIRED_EVIDENCE, ROLES, engine_config
+from backend.engine import EVIDENCE_LABELS, REQUIRED_EVIDENCE, ROLES, engine_config, gate_check, gate_record
 from backend.intelligence import public_url
 from backend.investment import financial_evidence
 from backend.lifecycle import IST, active_session, cached
@@ -28,9 +29,17 @@ from backend.research_state import (JOB_LIMIT, ResearchSettings, activity_key, b
 from backend.upstox import MarketError, load_settings
 from backend.upstox_routes import localhost_settings
 
+log = logging.getLogger(__name__)
+
 
 SCREENING_PROFILES = {"live": (128, 2, 2.5), "balanced": (256, 4, 1.5), "deep": (384, 6, 1.0)}
 FEATURE_MAX_AGE = 7 * 86400
+
+
+def emergency_stopped(store) -> bool:
+    with store.connect() as conn:
+        row = conn.execute("SELECT value FROM settings WHERE key='emergency_stop'").fetchone()
+    return bool(row) and row[0] == "true"
 
 
 def review_scope(config, refs):
@@ -472,6 +481,7 @@ class ResearchService:
                 financial = refs.setdefault("fundamental", {"source": "Upstox consolidated statements"})
                 financial["reported_financials"] = financials
         reports = []
+        critical = {}
         selected = review_scope(config, refs)
         review_cache_key = None
         reused = False
@@ -485,6 +495,8 @@ class ResearchService:
                 result, latency, problem = await self.engine.review(store, role, provider, evidence, policy.timeout,
                     policy.agent_models.get(role), research_id=identifier, work=f"research:{identifier}:{symbol}")
                 route = self.engine.router.assignments.get(activity_key(identifier, role), {}) if result else {}
+                if role == "Critical Review":
+                    critical.update(result=result, visible=getattr(self.engine, "visible", {}).pop(activity_key(identifier, role), None))
                 return {"agent": role, "state": result.decision if result else "INCOMPLETE", "latency_ms": latency,
                         "model": label(route.get("model")), "provider": route.get("provider"),
                         "rationale": redacted(result.rationale if result else problem),
@@ -510,12 +522,19 @@ class ResearchService:
         stage = ("HELD" if evidence.get("blocked") else "COMPLETE" if completed == len(ROLES)
                  else "TARGETED" if reports and completed == len(selected)
                  else "PARTIAL" if completed else "FAILED" if reports else "DETERMINISTIC")
-        supported = sum(item["state"] == "APPROVE" and not item.get("objections") for item in reports)
+        gate = forced = None
+        if not evidence.get("blocked"):
+            gate, forced = gate_check(store, evidence, critical.get("result"), critical.get("visible"))
+        # A failed investor gate removes the Critical Review's support; it never grants approval either way.
+        supported = sum(item["state"] == "APPROVE" and not item.get("objections")
+                        and not (gate and gate["verdict"] != "PASS" and item["agent"] == "Critical Review") for item in reports)
         sources = {"market": market_evidence, "fundamental": refs.get("fundamental"),
                    "news": [{"ref": public_url(article.get("ref")), "title": redacted(article.get("title")),
                              "published_at": article.get("published_at")} for article in refs.get("news", {}).get("articles", [])],
                    "public_intelligence": refs.get("public_intelligence", []),
                    "review": {"planned_roles": selected if reports else [], "reused": reused}}
+        if gate:
+            sources["investor_gate"] = gate
         summary = (f"Information compliance hold for {symbol}." if stage == "HELD" else
                    f"{symbol} research used a {metrics.get('session_date', 'unavailable')} historical reference and {completed} of {len(selected)} scheduled reviews.")
         if reused:
@@ -523,10 +542,22 @@ class ResearchService:
         if reports:
             summary += (" All specialists supported provisional monitoring." if supported == len(ROLES) else
                         f" {supported} of five specialists supported provisional monitoring without objections.")
+        if gate and gate["verdict"] != "PASS":
+            summary += " Investor gate " + gate["verdict"] + ": " + "; ".join(gate["reasons"]) + "."
         with store.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             if not research_window(conn, identifier, int(time())):
                 return
+            if gate:
+                original_reviews = {item["agent"]: {"decision": item["state"], "rationale": item.get("rationale"),
+                                                    "objections": item.get("objections", [])} for item in reports}
+                if critical.get("result"):  # keep flag_reviews for the audit record
+                    original_reviews["Critical Review"] = {
+                        **original_reviews.get("Critical Review", {}),
+                        "flag_reviews": critical["result"].model_dump().get("flag_reviews", [])}
+                gate_record(store, conn, symbol.upper(), evidence, gate, forced,
+                            original_reviews,
+                            research_id=identifier)
             if review_cache_key and not reused and stage in {"COMPLETE", "TARGETED"}:
                 ttl = 300 if config.mode == "live" else 900
                 conn.execute("INSERT OR REPLACE INTO research_cache(key,expires,body) VALUES(?,?,?)",
@@ -538,6 +569,9 @@ class ResearchService:
             event(conn, identifier, "RESEARCH_ANALYSIS_DONE", summary, 1, {"symbol": symbol, "status": stage})
 
     async def step(self, store, row):
+        if emergency_stopped(store):  # Emergency Stop halts all AI research dispatch; the run resumes when it is released
+            self.activities[row["id"]] = {"kind": "Held: Emergency Stop is active"}
+            return
         config = load_settings(store).model_copy(update={"enabled": True})
         if not row["calendar"]:
             self.activities[row["id"]] = {"kind": "Preparing official exchange calendar and catalog"}
@@ -638,6 +672,7 @@ class ResearchService:
         retry = {}
         try:
             while not shutdown.is_set():
+                self.wake.clear()  # clear before scanning so a wake set during the scan is not lost
                 for identifier, task in list(self.tasks.items()):
                     if not task.done():
                         continue
@@ -657,6 +692,8 @@ class ResearchService:
                             retry[identifier] = retry_at
                 with store.connect() as conn:
                     now = int(time())
+                    idle = not self.tasks and not self.review_tasks and not conn.execute(
+                        "SELECT 1 FROM research_runs WHERE state IN ('RUNNING','PAUSED','QUEUED') LIMIT 1").fetchone()
                     transition_due = conn.execute("""SELECT 1 FROM research_runs AS candidate
                         WHERE (candidate.state IN ('RUNNING','PAUSED','QUEUED') AND candidate.expires<=?)
                         OR (candidate.state='QUEUED' AND NOT EXISTS (SELECT 1 FROM research_runs AS active
@@ -685,10 +722,10 @@ class ResearchService:
                         self.tasks[identifier] = asyncio.create_task(self.step(store, row))
                         self.tasks[identifier].add_done_callback(lambda _: self.wake.set())
                 try:
-                    await asyncio.wait_for(self.wake.wait(), timeout=.5)
+                    # Idle: nothing queued or running; start/resume/stop routes set self.wake.
+                    await asyncio.wait_for(self.wake.wait(), timeout=5 if idle else .5)
                 except TimeoutError:
                     pass
-                self.wake.clear()
         finally:
             pending = [*self.tasks.values(), *self.review_tasks.values()]
             for task in pending:
@@ -715,8 +752,11 @@ class ResearchService:
                 else:
                     finish(conn, identifier, "BLOCKED", int(time()), "Research preflight or data access did not pass.", str(error))
         except Exception:
+            log.exception("research worker failed for %s", identifier)
+            reason = ("AI unavailable: no AI provider is enabled, so research could not run. Enable one in Settings."
+                      if not self.engine.router else "Research worker encountered an error.")
             with store.connect() as conn:
-                finish(conn, identifier, "BLOCKED", int(time()), "Research worker encountered an error.", "Research worker could not complete the task")
+                finish(conn, identifier, "BLOCKED", int(time()), reason, "Research worker could not complete the task")
         return None
 
     async def reopen_worker(self, store, shutdown):
@@ -777,6 +817,8 @@ def research_router(service, current_store):
     async def start(settings: ResearchSettings, request: Request):
         localhost_settings(request)
         store = current_store()
+        if emergency_stopped(store):
+            raise HTTPException(409, "Emergency stop is active: research cannot start until it is released")
         try:
             identifier = await run_in_threadpool(begin, store, settings)
         except ValueError as error:

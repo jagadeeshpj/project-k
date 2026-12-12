@@ -80,7 +80,7 @@ function actions(row) {
   });
   const remove = element("button", "Remove");
   remove.addEventListener("click", async () => {
-    if (!window.confirm(`Remove the recorded holding for ${row.symbol}?`)) return;
+    if (!await window.nexusConfirm("Remove holding", `Remove the recorded holding for ${row.symbol}?`)) return;
     remove.disabled = true;
     try {
       await api("holdings/recorded/" + encodeURIComponent(row.symbol), "DELETE");
@@ -193,6 +193,7 @@ $("holdings-import-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const file = $("holdings-file").files[0];
   if (!file) return;
+  if (!await window.nexusConfirm("Import holdings CSV", `Import ${file.name} as recorded holdings?`)) return;
   try {
     if (file.size > 384000) throw new Error("Choose a CSV under 384 KB.");
     const result = await api("holdings/recorded/import", "POST", { csv: await file.text() });

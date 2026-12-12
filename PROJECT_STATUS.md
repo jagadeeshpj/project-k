@@ -1,5 +1,9 @@
 # NEXUS PRO project status
 
+## Investor Analysis Stage 1 · 10 December 2026
+
+Implemented on `feature/investor-analysis-stage1`. Deterministic earnings, ownership and filings analysis plus a mandatory investor gate: autonomous and rotation BUYs need a fresh gate PASS (matching candidate) at engine approval, `commit_paper_fill` and rotation approval; manual BUYs are blocked by any non-PASS latest verdict for the symbol or its ISIN on any venue. SELL, protective and cancel orders are never gated. A confirmed CRITICAL flag cannot be cleared by AI review, only by fresh data (user decision, 2026-12-10). Schema 15 adds `investor_gate_verdicts`. Live trading stays disabled. Full pytest suite 403 passed; Playwright `tests/terminal.e2e.mjs` passed at four viewports. Open: share-holdings response shape unverified against a live account; `source_retrieved_at` is evidence build time; five pre-existing endpoints lack `localhost_settings` and were left unchanged. [Details](docs/INVESTOR_ANALYSIS.md) · [Test report](TEST_REPORT.md)
+
 ## Critical fixes and six-workspace redesign · 7 December 2026
 
 Phase A and Phase B are implemented and verified against an isolated backend. All 152 Python tests passed. Playwright passed 30 routes and the chart, paper, settings, analytics and recovery workflows. The six workspace defaults passed at 100% and 125% browser zoom across three desktop sizes with zero horizontal overflow. Port 8001 is awaiting handover from its manually launched older backend. The ledger is idle, shutdown readiness is verified and the configured read-only feed was reconnected. [Implementation, screenshots and rollback](docs/PHASE_AB_IMPLEMENTATION_REPORT.md)
