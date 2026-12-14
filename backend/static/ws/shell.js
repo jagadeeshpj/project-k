@@ -88,7 +88,7 @@ if (location.hash.length > 1) {
       document.body.prepend(banner);
     } else if (ok && banner) { banner.remove(); banner = null; }
   };
-  const EXCHANGE_ENDPOINTS = ["/api/shortlist", "/api/discovery", "/api/opportunities", "/api/research/instruments", "/api/scanner", "/api/decision-centre/list"];
+  const EXCHANGE_ENDPOINTS = ["/api/shortlist", "/api/discovery", "/api/opportunities", "/api/research/instruments", "/api/research/sessions", "/api/scanner", "/api/decision-centre/list"];
   const withExchange = (input) => {
     const ex = NexusStore.getExchange();
     if (ex === "BOTH" || typeof input !== "string") return input;

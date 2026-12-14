@@ -126,15 +126,18 @@ def score(metrics, long_term):
     return rank_history(metrics, long_term)
 
 
-def state(conn, row):
+def state(conn, row, exchange: str = "BOTH"):
     if not row:
         return {"run": None, "counts": {}, "leaders": [], "usage": []}
     identifier = row["id"]
-    counts = dict(conn.execute("SELECT state,COUNT(*) FROM historical_screen WHERE run_id=? GROUP BY state", (identifier,)))
+    key_like = f"{exchange}_%" if exchange in ("NSE", "BSE") else "%"
+    sym_cond = "symbol LIKE 'BSE:%'" if exchange == "BSE" else "symbol NOT LIKE 'BSE:%'" if exchange == "NSE" else "1=1"
+    f_sym_cond = "f." + sym_cond if exchange in ("NSE", "BSE") else "1=1"
+    counts = dict(conn.execute("SELECT state,COUNT(*) FROM historical_screen WHERE run_id=? AND instrument_key LIKE ? GROUP BY state", (identifier, key_like)))
     counts["eligible"] = sum(counts.values())
-    outcomes = dict(conn.execute("""SELECT CASE WHEN state='INCOMPLETE' THEN CASE WHEN EXISTS (
+    outcomes = dict(conn.execute(f"""SELECT CASE WHEN state='INCOMPLETE' THEN CASE WHEN EXISTS (
              SELECT 1 FROM json_each(reports) WHERE value->>'state' IN ('APPROVE','HOLD','REJECT')) THEN 'PARTIAL' ELSE 'FAILED' END
-             ELSE state END AS outcome,COUNT(*) FROM historical_findings WHERE run_id=? GROUP BY outcome""", (identifier,)))
+             ELSE state END AS outcome,COUNT(*) FROM historical_findings WHERE run_id=? AND {sym_cond} GROUP BY outcome""", (identifier,)))
     counts["analysed"] = sum(outcomes.get(key, 0) for key in ("COMPLETE", "TARGETED", "PARTIAL", "FAILED", "HELD", "DETERMINISTIC"))
     counts["ai_complete"] = outcomes.get("COMPLETE", 0)
     counts["ai_targeted"] = outcomes.get("TARGETED", 0)
@@ -142,27 +145,27 @@ def state(conn, row):
     counts["ai_failed"] = outcomes.get("FAILED", 0)
     counts["deterministic"] = outcomes.get("DETERMINISTIC", 0)
     counts["compliance_held"] = outcomes.get("HELD", 0)
-    counts["validated_reviews"] = conn.execute("""SELECT COUNT(*) FROM historical_findings f, json_each(f.reports) r
-        WHERE f.run_id=? AND r.value->>'state' IN ('APPROVE','HOLD','REJECT')""", (identifier,)).fetchone()[0]
+    counts["validated_reviews"] = conn.execute(f"""SELECT COUNT(*) FROM historical_findings f, json_each(f.reports) r
+        WHERE f.run_id=? AND {f_sym_cond} AND r.value->>'state' IN ('APPROVE','HOLD','REJECT')""", (identifier,)).fetchone()[0]
     counts["main_brain_conclusions"] = counts["analysed"]
     counts["risk_approved"] = 0  # Independent research grants no entry authorization.
-    counts["revalidated"] = conn.execute("SELECT COUNT(*) FROM historical_findings WHERE run_id=? AND reopen_state='FRESH_REVIEW_REQUIRED'",
+    counts["revalidated"] = conn.execute(f"SELECT COUNT(*) FROM historical_findings WHERE run_id=? AND {sym_cond} AND reopen_state='FRESH_REVIEW_REQUIRED'",
                                         (identifier,)).fetchone()[0]
     counts["scanned"] = counts["eligible"] - counts.get("QUEUED", 0)
-    counts["with_candles"] = conn.execute("SELECT COUNT(at) FROM historical_screen WHERE run_id=?", (identifier,)).fetchone()[0]
-    counts["cache_hits"] = conn.execute("SELECT COUNT(*) FROM historical_screen WHERE run_id=? AND json_extract(metrics,'$.feature_cache_hit')=1",
-                                        (identifier,)).fetchone()[0]
-    filters = dict(conn.execute("""SELECT reason,COUNT(*) FROM historical_screen WHERE run_id=? AND state IN ('FILTERED','UNAVAILABLE')
-                                   GROUP BY reason ORDER BY COUNT(*) DESC LIMIT 15""", (identifier,)))
+    counts["with_candles"] = conn.execute("SELECT COUNT(at) FROM historical_screen WHERE run_id=? AND instrument_key LIKE ?", (identifier, key_like)).fetchone()[0]
+    counts["cache_hits"] = conn.execute("SELECT COUNT(*) FROM historical_screen WHERE run_id=? AND instrument_key LIKE ? AND json_extract(metrics,'$.feature_cache_hit')=1",
+                                        (identifier, key_like)).fetchone()[0]
+    filters = dict(conn.execute("""SELECT reason,COUNT(*) FROM historical_screen WHERE run_id=? AND instrument_key LIKE ? AND state IN ('FILTERED','UNAVAILABLE')
+                                   GROUP BY reason ORDER BY COUNT(*) DESC LIMIT 15""", (identifier, key_like)))
     leaders = []
     conn.create_function("historical_rating", 2, historical_rating, deterministic=True)
     for item in conn.execute("""SELECT s.symbol,s.name,CASE WHEN s.state='RANKED' THEN historical_rating(s.metrics,?) END AS score,
             s.metrics,s.state,s.reason,f.state AS review_state,
             f.summary,f.reopen_state,f.reopened_at,f.reopen_reason FROM historical_screen s LEFT JOIN historical_findings f USING(run_id,symbol)
-            WHERE s.run_id=? AND (s.score IS NOT NULL OR s.at IS NOT NULL AND s.symbol IN
+            WHERE s.run_id=? AND s.instrument_key LIKE ? AND (s.score IS NOT NULL OR s.at IS NOT NULL AND s.symbol IN
                  (SELECT symbol FROM historical_findings WHERE run_id=?)) ORDER BY score DESC,
                  s.metrics->>'median_daily_turnover' DESC,s.metrics->>'relative_volume' DESC,s.at DESC,s.symbol LIMIT 50""",
-                             (configuration(row).mode == "long_term", identifier, identifier)):
+                             (configuration(row).mode == "long_term", identifier, key_like, identifier)):
         leaders.append({**dict(item), "metrics": json.loads(item["metrics"] or "{}")})
     usage = [dict(item) for item in conn.execute("""SELECT provider,COUNT(*) AS calls,COUNT(dispatched_at) AS dispatched,
         COUNT(CASE WHEN state IN ('COMPLETED','USAGE_NOT_REPORTED') THEN 1 END) AS responses,
@@ -305,11 +308,11 @@ class ResearchService:
         self.last_progress = {}
         self.next_recheck = 0
 
-    def status(self, store, identifier=None):
+    def status(self, store, identifier=None, exchange: str = "BOTH"):
         with store.connect() as conn:
             row = (conn.execute("SELECT * FROM research_runs WHERE id=?", (identifier,)).fetchone() if identifier else
                    current_research(conn) or conn.execute("SELECT * FROM research_runs ORDER BY created DESC,rowid DESC LIMIT 1").fetchone())
-            view = state(conn, row)
+            view = state(conn, row, exchange=exchange)
             view["history"] = [dict(item) for item in conn.execute("""SELECT id,state,created,ended,
                 settings->>'mode' AS mode,settings->>'$.symbols[0]' AS symbol FROM research_runs
                 ORDER BY state NOT IN ('RUNNING','QUEUED','PAUSED'), created DESC,rowid DESC LIMIT 32""")]
@@ -1033,9 +1036,9 @@ def research_router(service, current_store):
     router = APIRouter(prefix="/api/research")
 
     @router.get("/sessions")
-    def status(request: Request, id: str | None = Query(None, max_length=36)):
+    def status(request: Request, id: str | None = Query(None, max_length=36), exchange: Literal["BOTH", "NSE", "BSE"] = "BOTH"):
         localhost_settings(request)
-        return service.status(current_store(), id)
+        return service.status(current_store(), id, exchange=exchange)
 
     @router.post("/sessions", status_code=202)
     async def start(settings: ResearchSettings, request: Request):
