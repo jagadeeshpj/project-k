@@ -164,7 +164,7 @@ class RunDecision:
 _WORKLOAD = {
     "pre_market": {"positions", "triggers", "broad_fetch", "stage1", "stage3", "briefing"},
     "market": {"positions", "pool_quotes", "broad_fetch", "stage1", "stage3", "stage4"},
-    "after_market": {"positions", "broad_fetch", "stage1", "stage3", "backfill"},
+    "after_market": {"positions", "broad_fetch", "stage1", "stage3", "stage4", "backfill"},
     "overnight": {"positions", "stage3", "stage4"},
     "weekend_holiday": {"positions", "broad_fetch", "stage1", "stage3", "stage4"},
 }
