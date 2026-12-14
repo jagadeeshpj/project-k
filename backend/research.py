@@ -30,13 +30,14 @@ from backend.market_intelligence import collect, historical_rating, rank_history
 from backend.research_pressure import ResearchPressure
 from backend.research_state import (JOB_LIMIT, ResearchSettings, activity_key, begin, configuration, control, current_research,
                                     event, finish, promote, research_window)
-from backend.upstox import MarketError, load_settings
+from backend import candle_cache
+from backend.upstox import FULL_QUOTES_PATH, QUOTE_BATCH_LIMIT, MarketError, load_settings
 from backend.upstox_routes import localhost_settings
 
 log = logging.getLogger(__name__)
 
 
-SCREENING_PROFILES = {"live": (128, 2, 2.5), "balanced": (256, 4, 1.5), "deep": (384, 6, 1.0)}
+SCREENING_PROFILES = {"live": (128, 8, 0.25), "balanced": (256, 24, 0.15), "deep": (384, 32, 0.10)}
 FEATURE_MAX_AGE = 7 * 86400
 
 
@@ -476,6 +477,94 @@ class ResearchService:
                 self.last_progress[row["id"]] = time()
         return len(updates)
 
+    @staticmethod
+    def _cached_candle_screen(store, items, dates, long_term):
+        results = []
+        days = 365 if long_term else 100
+        for item in items:
+            venue = item["instrument_key"].split("_", 1)[0]
+            reference = dates.get(venue, {}).get("reference_date")
+            if not reference:
+                continue
+            end = datetime.fromisoformat(reference).date()
+            bars, gaps = candle_cache.lookup(store, item["instrument_key"], "1d", end - timedelta(days=days), end)
+            if gaps or not bars:
+                continue
+            metrics, reason = daily_metrics(bars, reference)
+            checksum = sha256(json.dumps(bars, sort_keys=True, separators=(",", ":")).encode()).hexdigest() if metrics.get("session_date") == reference else None
+            results.append((item, metrics, reason, checksum, True))
+        return results
+
+    async def _bulk_quote_screen(self, store, config, items, dates, long_term):
+        if long_term or not getattr(config, "enabled", False) or not callable(getattr(self.market, "get", None)):
+            return []
+        from backend.shortlist_data import eod_bars_from_quotes
+
+        by_ref = {}
+        for item in items:
+            venue = item["instrument_key"].split("_", 1)[0]
+            reference = dates.get(venue, {}).get("reference_date")
+            if reference:
+                by_ref.setdefault(reference, []).append(item)
+        if not by_ref:
+            return []
+
+        def load_prior():
+            prior = {}
+            with store.connect() as conn:
+                for reference, group in by_ref.items():
+                    end = datetime.fromisoformat(reference).date()
+                    start = (end - timedelta(days=100)).isoformat()
+                    keys = json.dumps([it["instrument_key"] for it in group])
+                    rows = conn.execute(
+                        """SELECT instrument_key, time, open, high, low, close, volume
+                           FROM candle_cache_bars
+                           WHERE interval='1d' AND trade_date>=? AND trade_date<?
+                             AND instrument_key IN (SELECT value FROM json_each(?))
+                           ORDER BY instrument_key, time""",
+                        (start, reference, keys),
+                    ).fetchall()
+                    grouped = {}
+                    for r in rows:
+                        grouped.setdefault(r["instrument_key"], []).append(
+                            {"time": r["time"], "open": r["open"], "high": r["high"], "low": r["low"],
+                             "close": r["close"], "volume": r["volume"]}
+                        )
+                    for it in group:
+                        bars = grouped.get(it["instrument_key"], ())
+                        if len(bars) >= 20:
+                            prior[it["instrument_key"]] = (it, reference, bars)
+            return prior
+
+        prior = await run_in_threadpool(load_prior)
+        if not prior:
+            return []
+        keys_list = list(prior)
+        raw_by_key = {}
+        for i in range(0, len(keys_list), QUOTE_BATCH_LIMIT):
+            chunk = keys_list[i:i + QUOTE_BATCH_LIMIT]
+            try:
+                data = await run_in_threadpool(self.market.get, config, FULL_QUOTES_PATH, {"instrument_key": ",".join(chunk)})
+            except MarketError:
+                return []
+            if isinstance(data, dict):
+                for rec in data.values():
+                    if isinstance(rec, dict) and rec.get("instrument_token"):
+                        raw_by_key[rec["instrument_token"]] = rec
+
+        results = []
+        for reference in by_ref:
+            ref_raw = {k: v for k, v in raw_by_key.items() if prior.get(k, (None, None, None))[1] == reference}
+            stamp = int(datetime.fromisoformat(reference).replace(tzinfo=IST, hour=15, minute=30).timestamp())
+            for k, _d, o, h, l, c, v in eod_bars_from_quotes(ref_raw, session_date=reference):
+                item, _ref, bars = prior[k]
+                full = list(bars) + [{"time": stamp, "open": o, "high": h, "low": l, "close": c, "volume": v}]
+                metrics, reason = daily_metrics(full, reference)
+                metrics["price_basis"] = "Provisional quote EOD combined with cached daily bars"
+                checksum = sha256(json.dumps(full, sort_keys=True, separators=(",", ":")).encode()).hexdigest() if metrics.get("session_date") == reference else None
+                results.append((item, metrics, reason, checksum, False))
+        return results
+
     async def screen_batch(self, store, row, config):
         from backend.exchange_archive import archived_screen
 
@@ -484,9 +573,7 @@ class ResearchService:
         dates = json.loads(row["calendar"])
         batch, cold_limit, interval = SCREENING_PROFILES[settings.performance_profile]
         if await run_in_threadpool(active_session, store) or self.pressure.sample(self.market)["background_reduction"]:
-            batch, cold_limit, interval = min(batch, 128), 1, max(2.5, interval)
-        if row["id"] not in self.screen_timings:
-            cold_limit = 1
+            batch, cold_limit, interval = min(batch, 128), min(cold_limit, 4), max(0.5, interval)
         items = await run_in_threadpool(self.queued_batch, store, row, batch)
         if not items:
             return 0
@@ -499,6 +586,14 @@ class ResearchService:
         if archive:
             self.activities[row["id"]] = {"kind": f"Screening {len(archive):,} exchange archive instruments"}
             return await self.record_batch(store, row, settings, dates, archive, started, 0, len(archive), 0)
+        cached_results = await run_in_threadpool(self._cached_candle_screen, store, items, dates, settings.mode == "long_term")
+        if cached_results:
+            self.activities[row["id"]] = {"kind": f"Screening {len(cached_results):,} candle-cached instruments"}
+            return await self.record_batch(store, row, settings, dates, cached_results, started, len(cached_results), 0, 0)
+        bulk_results = await self._bulk_quote_screen(store, config, items, dates, settings.mode == "long_term")
+        if bulk_results:
+            self.activities[row["id"]] = {"kind": f"Screening {len(bulk_results):,} bulk-quote instruments"}
+            return await self.record_batch(store, row, settings, dates, bulk_results, started, 0, 0, 1)
         selected = items[:cold_limit]
         self.activities[row["id"]] = {"kind": f"Loading up to {len(selected)} missing historical series", "symbol": selected[0]["symbol"]}
 
