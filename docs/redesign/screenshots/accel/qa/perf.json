@@ -1,0 +1,208 @@
+{
+  "generated": "2026-12-11T12:36:09.936Z",
+  "viewport": "1366x768",
+  "browser": "158.0.4370.61",
+  "idleSeconds": 60,
+  "workspaces": {
+    "mission": {
+      "atLoad": {
+        "lcpMs": 472,
+        "cls": 0.0125,
+        "jsHeapUsedMB": 3.1,
+        "domNodes": 7546,
+        "jsEventListeners": 335,
+        "layoutCount": 8,
+        "scriptDurationS": 0.03,
+        "taskDurationS": 0.32
+      },
+      "afterIdle": {
+        "lcpMs": 472,
+        "cls": 0.0125,
+        "jsHeapUsedMB": 2.7,
+        "domNodes": 7440,
+        "jsEventListeners": 320,
+        "layoutCount": 121,
+        "scriptDurationS": 0.08,
+        "taskDurationS": 0.66
+      },
+      "loadRequests": 73,
+      "idleRequests": 22,
+      "idleRequestsPerMin": 22
+    },
+    "radar": {
+      "atLoad": {
+        "lcpMs": 328,
+        "cls": 0.0243,
+        "jsHeapUsedMB": 3,
+        "domNodes": 7144,
+        "jsEventListeners": 317,
+        "layoutCount": 7,
+        "scriptDurationS": 0.03,
+        "taskDurationS": 0.29
+      },
+      "afterIdle": {
+        "lcpMs": 328,
+        "cls": 0.0243,
+        "jsHeapUsedMB": 2.6,
+        "domNodes": 7773,
+        "jsEventListeners": 309,
+        "layoutCount": 110,
+        "scriptDurationS": 0.06,
+        "taskDurationS": 0.57
+      },
+      "loadRequests": 63,
+      "idleRequests": 15,
+      "idleRequestsPerMin": 15
+    },
+    "decisions": {
+      "atLoad": {
+        "lcpMs": 316,
+        "cls": 0.001,
+        "jsHeapUsedMB": 2.4,
+        "domNodes": 6795,
+        "jsEventListeners": 307,
+        "layoutCount": 8,
+        "scriptDurationS": 0.03,
+        "taskDurationS": 0.29
+      },
+      "afterIdle": {
+        "lcpMs": 316,
+        "cls": 0.001,
+        "jsHeapUsedMB": 2.4,
+        "domNodes": 7402,
+        "jsEventListeners": 307,
+        "layoutCount": 101,
+        "scriptDurationS": 0.05,
+        "taskDurationS": 0.48
+      },
+      "loadRequests": 59,
+      "idleRequests": 2,
+      "idleRequestsPerMin": 2
+    },
+    "guardian": {
+      "atLoad": {
+        "lcpMs": 344,
+        "cls": 0.0027,
+        "jsHeapUsedMB": 2.4,
+        "domNodes": 6784,
+        "jsEventListeners": 305,
+        "layoutCount": 8,
+        "scriptDurationS": 0.03,
+        "taskDurationS": 0.3
+      },
+      "afterIdle": {
+        "lcpMs": 344,
+        "cls": 0.0027,
+        "jsHeapUsedMB": 2.6,
+        "domNodes": 7463,
+        "jsEventListeners": 305,
+        "layoutCount": 102,
+        "scriptDurationS": 0.05,
+        "taskDurationS": 0.5
+      },
+      "loadRequests": 61,
+      "idleRequests": 12,
+      "idleRequestsPerMin": 12
+    },
+    "research-terminal": {
+      "atLoad": {
+        "lcpMs": 416,
+        "cls": 0.011,
+        "jsHeapUsedMB": 2.9,
+        "domNodes": 7113,
+        "jsEventListeners": 321,
+        "layoutCount": 9,
+        "scriptDurationS": 0.02,
+        "taskDurationS": 0.29
+      },
+      "afterIdle": {
+        "lcpMs": 416,
+        "cls": 0.011,
+        "jsHeapUsedMB": 2.4,
+        "domNodes": 7330,
+        "jsEventListeners": 308,
+        "layoutCount": 93,
+        "scriptDurationS": 0.05,
+        "taskDurationS": 0.48
+      },
+      "loadRequests": 61,
+      "idleRequests": 0,
+      "idleRequestsPerMin": 0
+    },
+    "terminal": {
+      "atLoad": {
+        "lcpMs": 276,
+        "cls": 0.0224,
+        "jsHeapUsedMB": 3.8,
+        "domNodes": 6963,
+        "jsEventListeners": 318,
+        "layoutCount": 17,
+        "scriptDurationS": 0.04,
+        "taskDurationS": 0.28
+      },
+      "afterIdle": {
+        "lcpMs": 276,
+        "cls": 0.0224,
+        "jsHeapUsedMB": 3,
+        "domNodes": 7210,
+        "jsEventListeners": 308,
+        "layoutCount": 97,
+        "scriptDurationS": 0.07,
+        "taskDurationS": 0.51
+      },
+      "loadRequests": 66,
+      "idleRequests": 4,
+      "idleRequestsPerMin": 4
+    },
+    "lab": {
+      "atLoad": {
+        "lcpMs": 320,
+        "cls": 0.001,
+        "jsHeapUsedMB": 2.4,
+        "domNodes": 6743,
+        "jsEventListeners": 311,
+        "layoutCount": 9,
+        "scriptDurationS": 0.03,
+        "taskDurationS": 0.3
+      },
+      "afterIdle": {
+        "lcpMs": 320,
+        "cls": 0.001,
+        "jsHeapUsedMB": 2.4,
+        "domNodes": 7211,
+        "jsEventListeners": 311,
+        "layoutCount": 86,
+        "scriptDurationS": 0.05,
+        "taskDurationS": 0.45
+      },
+      "loadRequests": 60,
+      "idleRequests": 0,
+      "idleRequestsPerMin": 0
+    },
+    "settings": {
+      "atLoad": {
+        "lcpMs": 336,
+        "cls": 0.0677,
+        "jsHeapUsedMB": 3.2,
+        "domNodes": 8979,
+        "jsEventListeners": 375,
+        "layoutCount": 17,
+        "scriptDurationS": 0.03,
+        "taskDurationS": 0.3
+      },
+      "afterIdle": {
+        "lcpMs": 336,
+        "cls": 0.0677,
+        "jsHeapUsedMB": 2.5,
+        "domNodes": 8267,
+        "jsEventListeners": 339,
+        "layoutCount": 89,
+        "scriptDurationS": 0.05,
+        "taskDurationS": 0.54
+      },
+      "loadRequests": 73,
+      "idleRequests": 0,
+      "idleRequestsPerMin": 0
+    }
+  }
+}

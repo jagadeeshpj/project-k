@@ -58,5 +58,8 @@ export function mountBrokerConfig(host) {
   }
   host.replaceChildren(h("section", { "aria-labelledby": "bc-h" }, h("h3", { id: "bc-h" }, "Broker order permission"),
     h("p", {}, "Separate from the read-only market-data token. Saving this does not enable real trading."), list, form, msg));
+  const algoHost = h("div", { class: "mode-broker" });
+  host.append(algoHost);
+  import("/assets/ws/algo-data.js").then((m) => m.mountAlgoData(algoHost)).catch(() => algoHost.replaceChildren(stateMsg("error", "Algo data settings unavailable")));
   call("GET", "").then(render).catch((e) => msg.replaceChildren(stateMsg("error", `Broker settings unavailable: ${e.message}`)));
 }

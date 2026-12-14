@@ -25,6 +25,13 @@ def test_trend_alignment_in_fixture_mode_is_honest_not_a_500(client):
     assert body["data_warnings"]
 
 
+def test_fixture_mode_upstox_fetch_fails_closed_without_network(monkeypatch):
+    from backend.upstox import MarketError, UpstoxMarket
+    monkeypatch.setenv("NEXUS_MARKET_MODE", "fixture")
+    with pytest.raises(MarketError, match="fixture mode"):
+        UpstoxMarket().master("NSE")  # instrument master download: the real path behind trend alignment and focus
+
+
 def test_trend_alignment_survives_a_history_provider_crash(client, monkeypatch):
     def boom(*a, **k):
         raise RuntimeError("provider exploded")

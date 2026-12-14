@@ -157,6 +157,8 @@ def market_day() -> date:
 
 
 def request_bytes(url, params=None, token=None, limit=16_000_000, *, transport=None):
+    if os.environ.get("NEXUS_MARKET_MODE") == "fixture":  # fixture mode never performs network I/O
+        raise MarketError("Upstox is unavailable in fixture mode")
     headers = {"Accept": "application/json"}
     if url == API + "/v3/user/get-funds-and-margin":
         headers["Api-Version"] = "3.0"
@@ -237,6 +239,7 @@ class UpstoxMarket:
         self.rate_limit_count = 0
         self.read_requests = deque()
         self.cash_calendar = None
+        self.algo = None  # optional read-only second data route, attached lazily by the data layer
         self.next_calendar_refresh = 0
 
     def reserve_read(self, priority=False):

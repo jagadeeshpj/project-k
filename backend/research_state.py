@@ -121,8 +121,9 @@ def event(conn, identifier, event_type, message, severity=0, metadata=None, dedu
     publish(conn, event_type, "research", severity, message, {**(metadata or {}), "research_id": identifier}, dedupe=dedupe, quiet=quiet)
 
 
-def activity_key(identifier, agent):
-    return f"research:{identifier}:{agent}" if identifier else agent
+def activity_key(identifier, agent, *fence):
+    """Run+role key (router, live activity). Add symbol, snapshot and attempt to name one fenced role attempt (MR-50)."""
+    return ":".join(("research", identifier, agent, *map(str, fence))) if identifier else agent
 
 
 def begin(store, settings):

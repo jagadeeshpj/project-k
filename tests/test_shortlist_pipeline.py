@@ -396,3 +396,244 @@ def test_heartbeat_written_and_stopped_at_on_shutdown(tmp_path, template):
     run_worker(p, store, 0.5)
     beat = ss.read_heartbeat(ss.heartbeat_path(store))
     assert beat["stopped_at"] == NOW and beat["reason"] == "app_closed" and beat["started_at"] == NOW and beat["pid"]
+
+
+# ------------------------------------------------------------------ P1-B1: supervision, partial quotes, clock, cursor
+
+def _stub_dossier(sym):
+    return type("D", (), {"symbol": sym, "horizon": "intraday", "fingerprint": "fp", "passes": True, "status": "PASS",
+                          "blockers": [], "score": 70.0})()
+
+
+def test_stage1_producer_error_does_not_strand_consumer(tmp_path, template):
+    u, store = make(tmp_path, template)
+    p, _, _ = pipeline(u)
+    real, n = p._compute_chunk, []
+
+    def boom(store, part, reference):
+        n.append(1)
+        if len(n) == 2:
+            raise RuntimeError("feature chunk failed")
+        return real(store, part, reference)
+    p._compute_chunk = boom
+    with pytest.raises(RuntimeError, match="feature chunk failed"):
+        asyncio.run(asyncio.wait_for(p.run_cycle(store, trigger="startup"), 20))
+    st = p.status()
+    assert st["pipeline"]["stage"] == "INTERRUPTED" and any(d["code"] == "stage1" for d in st["delays"])
+    with store.connect() as c:
+        assert c.execute("SELECT state FROM shortlist_cycles").fetchone()[0] == "INTERRUPTED"
+
+
+def test_stalled_stage_is_interrupted_and_next_cycle_runs(tmp_path, template):
+    u, store = make(tmp_path, template)
+    clock = Clock()
+    p, _, _ = pipeline(u, clock=clock, stall_after_s=0.2)
+
+    async def hang(ctx, index):
+        clock.m += 5  # no chunk progress for longer than the threshold
+        await asyncio.sleep(3600)
+    p._after_chunk = hang
+    out = asyncio.run(asyncio.wait_for(p.run_cycle(store, trigger="startup"), 20))
+    assert out["ran"] is False and out["reason"] == "stalled"
+    st = p.status()
+    assert st["pipeline"]["stage"] == "INTERRUPTED" and any(d["code"] == "stalled" for d in st["delays"])
+    with store.connect() as c:
+        assert c.execute("SELECT state FROM shortlist_cycles").fetchone()[0] == "INTERRUPTED"
+    p2, _, _ = pipeline(u)
+    recover(store, now=NOW)
+    assert cycle(p2, store)["ran"] is True
+
+
+def test_status_reports_stage_progress_age(tmp_path, template):
+    u, store = make(tmp_path, template)
+    clock = Clock()
+    p, _, _ = pipeline(u, clock=clock)
+    assert p.status()["progress"] == {"last_chunk_at": None, "age_s": None}
+    seen = []
+
+    async def look(ctx, index):
+        clock.m += 7
+        seen.append(p.status()["progress"])
+    p._after_chunk = look
+    cycle(p, store)
+    assert seen[0]["last_chunk_at"] == NOW and seen[0]["age_s"] == 7 and seen[1]["age_s"] == 7  # age resets per chunk
+
+
+def test_cursor_mismatch_restarts_from_zero(tmp_path, template, monkeypatch):
+    u, store = make(tmp_path, template)
+    computed, real = [], sf.compute_features
+    monkeypatch.setattr(sf, "compute_features", lambda conn, keys, **kw: (computed.append(list(keys)), real(conn, keys, **kw))[1])
+    p1, _, _ = pipeline(u)
+
+    async def crash(ctx, index):
+        if index == 1:
+            raise asyncio.CancelledError
+    p1._after_chunk = crash
+    with pytest.raises(asyncio.CancelledError):
+        cycle(p1, store)
+    with store.connect() as c:
+        cur = json.loads(c.execute("SELECT cursor FROM shortlist_cycles").fetchone()[0])
+        assert cur["count"] == 600 and cur["hash"] and cur["reference"]
+        cur["hash"] = "stale-universe"
+        c.execute("UPDATE shortlist_cycles SET cursor=?", (json.dumps(cur),))
+    keys = sorted(u.instruments)
+    first = {k for part in computed for k in part}
+    computed.clear()
+    # Features are cached by chunk, so observe the start through the cursor the new run commits first.
+    recover(store, now=NOW)
+    p2, _, _ = pipeline(u)
+    commits = []
+    real_cp = ss.checkpoint_cycle
+    monkeypatch.setattr(ss, "checkpoint_cycle", lambda conn, cid, cursor, prog: (commits.append(cursor["index"]), real_cp(conn, cid, cursor, prog))[1])
+    cycle(p2, store)
+    assert commits[0] == 50 and len(commits) == 12 and first <= set(keys)  # restarted at chunk 0, not after 100
+
+
+def test_partial_quotes_keep_records_and_mark_failures(tmp_path, template, monkeypatch):
+    u, store = make(tmp_path, template)
+    store.set_setting("emergency_stop", "true")
+    held, lost = "NSE_EQ|INE000000040", "NSE_EQ|INE000000041"
+    add_position(store, u.instruments[held]["symbol"])
+
+    class Partial(Exception):
+        records = {held: {"price": 101.0, "trade_time": NOW}}
+        failed = {lost: "429 exhausted"}
+
+    async def fake(*a, **k):
+        raise Partial()
+    monkeypatch.setattr(sp.data, "PartialQuoteError", Partial, raising=False)
+    monkeypatch.setattr(sp.data, "bulk_quotes", fake)
+    p, _, _ = pipeline(u)
+    cycle(p, store)
+    st = p.status()
+    assert st["last_ok"]["positions_at"] == NOW                       # P0 quote kept
+    assert st["data"]["quotes_failed"] == {lost: "429 exhausted"}      # explicit, not "no data"
+    assert any(d["code"] == "quotes:P0_POSITIONS" for d in st["delays"])
+
+
+def test_consolidate_uses_clock_now_and_venue_reference(tmp_path, template, monkeypatch):
+    u, store = make(tmp_path, template)
+    clock = Clock()
+    p, _, _ = pipeline(u, clock=clock)
+    key = "BSE_EQ|INE000000060"
+    sym = "BSE:X"
+    seen = {}
+    real = brain.consolidate
+
+    def spy(dossier, view, gates, *, freshness, now):
+        seen["now"] = now
+        return real(dossier, view, gates, freshness=freshness, now=now)
+    monkeypatch.setattr(brain, "consolidate", spy)
+    monkeypatch.setattr(sp.data, "data_freshness", lambda conn, keys, *, session: seen.update(session=session) or {keys[0]: "FRESH"})
+    ctx = sp._Cycle("c", "market", frozenset(), False, ShortlistSettings(), NOW, {"NSE": "2026-12-11", "BSE": "2026-12-04"}, pool=None)
+    clock.t = NOW + 500
+    p._consolidate(store, ctx, Candidate("intraday", key, sym, "INE000000060", 70.0, {}, None), _stub_dossier(sym), None, 100.0, 0)
+    assert seen["now"] == NOW + 500 and seen["session"] == "2026-12-04"   # BSE's own session, not the newest venue's
+
+
+def test_missing_venue_reference_is_not_fresh(tmp_path, template, monkeypatch):
+    u, store = make(tmp_path, template)
+    p, _, _ = pipeline(u)
+    monkeypatch.setattr(sp.data, "data_freshness", lambda conn, keys, *, session: dict.fromkeys(keys, "FRESH"))
+    ctx = sp._Cycle("c", "market", frozenset(), False, ShortlistSettings(), NOW, {"NSE": "2026-12-11"}, pool=None)
+    out = p._consolidate(store, ctx, Candidate("intraday", "BSE_EQ|INE000000060", "BSE:X", "INE000000060", 70.0, {}, None),
+                         _stub_dossier("BSE:X"), None, 100.0, 0)
+    assert out.status != "ENGINE_ELIGIBLE"
+    with store.connect() as c:
+        assert c.execute("SELECT freshness FROM shortlist_published WHERE symbol='BSE:X'").fetchone()[0] == "UNAVAILABLE"
+
+
+@pytest.mark.parametrize("message,code", [("database is locked", "db_locked"), ("no such table: x", "db_missing_table"),
+                                          ("database disk image is malformed", "db_corrupt")])
+def test_gate_db_error_surfaces_delay_and_stays_fail_closed(tmp_path, template, monkeypatch, message, code):
+    u, store = make(tmp_path, template)
+    p, _, _ = pipeline(u)
+
+    def broken(*a, **k):
+        raise sp.sqlite3.OperationalError(message)
+    monkeypatch.setattr(brain, "read_gates", broken)
+    ctx = sp._Cycle("c", "market", frozenset(), False, ShortlistSettings(), NOW, {}, pool=None)
+    out = p._consolidate(store, ctx, Candidate("intraday", "NSE_EQ|INE000000070", "X", "INE000000070", 70.0, {}, None),
+                         _stub_dossier("X"), None, 100.0, 0)
+    assert out.status != "ENGINE_ELIGIBLE"
+    assert any(d["code"] == code for d in p.status()["delays"])
+
+
+def test_resident_snapshot_matches_the_cycle_pool(tmp_path, template):
+    """The resident generation published after Stage 1 equals the streaming pool the same cycle persisted."""
+    from backend import shortlist_rank as rank
+    from backend.shortlist_config import quotas
+    u, store = make(tmp_path, template)
+    p, _, _ = pipeline(u)
+    assert p.resident.current() is None
+    cycle(p, store)
+    snap = p.resident.current()
+    with store.connect() as c:
+        pool = rank.load_pool(c, quotas(ShortlistSettings(**SMALL), "market"))
+    assert snap.generation == 1 and snap.listings == 600
+    for h in ("intraday", "swing", "short_term", "long_term", "multibagger"):
+        assert [(x.instrument_key, x.score) for x in snap.horizons[h]] == [(x.instrument_key, x.score) for x in pool.ranked(h)]
+    assert any(snap.horizons[h] for h in snap.horizons)
+    assert p.status()["resident"]["generation"] == 1
+
+
+def _fill_queue_then(p, clock, action):
+    """Hold the consumer after its first chunk until the producer is blocked on a full Stage-1 queue, then act."""
+    real, computed = p._compute_chunk, []
+
+    def counted(store, part, reference):
+        computed.append(1)
+        return real(store, part, reference)
+    p._compute_chunk = counted
+
+    async def hold(ctx, index):
+        while len(computed) < sp.QUEUE_SIZE + 2:  # 1 consumed + 8 queued + 1 waiting on put
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.1)
+        action()
+        await asyncio.sleep(3600)
+    p._after_chunk = hold
+
+
+def test_stall_cancel_with_full_queue_finishes_promptly(tmp_path, template):
+    """C1: the producer must not block on put(None) once cancelled with the queue full."""
+    u, store = make(tmp_path, template)
+    clock = Clock()
+    p, _, _ = pipeline(u, clock=clock, stall_after_s=0.2)
+
+    def stall():
+        clock.m += 5
+    _fill_queue_then(p, clock, stall)
+    out = asyncio.run(asyncio.wait_for(p.run_cycle(store, trigger="startup"), 30))
+    assert out["ran"] is False and out["reason"] == "stalled"
+
+
+def test_consumer_error_with_full_queue_does_not_hang(tmp_path, template):
+    u, store = make(tmp_path, template)
+    clock = Clock()
+    p, _, _ = pipeline(u, clock=clock)
+
+    def boom():
+        raise RuntimeError("stage 2 failed")
+    _fill_queue_then(p, clock, boom)
+    with pytest.raises(RuntimeError, match="stage 2 failed"):
+        asyncio.run(asyncio.wait_for(p.run_cycle(store, trigger="startup"), 30))
+    assert p.status()["pipeline"]["stage"] == "INTERRUPTED"
+
+
+def test_gap_recovery_progress_is_not_a_stall(tmp_path, template):
+    """I3: a long recovery whose candle ranges keep completing is progress; only a silent one is a stall."""
+    u, store = make(tmp_path, template)
+    for k in ("NSE_EQ|INE000000003", "NSE_EQ|INE000000005", "NSE_EQ|INE000000007"):
+        add_position(store, u.instruments[k]["symbol"])
+    clock = Clock()
+    p, _, _ = pipeline(u, clock=clock, stall_after_s=0.5)
+    real, calls = p.market.candles, []
+
+    def slow(*a, **k):
+        calls.append(1)
+        clock.m += 0.4  # each range takes 0.4 s of the 0.5 s allowance; together they exceed it
+        return real(*a, **k)
+    p.market.candles = slow
+    out = cycle(p, store)
+    assert out["ran"] is True and len(calls) >= 3

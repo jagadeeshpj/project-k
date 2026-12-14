@@ -168,8 +168,9 @@ def main():
     if args.port in ports:
         sys.exit(f"port {args.port} is reserved")
     db = args.db or str(Path(tempfile.mkdtemp(prefix="nexus-e2e-")) / "paper.db")
-    if Path(db).resolve() == (Path(__file__).resolve().parent.parent / "data" / "nexus.db"):
-        sys.exit("refusing to use the real database data/nexus.db")
+    tmp = Path(tempfile.gettempdir()).resolve()
+    if tmp not in Path(db).resolve().parents:  # temp-root rule, checked before the app is imported
+        sys.exit(f"refusing a database outside the temp dir ({tmp}): {db}")
     # Credential isolation: the backend resolves %LOCALAPPDATA%\NexusPro\*.dpapi, so redirect it into the temp dir.
     home = Path(db).resolve().parent / "e2e-appdata"
     secrets = home / "NexusPro"

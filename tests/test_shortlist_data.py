@@ -171,6 +171,64 @@ def test_429_retries_without_duplicate_batches(tmp_path):
     assert len(inner.calls) == 5  # 4 batches + the single 429
 
 
+def test_one_failed_batch_keeps_everything_else(tmp_path):
+    u = fx.make_universe(1200, 3, end=END)
+    inner = fx.fixture_fetch(u)
+    keys, store = list(u.instruments), new_store(tmp_path)
+    reused, bad = keys[:100], keys[100:600]  # batch 1 of the 1100 uncached keys = keys[100:600]
+    day = datetime.fromtimestamp(NOW, IST).date().isoformat()
+    with store.connect() as c:
+        c.executemany("INSERT INTO discovery_visits VALUES (?,?,?,?,?,?,?)",
+                      [(day, k, "S", i, 1, json.dumps({"instrument_key": k, "fetched_at": NOW - 10, "price": 1.0}), None)
+                       for i, k in enumerate(reused)])
+
+    def fetch(url, params=None, token=None, **kw):
+        if params["instrument_key"].split(",")[0] == bad[0]:
+            raise MarketError("boom", 500)
+        return inner(url, params, token, **kw)
+    with pytest.raises(sd.PartialQuoteError) as ei:
+        run(lambda s: sd.bulk_quotes(market(fetch), SETTINGS, s, keys, priority=Priority.P3_PROMOTION, now=NOW,
+                                     max_age_s=60, store=store))
+    e = ei.value
+    assert set(e.records) == set(keys) - set(bad)  # cached reuse + the other batch
+    assert set(e.failed) == set(bad) and all("boom" in r for r in e.failed.values())
+
+
+class _Sched:
+    def __init__(self, plan):
+        self.plan = plan
+
+    def submit(self, sig, pr, lane, fn, uses_read=False):
+        async def go():
+            return await fn()
+        return asyncio.ensure_future(go())
+
+
+def test_run_all_keeps_non_429_error_when_429_retried():
+    calls = {"a": 0}
+
+    async def a():
+        calls["a"] += 1
+        if calls["a"] == 1:
+            raise MarketError("slow down", 429, 0)
+        return "ok"
+
+    async def b():
+        raise MarketError("broken", 500)
+    results, errors = asyncio.run(sd._run_all(_Sched(None), {"a": (Priority.P3_PROMOTION, a), "b": (Priority.P3_PROMOTION, b)}))
+    assert results == {"a": "ok"} and list(errors) == ["b"] and calls["a"] == 2
+
+
+def test_run_all_reports_both_non_429_and_exhausted_429():
+    async def a():
+        raise MarketError("slow down", 429, 0)
+
+    async def b():
+        raise MarketError("broken", 500)
+    results, errors = asyncio.run(sd._run_all(_Sched(None), {"a": (Priority.P3_PROMOTION, a), "b": (Priority.P3_PROMOTION, b)}))
+    assert not results and set(errors) == {"a", "b"}
+
+
 def test_invalid_ohlc_skipped():
     day = "2026-12-03"
     ms = str(int(datetime(2026, 12, 3, 15, 29, tzinfo=IST).timestamp() * 1000))

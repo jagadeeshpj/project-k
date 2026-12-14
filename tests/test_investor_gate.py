@@ -14,9 +14,9 @@ def test_schema_15_migration_with_backup(tmp_path):
         c.execute("DROP TABLE investor_gate_verdicts")
         c.execute("PRAGMA user_version=14")
     store = Store(str(path))
-    assert "pre-schema-16" in [b["label"] for b in index_backups(str(path))]
+    assert "pre-schema-17" in [b["label"] for b in index_backups(str(path))]
     with store.connect() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 16
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 17
         assert conn.execute("SELECT 1 FROM sqlite_master WHERE name='investor_gate_verdicts'").fetchone()
 
 

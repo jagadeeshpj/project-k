@@ -1,5 +1,6 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+import json
 from pathlib import Path
 import sqlite3
 from threading import Thread
@@ -152,3 +153,17 @@ def test_shutdown_stays_blocked_for_positions_then_verifies_backup(store, monkey
             sleep(.15)
         assert client.get("/api/sessions").json()["shutdown"] == "READY"
         assert client.get("/api/recovery").json()["backups"][0]["label"] == "shutdown"
+
+
+def test_recover_records_unmonitored_downtime_gap_without_fabricating_fills(store):
+    now = int(time()) + 3600  # later than any audit row written by store init
+    with store.connect() as conn:
+        conn.execute("INSERT OR REPLACE INTO worker_checkpoints VALUES('scanner',?, 'ACTIVE','{}')", (now - 600,))
+        before = conn.execute("SELECT COUNT(*) FROM orders").fetchone()[0]
+    recover(Store(store.path), now=now)
+    with store.connect() as conn:
+        gap = json.loads(conn.execute("SELECT detail FROM worker_checkpoints WHERE worker='recovery'").fetchone()[0])["downtime_gap"]
+        audited = json.loads(conn.execute("SELECT detail FROM audit_log WHERE event='downtime_gap'").fetchone()[0])
+        assert conn.execute("SELECT COUNT(*) FROM orders").fetchone()[0] == before
+    assert gap == audited and gap["seconds"] == 600 and gap["intragap"] == "intragap path unknown"
+    assert datetime.fromisoformat(gap["end"]) - datetime.fromisoformat(gap["start"]) == timedelta(seconds=600)

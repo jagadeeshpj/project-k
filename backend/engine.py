@@ -81,6 +81,7 @@ class EngineConfig(BaseModel):
     allow_cloud_market_evidence: bool = False
     allow_cloud_research_review: bool = False
     research_cloud_backup: bool = False
+    evidence_failure_limit: int = Field(3, ge=1, le=20)  # MR-32: consecutive failed evidence fetches before admission pauses
 
 
 class Review(BaseModel):
@@ -166,6 +167,62 @@ def save_engine(store, config):
 def unanimous(reviews):
     return set(reviews) == set(ROLES) and all(review and review.decision == "APPROVE" and not review.objections
                                               for review in reviews.values())
+
+
+VOTES = {"APPROVE", "HOLD", "REJECT"}
+SEAL_SECONDS = 1800  # ponytail: twice the longest research-cache TTL (900 s), so a reused validated review cannot expire mid-reuse
+
+
+def evidence_sources(evidence):
+    """Evidence without transport timestamps, so the same facts always hash the same."""
+    sources = {}
+    for name, value in evidence.items():
+        if isinstance(value, dict):
+            value = {key: item for key, item in value.items() if key != "received"}
+            if name == "market" and isinstance(value.get("indicators"), dict):
+                value["indicators"] = {key: item for key, item in value["indicators"].items() if key != "feature_cache_hit"}
+        sources[name] = value
+    return sources
+
+
+def _digest(value):
+    return sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
+
+
+def evidence_snapshot(symbol, refs, *context):
+    """MR-50: content id of one candidate's evidence (plus any review context). Reports are sealed against it."""
+    return _digest([symbol, evidence_sources(refs), *context])
+
+
+def _seal_digest(report):
+    return _digest({key: value for key, value in report.items() if key not in {"seal", "cached"}})
+
+
+def seal(report, *, owner, symbol, snapshot, attempt, now=None):
+    """MR-50: a role report is sealed when submitted. Any later edit breaks the digest, so the report stops counting.
+    ponytail: an integrity digest, not a signature; nothing outside this process writes reports."""
+    body = {**report, "owner": owner, "symbol": symbol, "snapshot": snapshot, "attempt": attempt,
+            "sealed_at": int(time() if now is None else now)}
+    return {**body, "seal": _seal_digest(body)}
+
+
+def sealed_votes(reports, symbol, snapshot, now=None):
+    """One intact, unexpired sealed report per role for this candidate and evidence snapshot. A role with two such
+    reports is ambiguous and drops out (fail closed)."""
+    now = time() if now is None else now
+    found = {}
+    for report in reports:
+        stamp = report.get("sealed_at") if isinstance(report, dict) else None
+        if (isinstance(stamp, int) and 0 <= now - stamp <= SEAL_SECONDS and report.get("agent") in ROLES
+                and report.get("symbol") == symbol and report.get("snapshot") == snapshot and report.get("seal") == _seal_digest(report)):
+            found.setdefault(report["agent"], []).append(report)
+    return {role: items[0] for role, items in found.items() if len(items) == 1}
+
+
+def sealed_quorum(reports, symbol, snapshot, now=None):
+    """Exactly five distinct sealed reports on the same candidate and snapshot, each APPROVE without objections."""
+    valid = sealed_votes(reports, symbol, snapshot, now)
+    return set(valid) == set(ROLES) and all(item["state"] == "APPROVE" and not item.get("objections") for item in valid.values())
 
 
 NEWS_UNVERIFIED = "positive claim not verified"
@@ -261,8 +318,38 @@ class Engine:
         self.review_job = None
         self.scheduler_heartbeat = None
         self.protection_waiting = ()
+        self.evidence_failures = 0
         self.news_warmup = None
         self.visible = {}
+
+    @staticmethod
+    def evidence_paused(store):
+        with store.connect() as conn:
+            return conn.execute("SELECT value FROM settings WHERE key='evidence_pause'").fetchone() is not None
+
+    def note_evidence(self, store, ok):
+        """MR-32/S3: N consecutive failed evidence fetches publish ONE system warning and pause new admission (fail closed)
+        until a fetch succeeds or `resume_evidence` is called. Protective exits never read this flag."""
+        if ok:
+            self.resume_evidence(store)
+            return
+        self.evidence_failures += 1
+        limit = engine_config(store).evidence_failure_limit
+        if self.evidence_failures < limit or self.evidence_paused(store):
+            return
+        session = active_session(store)
+        with store.connect() as conn:
+            conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES ('evidence_pause',?)", (str(int(time())),))
+            publish(conn, "RISK_WARNING", "system", 3,
+                    f"Evidence collection failed {self.evidence_failures} times in a row; new research and entries are paused. Protection continues.",
+                    {"failures": self.evidence_failures}, session=session["id"] if session else None)
+            store.audit("evidence_layer_paused", {"failures": self.evidence_failures, "limit": limit}, conn)
+
+    def resume_evidence(self, store):
+        self.evidence_failures = 0
+        with store.connect() as conn:
+            if conn.execute("DELETE FROM settings WHERE key='evidence_pause'").rowcount:
+                store.audit("evidence_layer_resumed", {}, conn)
 
     def status(self, store):
         config = engine_config(store)
@@ -604,12 +691,19 @@ class Engine:
         with store.connect() as conn:
             record_stage(conn, identifier, "RESEARCH_START", self.market.quote_snapshot()[0].get(symbol))
         evidence_started = monotonic()
-        evidence = await self.evidence(store, row)
+        try:
+            evidence = await self.evidence(store, row)
+        except Exception:
+            self.note_evidence(store, False)
+            raise
+        self.note_evidence(store, bool(evidence.get("blocked") or evidence["evidence"]))  # nothing collected = failure
         evidence_ms = round((monotonic() - evidence_started) * 1000)
         validate_started = monotonic()
         available = sorted(evidence["evidence"])
         store.audit("candidate_evidence", {"candidate": identifier, "symbol": symbol, "sources": available})
         verdicts = {}
+        sealed = []
+        snapshot = evidence_snapshot(symbol, evidence["evidence"])
         with store.connect() as conn:
             blocked = evidence.get("blocked") or intelligence_hold(conn, symbol, evidence.get("issuer"))
             record_stage(conn, identifier, "EVIDENCE_READY", row)
@@ -627,6 +721,10 @@ class Engine:
                                                          evidence, config.timeout, config.agent_models.get(role), session_id,
                                                          identifier) for role in ready_roles))
             verdicts = dict(zip(ready_roles, reports))
+            # MR-50: seal each report as submitted; the News policy below edits a copy, never the sealed vote.
+            sealed = [seal({"agent": role, "state": item[0].decision, "objections": item[0].objections, "evidence": item[0].evidence},
+                           owner=identifier, symbol=symbol, snapshot=snapshot, attempt=identifier)
+                      for role, item in verdicts.items() if item[0]]
         visible = self.visible.pop("Critical Review", None)
         downgraded = []
         if "News" in verdicts and verdicts["News"][0]:
@@ -672,7 +770,9 @@ class Engine:
                                                    "vote": summary[-1]["verdict"], "latency_ms": latency,
                                                    "reason": error, "provider": route.get("provider"), "model": route.get("model"),
                                                    "evidence": report.evidence if report else []})
-        consensus = unanimous({role: item[0] for role, item in verdicts.items()})
+        # Five distinct sealed reports on the evidence as it stands now; a changed snapshot leaves none current.
+        consensus = (unanimous({role: item[0] for role, item in verdicts.items()})
+                     and sealed_quorum(sealed, symbol, evidence_snapshot(symbol, evidence["evidence"])))
         gated = bool(consensus and gate and gate["verdict"] != "PASS")
         approved = bool(consensus and gate and gate["verdict"] == "PASS")
         action = "BUY" if approved else "INCOMPLETE" if self.discovery and len(votes) < len(ROLES) else "HOLD"
@@ -845,6 +945,8 @@ class Engine:
                     continue
                 if not self.fill_protection(store, position, tick, close, session, bid, tick.get("fetched_at")):
                     waiting.append(symbol)
+            elif close:
+                waiting.append(symbol)  # C19: exit due but no LIVE tick; visibility only, never a fabricated fill
         # Read fallback once, after processing all exits which already have an executable bid.
         rest = {}
         if missing_books:
@@ -955,6 +1057,8 @@ class Engine:
                 allowed = session and session["state"] == "ACTIVE" and time() < entry_cutoff(session) and not config.scan_paused
                 if allowed and store.setting("emergency_stop") == "true":
                     allowed = False  # Emergency Stop: no new autonomous entries (protective exits run elsewhere)
+                if allowed and self.evidence_paused(store):
+                    allowed = False  # MR-32: evidence layer failing; fail closed until a fetch succeeds or manual resume
                 if self.review_job and self.review_job.done():
                     finished = self.review_job
                     self.review_job = None

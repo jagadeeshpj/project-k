@@ -1,20 +1,24 @@
 """NEXUS Buddy structured analysis: assembles existing data (gate, trend, financials, intelligence) into one JSON,
 and records an AI-written narrative as a normal Buddy turn. The AI never supplies figures: it is shown the
 assembled facts, told not to state prices, and any currency amount in its reply is redacted."""
+import asyncio
+import hashlib
 import json
 import logging
 import re
 import sqlite3
-from time import time
+from time import monotonic, time
 from urllib.parse import urlsplit
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend import news_risk, news_store
-from backend.ai_providers import ENDPOINTS, ProviderError, config_for, local_inference
+from backend.ai_providers import ProviderError
+from backend.ai_router import AIRouter
 from backend.intelligence import events as intel_events, held, public_url
 from backend.investment import financial_evidence
 from backend.investor_gate import latest_verdict
@@ -32,6 +36,12 @@ PROMPT = ("You are NEXUS Buddy, a cautious equity research assistant for a paper
           "provided. Never state, estimate or invent any price, target, or monetary figure; refer to data sections by name instead. "
           "Explain in plain prose the case for and against, key risks and what to watch. If a section is unavailable, say so. "
           "This is research support, not advice, and cannot place trades.")
+# A claim row is inserted before any provider I/O. The Buddy chat worker only picks QUEUED/RUNNING (buddy.py), so this status is
+# invisible to it. Recovery: a claim whose `expires` has passed (owner crashed) is taken over by the next identical (same id +
+# payload) ask; a different payload for that id is always 409. Nothing else sweeps stale claims.
+CLAIM, CLAIM_SECONDS = "ANALYSING", 180
+INTENTS = (("risks", r"risk|downside|danger|red flag|concern"), ("valuation", r"valu|expensive|cheap|overpriced|\bpe\b|multiple"),
+           ("growth", r"growth|revenue|earnings|profit|margin"), ("news", r"news|headline|announce|event|catalyst"))
 
 
 class AnalyseAsk(BaseModel):
@@ -84,9 +94,19 @@ def derive(sections):
     return {"reasons_to_buy": tag(buy), "reasons_to_avoid": tag(avoid), "entry_conditions": tag(entry), "downside_risks": tag(risk)}
 
 
+def intent(question):
+    """Local classification into a fixed whitelist; the only thing a cloud model learns about the question."""
+    return next((name for name, pattern in INTENTS if re.search(pattern, question, re.I)), "overview")
+
+
+def fingerprint(chat, question, symbol):
+    return hashlib.sha256(json.dumps([str(chat), question, symbol]).encode()).hexdigest()
+
+
 def cloud_facts(data):
-    """Cloud AI never sees headlines or event titles (news also feeds intelligence events): publisher domain, date, class and
-    category only; risks as tier and topic."""
+    """Non-local models get public-source sections only, never headlines or event titles (news also feeds intelligence events):
+    publisher domain, date, class and category; risks as tier and topic. Price/quote, trend (candles), financials (Upstox
+    fundamentals) and gate verdicts (source not proven public) are withheld, as is anything portfolio-related (blocked flag)."""
     news, intel = data.get("news") or {}, data.get("intelligence") or {}
     stories = [{"publisher_domain": urlsplit(x.get("link") or "").hostname or "", "date": time_iso(x.get("published_at")),
                 "item_class": x["item_class"], "category": x["category"], "verified": x["verified"]} for x in news.get("stories") or []]
@@ -94,8 +114,8 @@ def cloud_facts(data):
                "publisher_domain": next((urlsplit(l["url"]).hostname for l in e["links"]), "")} for e in intel.get("events") or []]
     risks = [{k: r[k] for k in ("tier", "topic", "source_class", "opened_at")} for r in data.get("risks") or []]
     intel = {**intel, "events": events} if "events" in intel else intel
-    drop = [{**x, "text": x["text"].split(":")[0]} if x["text"].startswith("Corporate event:") else x for x in data["downside_risks"]]
-    return {**data, "news": {**news, "stories": stories}, "catalysts": [], "risks": risks, "intelligence": intel, "downside_risks": drop}
+    return {"news": {**news, "stories": stories}, "intelligence": intel, "risks": risks,
+            "withheld": "price, trend, gate, financial and portfolio sections are not shared with this model"}
 
 
 def time_iso(t):
@@ -103,8 +123,9 @@ def time_iso(t):
     return datetime.fromtimestamp(t, UTC).date().isoformat() if isinstance(t, int) and t > 0 else ""
 
 
-def buddy_analysis_router(current_store, market, providers, fixture_mode):
+def buddy_analysis_router(current_store, market, providers, fixture_mode, ai_router=None):
     router = APIRouter(prefix="/api/buddy-analysis")
+    ai_router = ai_router or AIRouter(providers)  # ponytail: app.py should pass its shared AIRouter so local gating shares slots
 
     def assemble(symbol):
         store = current_store()
@@ -183,6 +204,50 @@ def buddy_analysis_router(current_store, market, providers, fixture_mode):
         localhost_settings(request)
         return await run_in_threadpool(assemble, check(symbol))
 
+    def claim(store, chat, body, symbol):
+        """Returns ("own", None), ("done", row) or ("busy", None); 409 for the same id with another payload."""
+        digest = fingerprint(chat, body.question, symbol)
+        now = int(time())
+        with store.connect() as conn:
+            try:
+                conn.execute("INSERT INTO buddy_turns VALUES(?,?,?,?,?,?,?,?,NULL,NULL)", (str(body.id), str(chat), body.question, "smart",
+                             json.dumps({"symbols": [symbol] if symbol else [], "fingerprint": digest}), CLAIM, now, now + CLAIM_SECONDS))
+                return "own", None
+            except sqlite3.IntegrityError:
+                row = conn.execute("SELECT * FROM buddy_turns WHERE id=?", (str(body.id),)).fetchone()
+            if not row or row["chat_id"] != str(chat) or json.loads(row["inputs"]).get("fingerprint") != digest:
+                raise HTTPException(409, "Request ID already used")
+            if row["status"] != CLAIM:
+                return "done", row
+            if row["expires"] <= now and conn.execute("UPDATE buddy_turns SET expires=? WHERE id=? AND status=? AND expires=?",
+                                                     (now + CLAIM_SECONDS, str(body.id), CLAIM, row["expires"])).rowcount:
+                return "own", None
+            return "busy", None
+
+    def conclude(store, ident, status, result):
+        with store.connect() as conn:
+            conn.execute("UPDATE buddy_turns SET status=?,completed=unixepoch(),result=? WHERE id=? AND status=?",
+                         (status, json.dumps(result) if result else None, str(ident), CLAIM))
+
+    async def narrate(store, symbol, question, data):
+        ai = {"state": "unavailable", "label": "AI"}
+        if store.setting("emergency_stop") == "true":
+            return {**ai, "reason": "Emergency Stop"}
+        payload = {"symbol": symbol, "question": question, "facts": data}  # local models only
+        public = {"symbol": symbol, "intent": intent(question), "facts": cloud_facts(data) if data else {}}
+        size = len(json.dumps(payload)) + 700
+        rejections = []
+        if not ai_router.ranked(store, "Buddy", size, diagnostic=True, rejections=rejections, external_inbound=len(json.dumps(public)) + 700):
+            log.info("buddy-analysis no eligible model: %s", rejections[:3])
+            return {**ai, "reason": "No eligible AI model. Register a free or local model in AI Router."}
+        try:
+            text, route = await ai_router.complete(store, "Buddy", PROMPT, payload, lambda raw: raw.strip(), diagnostic=True,
+                                                   max_tokens=700, external=public)
+            return {"state": "ok", "label": "AI", "provider": route["provider"], "model": route["model"], "text": NUMBER.sub(REDACTED, text)}
+        except (ProviderError, OSError, ValueError) as error:
+            log.warning("buddy-analysis provider failed: %r", error)
+            return {**ai, "state": "error", "reason": "The AI provider failed"}
+
     @router.post("/chats/{chat}/ask", status_code=201)
     async def ask(chat: UUID, body: AnalyseAsk, request: Request):
         localhost_settings(request)
@@ -191,32 +256,24 @@ def buddy_analysis_router(current_store, market, providers, fixture_mode):
         with store.connect() as conn:
             if not conn.execute("SELECT 1 FROM buddy_chats WHERE id=?", (str(chat),)).fetchone():
                 raise HTTPException(404, "Conversation unavailable")
-            if conn.execute("SELECT 1 FROM buddy_turns WHERE id=?", (str(body.id),)).fetchone():
-                raise HTTPException(409, "Request ID already used")
-        data = await run_in_threadpool(assemble, symbol) if symbol else None
-        ai = {"state": "unavailable", "label": "AI"}
-        name = next((n for n in ENDPOINTS if (c := config_for(store, n)).enabled and c.model), None)
-        facts = data if not data or (name and local_inference(name, config_for(store, name))) else cloud_facts(data)
-        if not name:
-            ai["reason"] = "No AI provider is enabled with a model. Configure one in Settings."
-        else:
-            try:
-                text = await providers.complete(store, name, PROMPT, {"symbol": symbol, "question": body.question, "facts": facts}, max_tokens=700)
-                ai = {"state": "ok", "label": "AI", "provider": name, "model": config_for(store, name).model,
-                      "text": NUMBER.sub(REDACTED, text.strip())}
-            except (ProviderError, OSError, ValueError) as error:
-                log.warning("buddy-analysis provider failed: %r", error)
-                ai.update(state="error", reason="The AI provider failed", provider=name)
+        deadline = monotonic() + 60
+        while (state := claim(store, chat, body, symbol))[0] != "own":
+            if state[0] == "done":
+                return {"id": str(body.id), "status": state[1]["status"], "result": json.loads(state[1]["result"] or "null")}
+            if monotonic() > deadline:
+                return JSONResponse({"id": str(body.id), "status": CLAIM, "result": None}, status_code=202)
+            await asyncio.sleep(.1)
+        try:
+            data = await run_in_threadpool(assemble, symbol) if symbol else None
+            ai = await narrate(store, symbol, body.question, data)
+        except BaseException:
+            conclude(store, body.id, "FAILED", None)
+            raise
         result = {"summary": ai.get("text") or f"AI answer unavailable: {ai['reason']}", "ai": ai, "analysis": data,
                   "symbols": [symbol] if symbol else []}
         status = "COMPLETE" if ai["state"] == "ok" else "PARTIAL" if data else "FAILED"
-        now = int(time())
+        conclude(store, body.id, status, result)
         with store.connect() as conn:
-            try:
-                conn.execute("INSERT INTO buddy_turns VALUES(?,?,?,?,?,?,?,?,?,?)", (str(body.id), str(chat), body.question, "smart",
-                             json.dumps({"symbols": result["symbols"]}), status, now, now + 600, now, json.dumps(result)))
-            except sqlite3.IntegrityError:
-                raise HTTPException(409, "Request ID already used")
             conn.execute("UPDATE buddy_chats SET updated=unixepoch(), title=CASE WHEN title='New research' THEN ? ELSE title END WHERE id=?",
                          (body.question[:90], str(chat)))
         return {"id": str(body.id), "status": status, "result": result}

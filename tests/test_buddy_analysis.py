@@ -1,11 +1,17 @@
+import asyncio
 import json
+import socket
+from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
+
+import pytest
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import backend.buddy_analysis as ba
 from backend.ai_providers import ProviderConfig, ProviderError
+from backend.ai_router import ModelProfile, RouterSettings
 from backend.core import Store
 from backend.upstox import MarketError
 from tests.gate_helpers import seed_pass
@@ -20,17 +26,36 @@ class FakeMarket:
 
 
 class FakeProviders:
-    reply, error, seen = "Looks mixed. Target ₹1,800 and Rs 2000 are possible.", None, None
+    reply, error, seen, calls, delay = "Looks mixed. Target ₹1,800 and Rs 2000 are possible.", None, None, [], 0
 
-    async def complete(self, store, name, prompt, evidence, max_tokens=400, **_k):
+    def usage(self, _store, _name):
+        return {"daily_tokens": 0, "monthly_tokens": 0}
+
+    async def complete(self, store, name, prompt, evidence, max_tokens=400, model=None, **_k):
         FakeProviders.seen = (name, evidence)
+        FakeProviders.calls.append((name, evidence))
+        if FakeProviders.delay:
+            await asyncio.sleep(FakeProviders.delay)
         if self.error:
             raise self.error
         return self.reply
 
 
+@pytest.fixture(autouse=True)
+def loopback_only(monkeypatch):
+    real = socket.socket.connect
+
+    def guard(sock, address):
+        if str(address[0]) not in ("127.0.0.1", "::1", "localhost"):
+            raise AssertionError(f"non-loopback connect {address}")
+        return real(sock, address)
+
+    monkeypatch.setattr(socket.socket, "connect", guard)
+
+
 def make(tmp_path, monkeypatch):
     store = Store(str(tmp_path / "b.db"))
+    FakeProviders.calls, FakeProviders.seen, FakeProviders.delay = [], None, 0
     monkeypatch.setattr(ba, "collect_alignment", lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("no candles")))
     app = FastAPI()
     app.include_router(ba.buddy_analysis_router(lambda: store, FakeMarket(), FakeProviders(), lambda: False))
@@ -40,10 +65,21 @@ def make(tmp_path, monkeypatch):
     return store, TestClient(app, base_url="http://127.0.0.1"), chat
 
 
-def enable(store, name="ollama"):
+def enable(store, name="ollama", tier=None):
+    """Enable a provider AND register a router profile (the drawer now routes through ai_router)."""
+    tier = tier or ("free" if name in ("gemini", "groq", "ollama") else "paid")
+    paid = {"input_rate": 1, "output_rate": 1} if tier == "paid" else {}
     with store.connect() as conn:
         conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)",
-                     (f"ai_provider:{name}", ProviderConfig(enabled=True, model="m").model_dump_json()))
+                     (f"ai_provider:{name}", ProviderConfig(enabled=True, model="m", free_tier_confirmed=True).model_dump_json()))
+        row = conn.execute("SELECT value FROM settings WHERE key='ai_router'").fetchone()
+        config = RouterSettings.model_validate_json(row[0]) if row else RouterSettings(mode="quality", paid_authorized=True)
+        config.profiles.append(ModelProfile(provider=name, model="m", tier=tier, context_tokens=100000, **paid))
+        conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('ai_router',?)", (config.model_dump_json(),))
+
+
+def ask(client, chat, question="q", symbol="", ident=None):
+    return client.post(f"/api/buddy-analysis/chats/{chat}/ask", json={"id": ident or str(uuid4()), "question": question, "symbol": symbol})
 
 
 def test_analysis_assembles_real_data_and_marks_missing(tmp_path, monkeypatch):
@@ -106,20 +142,93 @@ def test_every_number_in_ai_text_is_redacted(tmp_path, monkeypatch):
     assert text.count("[number removed") == 4 and "3 risks" in text
 
 
-def test_duplicate_turn_race_is_409(tmp_path, monkeypatch):
+def test_same_id_different_payload_is_409_without_a_call(tmp_path, monkeypatch):
     store, client, chat = make(tmp_path, monkeypatch)
     enable(store)
     ident = str(uuid4())
-    orig = FakeProviders.complete
+    assert ask(client, chat, "a", ident=ident).status_code == 201 and len(FakeProviders.calls) == 1
+    r = ask(client, chat, "b", ident=ident)
+    assert r.status_code == 409 and "UNIQUE" not in r.text and len(FakeProviders.calls) == 1
+    again = ask(client, chat, "a", ident=ident)
+    assert again.status_code == 201 and len(FakeProviders.calls) == 1 and again.json()["status"] == "COMPLETE"
 
-    async def racing(self, *a, **k):
+
+def test_concurrent_identical_asks_make_one_call_and_one_terminal_row(tmp_path, monkeypatch):
+    store, client, chat = make(tmp_path, monkeypatch)
+    enable(store)
+    FakeProviders.delay = .4
+    ident = str(uuid4())
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(ask, client, chat, "q", "", ident)
+        for _ in range(100):  # wait until the claim row exists, then race the duplicate
+            with store.connect() as conn:
+                claim = conn.execute("SELECT status FROM buddy_turns WHERE id=?", (ident,)).fetchone()
+                worker = conn.execute("SELECT 1 FROM buddy_turns WHERE status IN ('QUEUED','RUNNING')").fetchone()
+            if claim:
+                break
+            asyncio.run(asyncio.sleep(.02))
+        second = pool.submit(ask, client, chat, "q", "", ident)
+        results = [first.result(), second.result()]
+    assert claim["status"] not in ("QUEUED", "RUNNING", "COMPLETE", "PARTIAL", "FAILED") and worker is None
+    assert [r.status_code for r in results] == [201, 201] and len(FakeProviders.calls) == 1
+    assert {r.json()["status"] for r in results} == {"COMPLETE"}
+    with store.connect() as conn:
+        rows = conn.execute("SELECT status FROM buddy_turns WHERE id=?", (ident,)).fetchall()
+    assert [r["status"] for r in rows] == ["COMPLETE"]
+
+
+def test_in_flight_claim_with_other_payload_is_409_and_stale_claim_is_recovered(tmp_path, monkeypatch):
+    store, client, chat = make(tmp_path, monkeypatch)
+    enable(store)
+    ident = str(uuid4())
+    def claim(fp, expires):
         with store.connect() as conn:
-            conn.execute("INSERT INTO buddy_turns VALUES(?,?,?,?,?,?,?,?,?,?)", (ident, chat, "q", "smart", "{}", "COMPLETE", 1, 2, 1, "{}"))
-        return await orig(self, *a, **k)
+            conn.execute("DELETE FROM buddy_turns WHERE id=?", (ident,))
+            conn.execute("INSERT INTO buddy_turns VALUES(?,?,?,?,?,?,?,?,NULL,NULL)", (ident, chat, "q", "smart",
+                         json.dumps({"fingerprint": fp}), ba.CLAIM, 1, expires))
+    claim(ba.fingerprint(chat, "other", ""), 2 ** 31)
+    assert ask(client, chat, "q", ident=ident).status_code == 409 and not FakeProviders.calls
+    claim(ba.fingerprint(chat, "q", ""), 5)  # crashed owner: claim long expired
+    r = ask(client, chat, "q", ident=ident)
+    assert r.status_code == 201 and r.json()["status"] == "COMPLETE" and len(FakeProviders.calls) == 1
 
-    monkeypatch.setattr(FakeProviders, "complete", racing)
-    r = client.post(f"/api/buddy-analysis/chats/{chat}/ask", json={"id": ident, "question": "q"})
-    assert r.status_code == 409 and "IntegrityError" not in r.text and "UNIQUE" not in r.text
+
+def test_emergency_stop_makes_no_provider_call(tmp_path, monkeypatch):
+    store, client, chat = make(tmp_path, monkeypatch)
+    enable(store)
+    store.set_setting("emergency_stop", "true")
+    out = ask(client, chat, "q", "INFY").json()
+    assert not FakeProviders.calls
+    assert out["result"]["ai"]["state"] == "unavailable" and out["result"]["ai"]["reason"] == "Emergency Stop"
+    assert out["status"] == "PARTIAL" and out["result"]["analysis"]["symbol"] == "INFY"
+
+
+def test_non_local_provider_never_gets_question_holdings_or_price(tmp_path, monkeypatch):
+    store, client, chat = make(tmp_path, monkeypatch)
+    enable(store, "groq")
+    enable(store)  # ollama local; groq outranks it in router priority
+    ask(client, chat, "my holdings ZQPRIV valuation of INFY?", "INFY")
+    name, payload = FakeProviders.calls[0]
+    assert name == "groq" and len(FakeProviders.calls) == 1
+    blob = json.dumps(payload)
+    assert "ZQPRIV" not in blob and "holdings" not in blob and "1500" not in blob and "1400" not in blob
+    assert payload["intent"] == "valuation" and "question" not in payload
+    assert not {"price", "blocked", "gate", "trend", "financials", "reasons_to_buy"} & payload["facts"].keys()
+
+
+def test_local_provider_gets_full_context(tmp_path, monkeypatch):
+    store, client, chat = make(tmp_path, monkeypatch)
+    enable(store)
+    ask(client, chat, "ZQPRIV question", "INFY")
+    name, payload = FakeProviders.calls[0]
+    assert name == "ollama" and payload["question"] == "ZQPRIV question" and payload["facts"]["price"]["value"] == 1500.0
+
+
+def test_free_only_never_uses_paid_model(tmp_path, monkeypatch):
+    store, client, chat = make(tmp_path, monkeypatch)
+    enable(store, "openai")  # paid profile; router settings even say paid_authorized + quality
+    out = ask(client, chat, "q", "INFY").json()
+    assert not FakeProviders.calls and out["result"]["ai"]["state"] == "unavailable"
 
 
 def seed_news(store):
@@ -145,12 +254,12 @@ def test_news_catalysts_risks_and_cloud_never_sees_headlines(tmp_path, monkeypat
     assert [c["title"] for c in body["catalysts"]] == ["Infosys Limited wins contract award ZQMARKPOS"] and body["catalysts"][0]["verified"]
     assert body["risks"] and body["risks"][0]["topic"] == "fraud" and body["risks"][0]["tier"] != "CLEARED"
     assert any("Open news risk" in r["text"] for r in body["downside_risks"])
-    enable(store, "openai")
-    client.post(f"/api/buddy-analysis/chats/{chat}/ask", json={"id": str(uuid4()), "question": "q", "symbol": "INFY"})
-    assert FakeProviders.seen[0] == "openai" and "ZQMARK" not in json.dumps(FakeProviders.seen[1])
+    enable(store, "groq")
+    ask(client, chat, "q", "INFY")
+    assert FakeProviders.seen[0] == "groq" and "ZQMARK" not in json.dumps(FakeProviders.seen[1])
     assert FakeProviders.seen[1]["facts"]["news"]["stories"][0]["publisher_domain"]
     with store.connect() as conn:
-        conn.execute("DELETE FROM settings WHERE key='ai_provider:openai'")
+        conn.execute("DELETE FROM settings WHERE key IN ('ai_provider:groq','ai_router')")
     enable(store)
-    client.post(f"/api/buddy-analysis/chats/{chat}/ask", json={"id": str(uuid4()), "question": "q", "symbol": "INFY"})
+    ask(client, chat, "q", "INFY")
     assert FakeProviders.seen[0] == "ollama" and "ZQMARKPOS" in json.dumps(FakeProviders.seen[1])

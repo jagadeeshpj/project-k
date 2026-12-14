@@ -289,3 +289,59 @@ def test_joined_rows_spend_no_extra_budget_and_estop_blocks_joining(tmp_path):
     with store.connect() as c:
         st = {(r[0], r[1]): r[2] for r in c.execute("SELECT symbol,horizon,state FROM shortlist_research")}
         assert st[("A", "long_term")] == "DISPATCHED" and st[("B", "swing")] == "QUEUED" and d._outstanding(c) == 1
+
+
+def spend(store, rid, n, day, sym="A"):
+    with store.connect() as c:
+        for k in range(n):
+            c.execute("""INSERT INTO research_ai_requests(id,session_id,agent,symbol,provider,day,state,input_tokens,output_tokens,
+                         reserved_microusd,estimated_microusd,started) VALUES(?,?,'a',?,'p',?,'COMPLETED',1,1,0,0,1)""",
+                      (f"{rid}-{day}-{k}", rid, sym, day))
+
+
+def test_requeue_keeps_spent_calls_counted(tmp_path):  # C23
+    store, d, _ = setup(tmp_path)
+    enqueue(store, d, ["A"])
+    rid = go(d)[0]
+    spend(store, rid, 5, datetime.fromtimestamp(NOW, IST).strftime("%Y-%m-%d"))
+    finding(store, rid, "A", [], state="COMPLETE", completed=NOW - 4000)
+    d.collect(now=NOW)
+    with store.connect() as c:
+        assert d.enqueue(c, dossier("A"), trigger_key=None, now=NOW, ttl_s=1800) is not None  # research_id cleared
+        assert c.execute("SELECT research_id FROM shortlist_research").fetchone()[0] is None
+        assert d.usage_today(c, now=NOW)["calls"] == 5
+        assert d.usage_today(c, now=NOW)["input_tokens"] == 5
+
+
+def test_sibling_horizons_sharing_a_run_count_once(tmp_path):
+    store, d, _ = setup(tmp_path)
+    enqueue(store, d, ["A"])
+    enqueue(store, d, ["A"], h="long_term")
+    started = go(d)
+    assert len(started) == 1
+    spend(store, started[0], 3, datetime.fromtimestamp(NOW, IST).strftime("%Y-%m-%d"))
+    with store.connect() as c:
+        assert d.usage_today(c, now=NOW)["calls"] == 3
+
+
+def test_usage_day_boundary_is_ist(tmp_path):
+    store, d, _ = setup(tmp_path)
+    enqueue(store, d, ["A"])
+    rid = go(d)[0]
+    before = int(datetime(2026, 3, 10, 23, 59, tzinfo=IST).timestamp())
+    after = int(datetime(2026, 3, 11, 0, 1, tzinfo=IST).timestamp())
+    spend(store, rid, 2, "2026-03-10")
+    spend(store, rid, 4, "2026-03-11")
+    with store.connect() as c:
+        assert d.usage_today(c, now=before)["calls"] == 2
+        assert d.usage_today(c, now=after)["calls"] == 4
+
+
+def test_runs_table_is_additive_and_idempotent(tmp_path):
+    store, d, _ = setup(tmp_path)
+    enqueue(store, d, ["A"])
+    rid = go(d)[0]
+    ResearchDispatcher(store)  # re-open: CREATE IF NOT EXISTS, no error, no row loss
+    with store.connect() as c:
+        assert c.execute("SELECT research_id FROM shortlist_research_runs").fetchall()[0][0] == rid
+        assert c.execute("SELECT COUNT(*) FROM shortlist_research_runs").fetchone()[0] == 1

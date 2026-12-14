@@ -177,3 +177,15 @@ def test_merge_ui_pass_is_recomputed_not_trusted(tmp_path):
     ui.write_text(json.dumps({"samples_ms": [100, 3000], "p50_ms": 1550, "p95_ms": 3000, "pass": True}))
     bench.main(["--merge-ui", str(ui), "--out", str(tmp_path)])
     assert json.loads(js.read_text())["t1_ui"]["pass"] is False
+
+
+def test_resident_small_run_shape(tmp_path):
+    paths = bench.main(["--symbols", "300", "--sessions", "130", "--resident", "--runs", "2", "--out", str(tmp_path)])
+    js, md = [p for p in paths if p.suffix == ".json"][0], [p for p in paths if p.suffix == ".md"][0]
+    data = json.loads(js.read_text())
+    r = data["resident"]
+    assert js.name.startswith("resident-shortlist-") and "t2" not in data and data["targets"] == {"resident_p95_s": 1.0}
+    for name in ("current", "resident"):
+        assert len(r[name]["raw_s"]) == 2 and 0 < r[name]["p50_s"] <= r[name]["p95_s"] <= r[name]["p99_s"]
+    assert r["keys"] == 300 and r["parity_top_n"] is True and r["pass"] == (r["resident"]["p95_s"] < 1.0)
+    assert md.read_text() == bench.render_md(data)

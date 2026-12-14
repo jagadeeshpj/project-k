@@ -171,3 +171,40 @@ async function loadMode() {
 window.addEventListener("nexus:view", loadMode);
 window.addEventListener("hashchange", loadMode);
 loadMode();
+
+// Performance log (MR-58/60). Collapsed by default (one Tab stop); loads only when opened. Backend owns the data and the toggle.
+const perfBody = h("div", { class: "perf-body", "aria-live": "polite" });
+const perfMinutes = h("select", { id: "perf-minutes", onchange: () => loadPerf() },
+  [[5, "Last 5 min"], [15, "Last 15 min"], [60, "Last hour"], [1440, "Last 24 hours"]].map(([v, t]) => h("option", { value: v, selected: v === 15 }, t)));
+const perfPanel = h("details", { class: "perf-panel", ontoggle: (e) => { if (e.target.open) loadPerf(); } }, h("summary", {}, "Performance log"),
+  h("div", { class: "perf-controls" }, h("label", { for: "perf-minutes" }, "Window "), perfMinutes,
+    h("button", { type: "button", class: "perf-refresh", onclick: () => loadPerf() }, "Refresh")), perfBody);
+document.querySelector('section[data-views="settings"]')?.append(h("section", { class: "perf-sources", "aria-labelledby": "perf-h" },
+  h("h3", { id: "perf-h" }, "Performance"), perfPanel));
+
+async function perfSet(enabled) {
+  try {
+    const res = await fetch("/api/perf/settings", { method: "PUT", cache: "no-store", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled }) });
+    if (!res.ok) throw new Error(detail(await res.json().catch(() => null)));
+  } catch (e) { perfBody.prepend(stateMsg("error", `Could not change logging: ${e.message}`)); return; }
+  loadPerf();
+}
+
+async function loadPerf() {
+  let r;
+  try {
+    const res = await fetch(`/api/perf/summary?minutes=${perfMinutes.value}`, { cache: "no-store" });
+    if (!res.ok) throw new Error(detail(await res.json().catch(() => null)));
+    r = await res.json();
+  } catch (e) { perfBody.replaceChildren(stateMsg("error", `Performance log unavailable: ${e.message}`)); return; }
+  const ms = (v) => (Math.round(v * 10) / 10).toLocaleString();
+  perfBody.replaceChildren(
+    h("label", { class: "perf-toggle" }, h("input", { type: "checkbox", checked: r.enabled, onchange: (e) => perfSet(e.target.checked) }), " Write performance log (local files, timings only)"),
+    r.dropped ? h("p", { class: "perf-note" }, `${r.dropped} event(s) dropped because the log queue was full.`) : null,
+    r.rows.length ? h("div", { class: "perf-scroll" }, h("table", { class: "perf-table" },
+      h("caption", {}, "Slowest first (by p95), milliseconds"),
+      h("thead", {}, h("tr", {}, ["Kind", "Name", "Count", "p50", "p95", "p99", "Max", "Errors"].map((t) => h("th", { scope: "col" }, t)))),
+      h("tbody", {}, r.rows.map((x) => h("tr", {}, h("td", {}, x.kind), h("th", { scope: "row" }, x.name),
+        [x.count, ms(x.p50), ms(x.p95), ms(x.p99), ms(x.max), x.errors].map((v) => h("td", { class: "perf-num" }, v)))))))
+      : stateMsg("empty", r.enabled ? "No timings recorded in this window yet." : "Performance logging is off."));
+}

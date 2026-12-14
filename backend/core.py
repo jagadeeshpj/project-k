@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
+from hashlib import sha256
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -14,17 +16,18 @@ from typing import Literal
 from uuid import uuid4
 
 from backend.intelligence import SCHEMA as INTEL_SCHEMA, held as intelligence_hold
-from backend.activity import SCHEMA as ACTIVITY_SCHEMA, project_audit
+from backend.activity import SCHEMA as ACTIVITY_SCHEMA, SECRET, project_audit
 from backend.cash_equity_costs import (LEGACY_FEE_RATE, SCHEMA as FILL_COST_SCHEMA, Charges, PaperTerms, affordable_shares,
                                        brokerage_for, legacy_charges, paper_charges, record_paper_cost, stored_terms, target_envelope)
 from backend.execution_trace import SCHEMA as TRACE_SCHEMA, managed_candidate, record_stage
 from backend.lifecycle import (SCHEMA as LIFECYCLE_SCHEMA, active as open_session, day_key, entry_cutoff,
                                guard_entry, guard_manual_order, guard_order_window, intraday_positions_to_close, liquidation_cutoff,
-                               migration, paise, round_div, settings_of)
+                               migration, paise, reconcile, round_div, settings_of)
 from backend import daily_loss, strategy_book
 from backend.strategy_book import SCHEMA as STRATEGY_BOOK_SCHEMA
 
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
+AUDIT_CHECKPOINT_EVERY = 50
 
 INSTRUMENTS = {
     "RELIANCE": {"price": 2980.0, "volume_ratio": 1.8, "change_pct": 1.3},
@@ -45,6 +48,42 @@ def momentum_score(quote: dict) -> float:
 
 def utcnow() -> str:
     return datetime.now(UTC).isoformat()
+
+
+def audit_hash(seq, event_id, ts, event, actor, detail, prev_hash) -> str:
+    # JSON array, not a "|" join: field boundaries cannot be shifted between event, actor and detail
+    return sha256(json.dumps([seq, event_id, ts, event, actor, detail, prev_hash], separators=(",", ":")).encode()).hexdigest()
+
+
+AUDIT_TRIGGERS = tuple(f"""CREATE TRIGGER IF NOT EXISTS audit_log_no_{action.lower()} BEFORE {action} ON audit_log
+    BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END""" for action in ("UPDATE", "DELETE"))
+
+
+def verify_audit_chain(conn: sqlite3.Connection, checkpoint_dir) -> dict:
+    """Recompute the audit hash chain and compare it with the external checkpoints."""
+    problems, hashes, prev = [], {}, ""
+    for row in conn.execute("SELECT id,event_id,created_at,event,actor,detail,prev_hash,hash FROM audit_log ORDER BY id"):
+        seq, *_, prev_hash, stored = row
+        if stored is None:
+            problems.append(f"audit row {seq} is not chained")
+        elif prev_hash != prev:
+            problems.append(f"audit row {seq} does not link to the previous hash (row removed or reordered)")
+        elif audit_hash(*row[:7]) != stored:
+            problems.append(f"audit row {seq} content does not match its hash")
+        hashes[seq], prev = stored, stored or ""
+    log = Path(checkpoint_dir) / "checkpoints.jsonl"
+    for line in log.read_text().splitlines() if log.is_file() else []:
+        try:
+            point = json.loads(line)
+            seq, expected = point["seq"], point["hash"]
+        except (ValueError, KeyError, TypeError):
+            problems.append("unreadable audit checkpoint line")
+            continue
+        if seq not in hashes:
+            problems.append(f"checkpoint seq {seq}: audit row missing (log truncated)")
+        elif hashes[seq] != expected:
+            problems.append(f"checkpoint seq {seq}: hash does not match the checkpoint")
+    return {"ok": not problems, "problems": problems}
 
 
 class ClosingConnection(sqlite3.Connection):
@@ -100,6 +139,10 @@ class Store:
         from backend.research_state import FEATURE_SCHEMA, JOB_SCHEMA, SCHEMA as RESEARCH_SCHEMA
         from backend.walkforward import SCHEMA as STRATEGY_SCHEMA
         with self.connect() as c:
+            found = c.execute("PRAGMA user_version").fetchone()[0]
+            if found > SCHEMA_VERSION:  # never downgrade or write a schema this build does not understand
+                raise RuntimeError(f"Database {self.path} has schema version {found}, newer than this build "
+                                   f"supports ({SCHEMA_VERSION}); refusing to open it. Install the newer Nexus build.")
             c.execute("PRAGMA journal_mode=WAL")
             c.executescript("""
             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -195,6 +238,23 @@ class Store:
                     if statement.strip():
                         c.execute(statement)
                 c.execute("PRAGMA user_version=16")
+            if c.execute("PRAGMA user_version").fetchone()[0] < 17:  # S7: additive hash chain; existing rows kept as stored
+                # ALTER TABLE autocommits, so a crash can leave columns without a complete backfill. Triggers and
+                # user_version=17 come last, so while user_version < 17 the whole chain is (re)built from row 1.
+                present = {row["name"] for row in c.execute("PRAGMA table_info(audit_log)")}
+                for column in ("event_id", "actor", "prev_hash", "hash"):
+                    if column not in present:
+                        c.execute(f"ALTER TABLE audit_log ADD COLUMN {column} TEXT")
+                prev = ""
+                for row in c.execute("SELECT id,event_id,created_at,event,actor,detail FROM audit_log ORDER BY id").fetchall():
+                    chained = (row["id"], row["event_id"] or str(uuid4()), row["created_at"], row["event"],
+                               row["actor"] or "legacy", row["detail"], prev)
+                    prev = audit_hash(*chained)
+                    c.execute("UPDATE audit_log SET event_id=?,actor=?,prev_hash=?,hash=? WHERE id=?",
+                              (chained[1], chained[4], chained[6], prev, row["id"]))
+                for statement in AUDIT_TRIGGERS:
+                    c.execute(statement)
+                c.execute("PRAGMA user_version=17")
             c.executemany("INSERT OR IGNORE INTO settings(key,value) VALUES (?,?)", [
                 ("cash", str(STARTING_CAPITAL)), ("emergency_stop", "false"), ("mode", "PAPER"),
                 ("shutdown_prepared", "false"),
@@ -208,13 +268,46 @@ class Store:
         with self.connect() as c:
             c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES (?,?)", (key, value))
 
-    def audit(self, event: str, detail: dict, conn: sqlite3.Connection | None = None) -> None:
-        if conn is not None:
-            cursor = conn.execute("INSERT INTO audit_log(event,detail,created_at) VALUES (?,?,?)", (event, json.dumps(detail), utcnow()))
-            project_audit(conn, event, detail, cursor.lastrowid)
+    @property
+    def checkpoint_dir(self) -> str:
+        return str(Path(self.path).parent / "audit-checkpoints")
+
+    def audit(self, event: str, detail: dict, conn: sqlite3.Connection | None = None, *, actor: str = "system") -> None:
+        if conn is None:
+            with self.connect() as c:
+                self.audit(event, detail, c, actor=actor)
             return
-        with self.connect() as c:
-            self.audit(event, detail, c)
+        if not conn.in_transaction:  # hold the write lock while reading the chain head, so two writers cannot fork it
+            conn.execute("BEGIN IMMEDIATE")
+        text = SECRET.sub("[redacted]", json.dumps(detail))
+        head = conn.execute("SELECT id,hash FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
+        used = conn.execute("SELECT seq FROM sqlite_sequence WHERE name='audit_log'").fetchone()
+        seq = max(head[0] if head else 0, used[0] if used else 0) + 1  # the id AUTOINCREMENT would assign
+        row = (seq, str(uuid4()), utcnow(), event, actor, text, (head[1] or "") if head else "")
+        conn.execute("INSERT INTO audit_log(id,event_id,created_at,event,actor,detail,prev_hash,hash) VALUES (?,?,?,?,?,?,?,?)",
+                     (*row, audit_hash(*row)))
+        project_audit(conn, event, json.loads(text), seq)
+        if seq % AUDIT_CHECKPOINT_EVERY == 0:  # pins the committed head (read on its own connection; WAL allows it)
+            self.checkpoint_audit()
+
+    def checkpoint_audit(self) -> None:
+        """Append the committed chain head to a file outside the DB (every AUDIT_CHECKPOINT_EVERY events and on shutdown).
+        A checkpoint failure is logged, never raised: it must not undo or fail the business action being audited."""
+        folder = Path(self.checkpoint_dir)
+        log = folder / "checkpoints.jsonl"
+        try:
+            with self.connect() as c:
+                head = c.execute("SELECT id,hash FROM audit_log WHERE hash IS NOT NULL ORDER BY id DESC LIMIT 1").fetchone()
+            # ponytail: reads the whole file for the last seq; one line per N events keeps it small for years
+            lines = log.read_text().splitlines() if log.is_file() else []
+            if head and head[0] > (json.loads(lines[-1])["seq"] if lines else 0):
+                folder.mkdir(parents=True, exist_ok=True)
+                with log.open("a") as handle:
+                    handle.write(json.dumps({"seq": head[0], "hash": head[1], "ts": utcnow()}) + "\n")
+                    handle.flush()
+                    os.fsync(handle.fileno())
+        except (OSError, ValueError, KeyError, sqlite3.Error) as error:
+            logging.getLogger("nexus.audit").error("audit checkpoint not written (%s)", type(error).__name__)
 
     def positions(self) -> list[dict]:
         with self.connect() as c:
@@ -281,10 +374,20 @@ def consensus(symbol: str, store: Store) -> dict:
     return payload
 
 
+class EmergencyStopConfirmRequired(Exception):
+    """Manual SELL of a held position during Emergency Stop: the user must choose Sell or Hold. Not a ValueError, so no
+    REJECTED intent is recorded and the same request_id can be resent with confirmation."""
+
+    def __init__(self, symbol: str, quantity: int, held: int):
+        super().__init__("Emergency Stop is active. Choose Sell to reduce risk or Hold to keep the position.")
+        self.detail = {"code": "EMERGENCY_STOP_CONFIRM_REQUIRED", "message": str(self), "symbol": symbol,
+                       "quantity": quantity, "held": held}
+
+
 class RiskEngine:
     def validate(self, conn: sqlite3.Connection, symbol: str, side: str, quantity: int, price: float, *, protective=False,
-                 fees=None) -> tuple[bool, str]:
-        if not protective and conn.execute("SELECT value FROM settings WHERE key='emergency_stop'").fetchone()[0] == "true": return False, "Emergency stop is active"
+                 fees=None, emergency_exit=False) -> tuple[bool, str]:
+        if not protective and not (emergency_exit and side == "SELL") and conn.execute("SELECT value FROM settings WHERE key='emergency_stop'").fetchone()[0] == "true": return False, "Emergency stop is active"
         if not symbol or len(symbol) > 80: return False, "Instrument is not eligible"
         if side not in {"BUY", "SELL"}: return False, "Invalid side"
         if quantity <= 0 or quantity > 10000: return False, "Quantity must be between 1 and 10,000"
@@ -380,7 +483,9 @@ def precheck_paper_costs(store, session, symbol, instrument, mark, spread_bps, *
 def execute(store: Store, symbol: str, side: str, quantity: int | None, price: float, request_id: str | None = None,
             *, managed: tuple[float, float] | None = None, protective=False, issuer=None,
             session_id=None, liquidation=False, require_manual_authorization=False, sizing_volume=None, instrument=None,
-            quote_observed_at=None, trade_plan_id=None, require_trade_plan=False, execution_book=None, strategy=None) -> dict:
+            quote_observed_at=None, trade_plan_id=None, require_trade_plan=False, execution_book=None, strategy=None,
+            emergency_exit: bool | None = None) -> dict:
+    """emergency_exit: None for engine paths (E-Stop refuses as before); the manual route passes False/True for Sell-or-Hold."""
     if not isfinite(price) or price <= 0:
         raise ValueError("Invalid price")
     request_id = request_id or str(uuid4())
@@ -392,7 +497,7 @@ def execute(store: Store, symbol: str, side: str, quantity: int | None, price: f
     try:
         return commit_paper_order(store, symbol, side, quantity, ticks, request_id, managed,
                                   protective, issuer, session_id, liquidation, require_manual_authorization, sizing_volume, instrument,
-                                  quote_observed_at, trade_plan_id, require_trade_plan, execution_book, strategy)
+                                  quote_observed_at, trade_plan_id, require_trade_plan, execution_book, strategy, emergency_exit)
     except ValueError as error:
         if str(error).startswith("Investor gate:"):  # fresh connection: the commit transaction rolled back
             store.audit("investor_gate_order_blocked", {"symbol": symbol, "side": side, "request_id": request_id,
@@ -411,7 +516,7 @@ def execute(store: Store, symbol: str, side: str, quantity: int | None, price: f
 
 def commit_paper_order(store, symbol, side, quantity, ticks, request_id, managed, protective, issuer,
                        session_id, liquidation, require_manual_authorization, sizing_volume, instrument, quote_observed_at,
-                       trade_plan_id, require_trade_plan, execution_book=None, strategy=None):
+                       trade_plan_id, require_trade_plan, execution_book=None, strategy=None, emergency_exit=None):
     with store.connect() as c:
         c.execute("BEGIN IMMEDIATE")
         return commit_paper_fill(store, c, symbol, side, quantity, ticks, request_id, managed=managed,
@@ -419,13 +524,14 @@ def commit_paper_order(store, symbol, side, quantity, ticks, request_id, managed
                                  require_manual_authorization=require_manual_authorization, sizing_volume=sizing_volume,
                                  instrument=instrument, quote_observed_at=quote_observed_at,
                                  trade_plan_id=trade_plan_id, require_trade_plan=require_trade_plan, execution_book=execution_book,
-                                 strategy=strategy)
+                                 strategy=strategy, emergency_exit=emergency_exit)
 
 
 def commit_paper_fill(store, c, symbol, side, quantity, ticks, request_id, *, managed=None, protective=False,
                       issuer=None, session_id=None, liquidation=False, require_manual_authorization=False,
                       sizing_volume=None, instrument=None, quote_observed_at=None, trade_plan_id=None,
-                      require_trade_plan=False, rotation=None, approved_quote_paise=None, execution_book=None, strategy=None):
+                      require_trade_plan=False, rotation=None, approved_quote_paise=None, execution_book=None, strategy=None,
+                      emergency_exit=None):
     """Write a simulated fill inside the caller's immediate SQLite transaction."""
     from backend.rotation import guard_book
 
@@ -535,7 +641,6 @@ def commit_paper_fill(store, c, symbol, side, quantity, ticks, request_id, *, ma
                      or task["expires"] <= now or task["lease_until"] <= now):
             raise ValueError("Proposal has expired or the research lease ended")
         if task:
-            from backend.lifecycle import reconcile
             proposal = c.execute("""SELECT state,expires,execution_check_at,execution_price_paise FROM opportunity_records
                                 WHERE id=?""", (task_id,)).fetchone()
             associated = c.execute("SELECT 1 FROM session_scan_state WHERE session_id=?", (session_id,)).fetchone()
@@ -556,12 +661,19 @@ def commit_paper_fill(store, c, symbol, side, quantity, ticks, request_id, *, ma
         paused = c.execute("SELECT value FROM settings WHERE key='shutdown_prepared'").fetchone()
         if paused and paused[0] == "true":
             raise ValueError("New entries are locked for shutdown")
+        if unresolved := reconcile(c)["unresolved"]:  # S3: every manual BUY reconciles the ledger first
+            raise ValueError(f"Local order reconciliation is blocked ({unresolved} unresolved ledger issue(s))")
     if policy and not protective and side == "BUY":
         raise ValueError("A managed position cannot be increased manually")
     from backend.investor_gate import require_investor_gate
     require_investor_gate(c, symbol, side, protective=protective, autonomous=bool(managed) or rotation is not None, now=now,
                           issuer=issuer, candidate_id=task_id if managed or rotation else None)
-    ok, reason = RiskEngine().validate(c, symbol, side, quantity, price, protective=protective, fees=charge)
+    stopped = c.execute("SELECT value FROM settings WHERE key='emergency_stop'").fetchone()[0] == "true"
+    exit_held = stopped and emergency_exit is not None and side == "SELL" and not protective and held and quantity <= held[0]
+    if exit_held and not emergency_exit:
+        raise EmergencyStopConfirmRequired(symbol, quantity, held[0])
+    ok, reason = RiskEngine().validate(c, symbol, side, quantity, price, protective=protective, fees=charge,
+                                       emergency_exit=bool(exit_held))
     if not ok:
         raise ValueError(reason)
     guard_book(store, c, symbol, side, quantity, gross + charge, now, protective=protective, rotation=rotation)
@@ -635,6 +747,9 @@ def commit_paper_fill(store, c, symbol, side, quantity, ticks, request_id, *, ma
     if side == "SELL":  # a realized loss can breach the limit without any BUY attempt; keep that for the IST day
         daily_loss.check_buy(c, "paper", now, marks={symbol: ticks}, record=True)
     store.audit("paper_order_filled", {**result, "trigger": trigger, "session_id": current_session, "remaining": new_qty}, c)
+    if exit_held:
+        store.audit("emergency_manual_exit_confirmed", {"order_id": order_id, "request_id": request_id, "symbol": symbol,
+                                                        "quantity": quantity, "held": old[0]}, c, actor="user")
     return result
 
 

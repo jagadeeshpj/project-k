@@ -12,7 +12,7 @@ import sqlite3
 import tempfile
 from uuid import uuid4
 
-from backend.recovery import DatabaseLock, backup, check_database, sha256_file
+from backend.recovery import DatabaseLock, backup, check_database, sha256_file, supersede_audit_checkpoints
 
 # Credential files that live beside the database (DPAPI token store, env/key material).
 SECRET_PATTERNS = ("*.dpapi", "*.secret", "*.token", "*.key", "*.pem", ".env")
@@ -141,7 +141,7 @@ def rollback(manifest, db_path):
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S-") + uuid4().hex[:8]
         pre = Path(manifest["snapshot_dir"]) / f"pre-rollback-{stamp}"
         (pre / "secrets").mkdir(parents=True)
-        report = {"pre_rollback_dir": str(pre), "pre_rollback_db": None, "restored_secrets": [], "warnings": []}
+        report = {"pre_rollback_dir": str(pre), "pre_rollback_db": None, "restored_secrets": [], "kept_current": [], "warnings": []}
         if db.is_file():
             try:
                 report["pre_rollback_db"] = str(db.parent / "backups" / backup(db, label="pre-rollback")["name"])
@@ -182,10 +182,16 @@ def rollback(manifest, db_path):
                 raise
             for _side, moved in aside:
                 moved.unlink(missing_ok=True)
+            report["audit_checkpoints_superseded"] = supersede_audit_checkpoints(db)
         finally:
             staged.unlink(missing_ok=True)
         if same_owner:
-            for item, target in targets:
+            for item, target in targets:  # never overwrite an existing credential (protocol §1); restore only missing ones
+                if target.exists():
+                    if sha256_file(target) != item["sha256"]:
+                        report["kept_current"].append(str(target))
+                        report["warnings"].append(f"credential kept current (differs from snapshot, not overwritten): {target}")
+                    continue
                 target.parent.mkdir(parents=True, exist_ok=True)
                 _atomic_copy(Path(manifest["snapshot_dir"]) / "secrets" / item["file"], target)
                 report["restored_secrets"].append(str(target))

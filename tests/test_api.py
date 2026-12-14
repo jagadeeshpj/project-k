@@ -153,3 +153,39 @@ def test_backtest_fills_next_bar_without_touching_paper_account(client):
     assert result["max_drawdown_pct"] > 0
     assert client.post("/api/backtests", json={**request, "bars": bars[::-1]}).status_code == 422
     assert client.get("/api/dashboard").json()["orders"] == []
+
+
+def test_emergency_stop_cancels_open_rotations(tmp_path, monkeypatch):
+    # S8: activating Emergency Stop releases every open rotation reservation; protection is unaffected.
+    from datetime import datetime
+    from backend import rotation, strategy_book
+    from backend.cash_equity_costs import EquityInstrument
+    from backend.lifecycle import IST, SessionSettings, authorize
+
+    stamp = int(datetime(2026, 12, 7, 10, 15, tzinfo=IST).timestamp())
+
+    class ClockStore(Store):
+        def connect(self):
+            conn = super().connect()
+            conn.create_function("unixepoch", -1, lambda *_: stamp)
+            return conn
+
+    monkeypatch.setenv("NEXUS_MARKET_MODE", "fixture")
+    clock = ClockStore(tmp_path / "rot.db")
+    monkeypatch.setattr(server, "store", clock)
+    monkeypatch.setattr(server, "worker", {"last_scan": None, "last_error": None})
+    session = authorize(clock, SessionSettings(mode="paper", end_policy="close_intraday", manual_buy=True, manual_sell=True),
+                        stamp + 7200, now=stamp)
+    strategy_book.authorize(clock, "intraday", capital_rupees=10000, max_positions=3, max_trade_risk_rupees=250)
+    seed_pass(clock, "INFY", "es-rot-infy")
+    execute(clock, "INFY", "BUY", 8, 250, "es-rot-infy", issuer="INE000TEST01", managed=(245, 260), session_id=session,
+            instrument=EquityInstrument(exchange="NSE", isin="INE009A01021"))
+    created = rotation.reserve(clock, rotation.RotationRequest(id=uuid4(), session_id=session, source_symbol="INFY",
+                                                               replacement_symbol="TCS", quantity=3))
+    with clock.connect() as conn:
+        assert conn.execute("SELECT status FROM paper_rotations WHERE id=?", (created["id"],)).fetchone()[0] == "EXIT_RESERVED"
+    with TestClient(server.app, base_url="http://127.0.0.1") as client:
+        assert client.post("/api/emergency-stop", json={"active": True}).status_code == 200
+    with clock.connect() as conn:
+        status, reserved = conn.execute("SELECT status,reserved_paise FROM paper_rotations WHERE id=?", (created["id"],)).fetchone()
+    assert (status, reserved) == ("CANCELLED", 0)

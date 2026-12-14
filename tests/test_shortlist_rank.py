@@ -114,3 +114,35 @@ def test_stage_never_over_quota_weakest_demoted():
         assert p.members["swing"]["ai"] <= p.members["swing"]["detail"]
     top = {p.items["swing"][i].score for i in p.members["swing"]["detail"]}
     assert top == {50.0, 60.0, 70.0, 80.0} and len(p.demotions()) > 0
+
+
+def test_nse_listing_kept_when_bse_sibling_scores_none():
+    """MR-52: a BSE listing scoring None drops only itself, never the NSE listing that represents the ISIN (and back)."""
+    nse, bse = cand("swing", 1, 60.0, "INE1", "NSE_EQ|INE1"), cand("swing", 2, None, "INE1", "BSE_EQ|INE1")
+    p = Pool(Q4, warmup=0)
+    p.offer(nse)
+    p.offer(bse)
+    assert [c.instrument_key for c in p.ranked("swing")] == ["NSE_EQ|INE1"]
+    p = Pool(Q4, warmup=0)
+    p.offer(cand("swing", 2, 55.0, "INE1", "BSE_EQ|INE1"))
+    p.offer(cand("swing", 1, None, "INE1", "NSE_EQ|INE1"))
+    assert [c.instrument_key for c in p.ranked("swing")] == ["BSE_EQ|INE1"]
+
+
+def test_bse_not_admitted_after_scored_nse_sibling_was_evicted():
+    q = {"swing": {"pool": 2, "detail": 0, "ai": 0}}
+    p = Pool(q, warmup=0)
+    for i, s in ((1, 50.0), (2, 90.0), (3, 80.0)):  # the NSE listing of INE1 scores 50 and is evicted by two better
+        p.offer(cand("swing", i, s, f"INE{i}", f"NSE_EQ|INE{i}"))
+    p.offer(cand("swing", 9, 85.0, "INE1", "BSE_EQ|INE1"))
+    assert [c.instrument_key for c in p.ranked("swing")] == ["NSE_EQ|INE2", "NSE_EQ|INE3"]
+
+
+def test_ties_rank_and_evict_by_instrument_key():
+    """MR-51: equal scores rank by instrument_key; the cap evicts the highest key, whatever the offer order."""
+    q = {"swing": {"pool": 3, "detail": 0, "ai": 0}}
+    for order in ([4, 2, 0, 3, 1], [0, 1, 2, 3, 4], [4, 3, 2, 1, 0]):
+        p = Pool(q, warmup=0)
+        for i in order:
+            p.offer(cand("swing", i, 50.0))
+        assert [c.instrument_key for c in p.ranked("swing")] == ["NSE_EQ|K0", "NSE_EQ|K1", "NSE_EQ|K2"]

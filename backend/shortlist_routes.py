@@ -95,6 +95,20 @@ def shortlist_router(pipeline, current_store, market, research_service) -> APIRo
             return {"revision": out["revision"], "monitoring": monitoring(store, conn, settings, now),
                     "rows": out["rows"], "snapshot_at": out["snapshot_at"]}
 
+    @router.get("/resident")
+    def resident(horizon: Horizon | None = None, limit: int = 50):
+        """In-memory ranking of every listing (no DB, no network): the last complete resident generation."""
+        snap = pipeline.resident.current() if getattr(pipeline, "resident", None) else None
+        if snap is None:
+            return {"available": False, "reason": "No resident generation yet: the first scan has not completed",
+                    "horizons": {}}
+        limit = max(1, min(limit, 500))
+        pick = [horizon] if horizon else list(snap.horizons)
+        return {"available": True, "generation": snap.generation, "built_at": snap.built_at, "listings": snap.listings,
+                "horizons": {h: {"scored": snap.scored.get(h, 0), "rows": [
+                    {"symbol": c.symbol, "instrument_key": c.instrument_key, "isin": c.isin, "score": c.score,
+                     "reason": c.reason} for c in snap.horizons.get(h, ())[:limit]]} for h in pick}}
+
     @router.get("/telemetry")
     def telemetry():
         store, now = current_store(), time.time()

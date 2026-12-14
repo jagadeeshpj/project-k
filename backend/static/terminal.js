@@ -63,9 +63,12 @@ async function api(path, method = "GET", body, signal) {
   if (response.ok) return response.json();
   const payload = await response.json().catch(() => ({}));
   const detail = payload.detail;
-  throw new Error(typeof detail === "string" ? detail : Array.isArray(detail)
+  const error = new Error(typeof detail === "string" ? detail : Array.isArray(detail)
     ? detail.map((item) => item.loc.at(-1) + ": " + item.msg).join("; ")
     : "Request failed (" + response.status + ")");
+  error.status = response.status;
+  error.detail = detail;
+  throw error;
 }
 
 function makeTable(headers, rows) {
@@ -515,7 +518,7 @@ function renderTicket() {
   const legacy = data.manual_orders == null;
   text("fee", legacy ? money(fee) : "Calculate on review");
   text("notional", legacy ? money(isBuy ? gross + fee : gross - fee) : "—");
-  $("submit-order").disabled = data.emergency_stop || !state.connected || !!state.replay || !authorized || !!state.orderReview;
+  $("submit-order").disabled = (data.emergency_stop && isBuy) || !state.connected || !!state.replay || !authorized || !!state.orderReview;
 }
 
 function renderAccount(data) {
@@ -913,13 +916,17 @@ function navigate() {
   if (visible.has("chart")) loadChart().catch((error) => toast(error.message));
   else chartController?.abort();
 }
-function confirmAction(title, description) {
+function confirmAction(title, description, labels = {}) {
   const dialog = $("confirm");
+  const cancel = dialog.querySelector('[value="cancel"]');
+  const ok = dialog.querySelector('[value="confirm"]');
   text("confirm-title", title);
   text("confirm-message", description);
+  cancel.textContent = labels.cancel ?? "Cancel";
+  ok.textContent = labels.confirm ?? "Confirm";
   dialog.returnValue = "cancel";
   dialog.showModal();
-  dialog.querySelector('[value="cancel"]').focus();
+  cancel.focus();
   return new Promise((resolve) => dialog.addEventListener("close", () => resolve(dialog.returnValue === "confirm"), { once: true }));
 }
 window.nexusConfirm = confirmAction;
@@ -1185,11 +1192,24 @@ $("ticket").addEventListener("submit", async (event) => {
     if (!await confirmAction("Confirm paper order", `${order.side} ${order.quantity} ${order.symbol} at ${money(estimate.price)}. ` +
       `Estimated charges ${money(estimate.fees_paise / 100)}. Estimated settlement ${money(estimate.net_paise / 100)}.`)) return;
     order.price = estimate.price;
-    const fill = await api("orders", "POST", order);
+    let fill;
+    try { fill = await api("orders", "POST", order); } catch (error) {
+      const stop = error.status === 409 && error.detail?.code === "EMERGENCY_STOP_CONFIRM_REQUIRED" ? error.detail : null;
+      if (!stop) throw error;
+      const message = `${stop.message} ${order.side} ${stop.quantity} ${stop.symbol}; you hold ${stop.held}.`;
+      const sell = await confirmAction("Emergency Stop: sell or hold?", message, { cancel: "Hold", confirm: "Sell" });
+      if (!sell) { ticketNote("Position held. No order sent.", "blocked"); return; }
+      fill = await api("orders", "POST", { ...order, emergency_exit_confirmed: true });
+    }
     try { renderAccount(await api("dashboard")); } catch { /* The stream will refresh the balance after reconnect. */ }
     ticketNote("Paper fill #" + fill.id + " · " + money(fill.price), "filled");
   } catch (error) { ticketNote(error.message, "blocked"); }
-  finally { state.orderReview = false; renderTicket(); }
+  finally {
+    state.orderReview = false;
+    renderTicket();
+    // The button was disabled while the dialog closed, so the browser could not restore focus to it.
+    if (document.activeElement === document.body && !$("submit-order").disabled) $("submit-order").focus();
+  }
 });
 $("emergency").addEventListener("click", async () => {
   const active = !state.data.emergency_stop;

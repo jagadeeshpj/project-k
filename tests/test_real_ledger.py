@@ -38,7 +38,7 @@ def test_migration_keeps_paper_rows_identical(tmp_path):
     assert before["orders"] and before["positions"]
     Store(str(path))
     with sqlite3.connect(path) as c:
-        assert c.execute("PRAGMA user_version").fetchone()[0] == 16
+        assert c.execute("PRAGMA user_version").fetchone()[0] == 17
     after = dump(path)
     for t in ("orders", "positions", "order_requests", "managed_positions"):
         assert after[t] == before[t], t

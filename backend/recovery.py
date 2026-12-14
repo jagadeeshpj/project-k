@@ -147,6 +147,17 @@ def restore_isolated(path, name):
     return dest
 
 
+def supersede_audit_checkpoints(path):
+    """After the database is replaced by a restore/rollback, the external audit checkpoints describe a chain that no
+    longer exists. Move them aside (kept for forensics) so verify_audit_chain checks only the restored generation."""
+    log = Path(path).resolve().parent / "audit-checkpoints" / "checkpoints.jsonl"
+    if not log.is_file():
+        return None
+    target = log.with_name(f"checkpoints.{datetime.now(UTC):%Y%m%dT%H%M%S%f}.superseded")
+    os.replace(log, target)
+    return str(target)
+
+
 def restore_offline(path, name):
     path = Path(path).resolve()
     with DatabaseLock(path):
@@ -156,6 +167,7 @@ def restore_offline(path, name):
             with closing(sqlite3.connect(path, timeout=15)) as output:
                 source.backup(output)
                 check_database(output)
+        supersede_audit_checkpoints(path)
         return prior["name"]
 
 

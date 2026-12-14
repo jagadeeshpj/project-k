@@ -21,6 +21,7 @@ from backend.lifecycle import IST
 from backend.shortlist_features import EOD_SCHEMA
 from backend.shortlist_types import Priority
 from backend.upstox import FULL_QUOTES_PATH, QUOTE_BATCH_LIMIT, MarketError
+from backend.upstox_algo_data import active_route
 
 PROVISIONAL = "PROVISIONAL_QUOTE_EOD"
 MAX_ATTEMPTS = 3
@@ -87,8 +88,8 @@ async def _run_all(scheduler, jobs: dict, *, rounds: int = 4):
     for _ in range(rounds):
         futs = {sig: scheduler.submit(sig, pr, "upstox_read", fn, uses_read=True) for sig, (pr, fn) in pending.items()}
         done = await asyncio.gather(*futs.values(), return_exceptions=True)
-        pending, errors = {}, {}
-        for sig, r in zip(futs, done):
+        pending = {}
+        for sig, r in zip(futs, done):  # errors persist across rounds; a later success clears its own entry
             if isinstance(r, MarketError) and r.status == 429:
                 pending[sig] = jobs[sig]
                 errors[sig] = r
@@ -96,6 +97,7 @@ async def _run_all(scheduler, jobs: dict, *, rounds: int = 4):
                 errors[sig] = r
             else:
                 results[sig] = r
+                errors.pop(sig, None)
         if not pending:
             break
     return results, errors
@@ -106,31 +108,50 @@ def _reuse(store, keys, now, max_age_s):
         return reusable_quotes(conn, keys, now=now, max_age_s=max_age_s)
 
 
+class PartialQuoteError(Exception):
+    """Some quote batches failed. `records` = every successful + cache-reused quote (as bulk_quotes returns);
+    `failed` = instrument_key -> reason for keys in a failed batch."""
+
+    def __init__(self, records: dict, failed: dict[str, str]):
+        self.records, self.failed = records, failed
+        super().__init__(f"{len(failed)} quote keys failed ({len(records)} kept): {next(iter(failed.values()), '')}")
+
+
 async def bulk_quotes(market, settings, scheduler, keys: list[str], *, priority: Priority, now: int, max_age_s: int,
                       store) -> dict[str, dict]:
     """Reusable normalized quotes + raw full-quote records for the rest (batches of <=500, caller order kept so
-    priority keys go first). Raises the first unrecovered error: callers treat missing keys as UNAVAILABLE."""
+    priority keys go first). Unrecovered batches raise PartialQuoteError carrying everything that did succeed."""
     out = await run_in_threadpool(_reuse, store, keys, now, max_age_s)
     todo = [k for k in dict.fromkeys(keys) if k not in out]
-    jobs = {}
-    for i in range(0, len(todo), QUOTE_BATCH_LIMIT):
+    jobs, batches = {}, {}
+    algo = await run_in_threadpool(active_route, market, store)  # None unless the flag is on and both tokens exist
+    routes = [lambda p: market.get(settings, FULL_QUOTES_PATH, p)] + ([lambda p: algo.get(FULL_QUOTES_PATH, p)] if algo else [])
+    for n, i in enumerate(range(0, len(todo), QUOTE_BATCH_LIMIT)):
         batch = todo[i:i + QUOTE_BATCH_LIMIT]
 
-        async def fetch(batch=batch):
-            data = await run_in_threadpool(market.get, settings, FULL_QUOTES_PATH, {"instrument_key": ",".join(batch)})
-            if not isinstance(data, dict):
-                raise MarketError("Unexpected Upstox market quotes response", 502)
-            return data
-        jobs["quotes:" + sha1(",".join(sorted(batch)).encode()).hexdigest()] = (priority, fetch)
+        async def fetch(batch=batch, start=n % len(routes)):
+            """Round-robin start route; if it fails (incl. its own 429 cooldown) the other route serves the batch."""
+            errors = []
+            for route in routes[start:] + routes[:start]:
+                try:
+                    data = await run_in_threadpool(route, {"instrument_key": ",".join(batch)})
+                    if not isinstance(data, dict):
+                        raise MarketError("Unexpected Upstox market quotes response", 502)
+                    return data
+                except MarketError as e:
+                    errors.append(e)
+            raise next((e for e in errors if e.status == 429), errors[0])  # a 429 anywhere keeps _run_all's retry
+        sig = "quotes:" + sha1(",".join(sorted(batch)).encode()).hexdigest()
+        jobs[sig], batches[sig] = (priority, fetch), batch
     results, errors = await _run_all(scheduler, jobs)
-    if errors:
-        raise next(iter(errors.values()))
     wanted = set(todo)
     for data in results.values():
         for record in data.values():
             token = record.get("instrument_token") if isinstance(record, dict) else None
             if token in wanted:
                 out[token] = record
+    if errors:
+        raise PartialQuoteError(out, {k: str(e) for sig, e in errors.items() for k in batches[sig]})
     return out
 
 
@@ -224,6 +245,8 @@ async def backfill(market, settings, scheduler, store, plan: dict[str, list[str]
     symbol is skipped, never guessed). Failures stay missing and are reported; rerun to resume (the candle cache
     persists what succeeded)."""
     jobs, skipped = {}, []
+    algo = await run_in_threadpool(active_route, market, store)
+    clients = [(market, settings)] + ([(algo.market, algo.settings_for(settings))] if algo else [])
     for key, dates in plan.items():
         if not dates:
             continue
@@ -231,9 +254,15 @@ async def backfill(market, settings, scheduler, store, plan: dict[str, list[str]
             skipped.append(key)
             continue
         for a, b in _ranges(dates):
-            async def fn(sym=symbols[key], a=a, b=b):
-                return await run_in_threadpool(market.candles, settings, sym, "1d", date.fromisoformat(a),
-                                               date.fromisoformat(b), store=store)
+            async def fn(sym=symbols[key], a=a, b=b, start=len(jobs) % len(clients)):
+                errors = []  # cache-first lives inside market.candles; the other route only serves a failed one
+                for client, config in clients[start:] + clients[:start]:
+                    try:
+                        return await run_in_threadpool(client.candles, config, sym, "1d", date.fromisoformat(a),
+                                                       date.fromisoformat(b), store=store)
+                    except MarketError as e:
+                        errors.append(e)
+                raise next((e for e in errors if e.status == 429), errors[0])
             jobs[f"candles:{key}:{a}:{b}"] = (Priority.P2_REEVAL if key in first else Priority.P5_BACKFILL, fn)
     results, errors = await _run_all(scheduler, jobs)
     return {"ranges": len(jobs), "bars": sum(len(v) for v in results.values()), "done": sorted(results),

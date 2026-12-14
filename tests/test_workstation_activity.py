@@ -36,7 +36,7 @@ def test_additive_migration_preserves_ledger_and_verified_v1_restore(store):
     assert reopened.orders()[0] == before
     assert reopened.setting("cash") == store.setting("cash")
     with reopened.connect() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 16
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 17
         assert conn.execute("PRAGMA foreign_key_check").fetchone() is None
     isolated = Store(restore_isolated(store.path, sealed["name"]))
     assert isolated.orders()[0] == before

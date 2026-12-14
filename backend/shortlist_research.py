@@ -13,6 +13,8 @@ CREATE TABLE IF NOT EXISTS shortlist_research(
   id INTEGER PRIMARY KEY, symbol TEXT, horizon TEXT, fingerprint TEXT, trigger_key TEXT, research_id TEXT,
   state TEXT CHECK(state IN ('QUEUED','DISPATCHED','DONE','DROPPED','FAILED')),
   queued_at INT, dispatched_at INT, completed_at INT, outcome TEXT, UNIQUE(symbol,horizon,fingerprint));
+-- append-only: every run this dispatcher started, so requeues (research_id=NULL) never hide spent calls from the daily cap (C23)
+CREATE TABLE IF NOT EXISTS shortlist_research_runs(research_id TEXT PRIMARY KEY, day TEXT NOT NULL, created_at INT);
 """
 _FINAL = ("COMPLETE", "TARGETED", "PARTIAL", "FAILED", "HELD", "DETERMINISTIC")
 _OPEN = research_state.OPEN_JOBS
@@ -158,6 +160,8 @@ class ResearchDispatcher:
                 break
             with self.store.connect() as conn:
                 conn.execute("UPDATE shortlist_research SET research_id=? WHERE id=?", (rid, row["id"]))
+                conn.execute("INSERT OR IGNORE INTO shortlist_research_runs(research_id,day,created_at) VALUES(?,?,?)",
+                             (rid, datetime.fromtimestamp(now, IST).strftime("%Y-%m-%d"), now))
             if rid not in started:  # siblings of one symbol share one job
                 started.append(rid)
         return started
@@ -189,7 +193,8 @@ class ResearchDispatcher:
         day = (datetime.fromtimestamp(now, IST) if now else datetime.now(IST)).strftime("%Y-%m-%d")
         n, i, o, u = conn.execute("""SELECT COUNT(*),COALESCE(SUM(input_tokens),0),COALESCE(SUM(output_tokens),0),
             COALESCE(SUM(estimated_microusd),0) FROM research_ai_requests WHERE day=?
-            AND session_id IN (SELECT research_id FROM shortlist_research WHERE research_id IS NOT NULL)""", (day,)).fetchone()
+            AND (session_id IN (SELECT research_id FROM shortlist_research_runs)
+                 OR session_id IN (SELECT research_id FROM shortlist_research WHERE research_id IS NOT NULL))""", (day,)).fetchone()
         return {"calls": n, "input_tokens": i, "output_tokens": o, "usd": u / 1e6}
 
     def latest(self, conn, symbol: str, horizon: str) -> dict | None:

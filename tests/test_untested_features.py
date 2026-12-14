@@ -223,6 +223,7 @@ def test_discovery_policy_accepts_existing_watchlist(client, store):
 
 def test_discovery_focus_known_symbol_calls_market(client, monkeypatch):
     seen = []
+    monkeypatch.setattr(server.market, "symbol_key", lambda settings, s: "NSE_EQ|INE009A01021")  # recorded catalog row, no master download
     monkeypatch.setattr(server.market, "focus_instrument", lambda s: seen.append(s))
     r = client.post("/api/discovery/focus", json={"symbol": "INFY"})
     assert r.status_code == 200 and r.json() == {"focused": "INFY"} and seen == ["INFY"]

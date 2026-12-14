@@ -184,6 +184,90 @@ def label(latency):
     return str(int(latency)) if float(latency).is_integer() else str(latency)
 
 
+# ---------------------------------------------------------------------------------------------- resident (--resident)
+
+RESIDENT_TARGET_S = 1.0  # candidate target (05-scanner-decision), pending a personal-laptop baseline
+
+
+def current_once(store, universe, keys, reference, settings, now):
+    """The current path end to end with warm features: warm Stage-1 pass (hash check + load per chunk), five-horizon
+    scoring, streaming Pool offers, persist_pool. No quotes (intraday is the pre-open estimate): no network."""
+    from backend import shortlist_features as sf
+    from backend import shortlist_rank as rank
+    from backend.shortlist_config import quotas
+    from backend.shortlist_types import HORIZONS, Candidate
+    started = perf_counter()
+    rows = [r for part in sf.stream_features(store, keys, chunk=settings.chunk_size, reference=reference) for r in part]
+    loaded = perf_counter()
+    q = quotas(settings, "market")
+    pool = rank.Pool(q)
+    for row in rows:
+        ins = universe.instruments[row.instrument_key]
+        for h in HORIZONS:
+            if q[h]["pool"]:
+                value, factors, reason = rank.score(h, row.metrics, fundamentals=SYNTHETIC_FUNDAMENTALS, settings=settings)
+                pool.offer(Candidate(h, row.instrument_key, ins["symbol"], ins["isin"], value, factors, reason))
+    ranked = perf_counter()
+    conn = store.connect()
+    try:  # persist_pool does not close the connection it is given
+        committed = rank.persist_pool(conn, pool, now=now)
+    finally:
+        conn.close()
+    finished = perf_counter()
+    return {"total": finished - started, "features": loaded - started, "rank": ranked - loaded,
+            "publish": finished - ranked, "rows": committed}, pool
+
+
+def resident_once(res, settings):
+    """Resident path: rank every horizon from the in-memory vectors and swap the snapshot (no SQLite, no network)."""
+    from backend.shortlist_config import quotas
+    started = perf_counter()
+    snap = res.rebuild(quotas(settings, "market"), settings=settings, now=0.0)
+    finished = perf_counter()
+    assert res.current() is snap
+    return {"total": finished - started, "rank_publish": finished - started}, snap
+
+
+def series_stats(values):
+    return {"raw_s": [round(v, 4) for v in values], "p50_s": round(statistics.median(values), 4),
+            "p95_s": round(percentile(values, 0.95), 4), "p99_s": round(percentile(values, 0.99), 4)}
+
+
+def measure_resident(store, universe, keys, reference, runs, settings):
+    from backend import shortlist_features as sf
+    from backend import shortlist_rank as rank
+    now = int(datetime.now().timestamp())
+    with store.connect() as conn:  # warm features are a precondition, not part of the timing
+        sf.init(conn)
+        conn.executescript(rank.SCHEMA)
+        have = conn.execute("SELECT COUNT(*) FROM shortlist_features").fetchone()[0]
+    if have < len(keys):
+        stage1_once(store, keys, reference, settings.chunk_size)
+    from backend.shortlist_resident import ResidentShortlist
+    from backend.shortlist_types import HORIZONS
+    current = [current_once(store, universe, keys, reference, settings, now) for _ in range(runs)]
+    res = ResidentShortlist()  # loading the resident vectors happens once at startup, then per changed chunk
+    loaded = perf_counter()
+    with store.connect() as conn:
+        res.update(sf.load_features(conn, keys).values(), universe.instruments, dict.fromkeys(keys, SYNTHETIC_FUNDAMENTALS))
+    load_s = perf_counter() - loaded
+    resident = [resident_once(res, settings) for _ in range(runs)]
+    pool, snap = current[-1][1], resident[-1][1]
+    parity = all([(c.instrument_key, c.score) for c in pool.ranked(h)] == [(c.instrument_key, c.score) for c in snap.horizons[h]]
+                 for h in HORIZONS)
+    out = {"keys": len(keys), "runs": runs, "target_s": RESIDENT_TARGET_S,
+           "current": {**series_stats([r["total"] for r, _ in current]),
+                       "breakdown_s": {k: [round(r[k], 4) for r, _ in current] for k in ("features", "rank", "publish")},
+                       "pool_rows": current[0][0]["rows"]},
+           "resident": {**series_stats([r["total"] for r, _ in resident]),
+                        "breakdown_s": {"rank_publish": [round(r["rank_publish"], 4) for r, _ in resident]},
+                        "startup_load_s": round(load_s, 4), "generation": snap.generation,
+                        "rows": sum(len(snap.horizons[h]) for h in HORIZONS)},
+           "parity_top_n": parity}
+    out["pass"] = out["resident"]["p95_s"] < RESIDENT_TARGET_S
+    return out
+
+
 # ---------------------------------------------------------------------------------------------- T4 / T5 (--ai)
 
 class IndexFetch:
@@ -529,7 +613,8 @@ def serve_api(db_path, port):
     uvicorn.run(api_app(Store(db_path)), host="127.0.0.1", port=port, log_level="warning", access_log=False)
 
 
-def run(symbols, sessions, *, stage1=True, rerank=True, latencies=(100, 400, 1500), runs=5, ai=None, api=None, ai_symbols=None):
+def run(symbols, sessions, *, stage1=True, rerank=True, latencies=(100, 400, 1500), runs=5, ai=None, api=None, ai_symbols=None,
+        resident=False):
     """ai: {"latencies": [s], "modes": [...], "top_n", "poll_s", "timeout_s", "workers"} or None.
     api: {"runs": n} or None."""
     guard_network()
@@ -544,7 +629,9 @@ def run(symbols, sessions, *, stage1=True, rerank=True, latencies=(100, 400, 150
     if rerank:
         report["targets"]["t3"] = TARGETS["t3"]
     settings = ShortlistSettings()
-    if stage1 or rerank:
+    if resident:
+        report["targets"]["resident_p95_s"] = RESIDENT_TARGET_S
+    if stage1 or rerank or resident:
         universe = fx.make_universe(symbols, sessions, end=date(2026, 12, 4))
         keys = sorted(universe.instruments)
         reference = {"NSE": universe.sessions[-1], "BSE": universe.sessions[-1]}
@@ -571,13 +658,20 @@ def run(symbols, sessions, *, stage1=True, rerank=True, latencies=(100, 400, 150
                                 "quote_batches": results[latencies[0]][0]["quote_batches"],
                                 "pool_rows": results[latencies[0]][0]["pool_rows"],
                                 "pass": all(v <= TARGETS["t3"] for series in totals.values() for v in series)}
-    notes = ["Synthetic universe only; fixture transport; temp DB; no network.",
+            if resident:
+                report["resident"] = measure_resident(store, universe, keys, reference, runs, settings)
+    notes =["Synthetic universe only; fixture transport; temp DB; no network.",
              "machine.calibration_s is a fixed pure-Python loop timed at start; compare it across runs to judge CPU contention. "
              "machine.cpu_busy_pct is the system-wide CPU use over 0.5 s at start (the machine is shared with other agents)."]
     if stage1 or rerank:
         notes += ["Long-term and multibagger use one fixed synthetic fundamentals record.",
                   "instruments_per_s = symbols / median(cold_s).",
                   "t3 is trigger to pool committed: quote fetch through the scheduler and UpstoxMarket, then scoring and persist."]
+    if resident:
+        notes += ["resident: warm features already computed; no quotes (intraday is the pre-open estimate); one fixed synthetic "
+                  "fundamentals record. current = warm Stage-1 pass (hash check + load), score, streaming Pool, persist_pool. "
+                  "p95/p99 are nearest-rank over the raw runs (with few runs they equal the max).",
+                  "Label: synthetic fixture, office laptop; not the personal Windows baseline."]
     if ai:
         started = perf_counter()
         ai_n = ai_symbols or symbols
@@ -653,6 +747,22 @@ def render_md(data):
                   "| p50 ms | p95 ms | max ms | requests | rows | cold start s (separate) |", "|---|---|---|---|---|---|",
                   f"| {a['p50_ms']:.3f} | {a['p95_ms']:.3f} | {a['max_ms']:.3f} | {a['requests']} | {a['rows']} | "
                   f"{a['cold_start_s']:.3f} |", ""]
+    if "resident" in data:
+        r = data["resident"]
+        lines += [f"## Resident rank all horizons + publish ({'PASS' if r['pass'] else 'FAIL'}, candidate target p95 < "
+                  f"{r['target_s']} s)", "", f"{r['keys']} keys, warm features, {r['runs']} runs.", "",
+                  "| path | p50 s | p95 s | p99 s | raw s |", "|---|---|---|---|---|"]
+        lines += [f"| {name} | {r[name]['p50_s']:.4f} | {r[name]['p95_s']:.4f} | {r[name]['p99_s']:.4f} | "
+                  f"{', '.join(f'{v:.4f}' for v in r[name]['raw_s'])} |" for name in ("current", "resident") if name in r]
+        for name in ("current", "resident"):
+            if name in r:
+                lines += ["", f"{name} breakdown (s): " + "; ".join(f"{k} {', '.join(f'{v:.4f}' for v in vs)}"
+                                                                    for k, vs in r[name]["breakdown_s"].items())]
+        if "resident" in r:
+            lines += ["", f"Resident vectors loaded once at startup in {r['resident']['startup_load_s']:.4f} s (not timed per run). "
+                      f"Top-N parity with the current path (same keys, scores and order per horizon): "
+                      f"{'yes' if r['parity_top_n'] else 'NO'}."]
+        lines.append("")
     if "t1_ui" in data:
         ui = data["t1_ui"]
         lines += [f"## T1 first shortlist row ({'PASS' if ui['pass'] else 'FAIL'}, target p95 <= {ui['target_ms']} ms)", "",
@@ -694,6 +804,7 @@ def main(argv=None):
     parser.add_argument("--ai-workers", type=int, default=1, help="cases to run in parallel processes")
     parser.add_argument("--api", action="store_true", help="T1 backend: GET /api/shortlist p50/p95 and uvicorn cold start")
     parser.add_argument("--api-runs", type=int, default=100)
+    parser.add_argument("--resident", action="store_true", help="rank all horizons + publish, warm features (p50/p95/p99)")
     parser.add_argument("--provider", choices=("mock", "real"), default="mock")
     parser.add_argument("--i-have-user-approval", action="store_true", help="required for --provider real")
     parser.add_argument("--serve-api", metavar="DB", help=argparse.SUPPRESS)
@@ -711,7 +822,7 @@ def main(argv=None):
         if os.environ.get("CI"):
             parser.error("--provider real never runs in CI")
         parser.error("--provider real is not wired in this script: real-provider T4/T5 is a user-run benchmark")
-    both = not (args.stage1 or args.rerank or args.ai or args.api)
+    both = not (args.stage1 or args.rerank or args.ai or args.api or args.resident)
     latencies = [float(v) for v in args.latency_ms.split(",") if v]
     ai = None
     if args.ai:
@@ -722,14 +833,16 @@ def main(argv=None):
             parser.error("--ai-mode takes local and/or cloud")
     report = run(args.symbols, args.sessions, stage1=args.stage1 or both, rerank=args.rerank or both,
                  latencies=latencies, runs=args.runs, ai=ai, api={"runs": args.api_runs} if args.api else None,
-                 ai_symbols=args.ai_symbols)
+                 ai_symbols=args.ai_symbols, resident=args.resident)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    stem = f"proactive-shortlisting-{datetime.now().date().isoformat()}-{report['machine']['git_sha']}"
+    only_resident = args.resident and not (args.stage1 or args.rerank or args.ai or args.api)
+    prefix = "resident-shortlist" if only_resident else "proactive-shortlisting"
+    stem = f"{prefix}-{datetime.now().date().isoformat()}-{report['machine']['git_sha']}"
     js, md = out / f"{stem}.json", out / f"{stem}.md"
     js.write_text(json.dumps(report, indent=2) + "\n")
     md.write_text(render_md(json.loads(js.read_text())))
-    print(json.dumps({k: report.get(k) for k in ("t1_backend", "t2", "t3", "t4", "t5") if k in report}))
+    print(json.dumps({k: report.get(k) for k in ("t1_backend", "t2", "t3", "t4", "t5", "resident") if k in report}))
     return [js, md]
 
 

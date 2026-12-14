@@ -32,3 +32,16 @@
 .mode-checks { list-style: none; margin: 0; padding: 0; }
 .mode-check { padding: 6px 12px; border-bottom: 1px solid var(--line); font-size: 12px; }
 .mode-detail { color: var(--muted); }
+/* Performance log: perf-* mirror the strat-* section look */
+.perf-sources { border: 1px solid var(--line); border-radius: var(--radius-lg); margin: var(--gap, 8px); overflow: hidden; }
+.perf-sources > h3 { margin: 0; padding: 8px 12px; font-size: 12px; letter-spacing: .06em; text-transform: uppercase; color: var(--accent); background: var(--raised); border-bottom: 1px solid var(--line-strong); }
+.perf-panel { padding: 8px 12px; display: grid; gap: 8px; }
+.perf-controls, .perf-toggle { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.perf-body { display: grid; gap: 8px; min-width: 0; }
+.perf-note { margin: 0; color: var(--warn); font-size: 12px; }
+.perf-scroll { overflow-x: auto; }
+.perf-table { border-collapse: collapse; width: 100%; font-size: 12px; }
+.perf-table caption { text-align: left; color: var(--muted); padding-bottom: 4px; }
+.perf-table th, .perf-table td { padding: 4px 8px; border-bottom: 1px solid var(--line); text-align: left; font-weight: normal; }
+.perf-table thead th { color: var(--muted); }
+.perf-table .perf-num { text-align: right; font-variant-numeric: tabular-nums; }

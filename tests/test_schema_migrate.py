@@ -176,7 +176,7 @@ def test_row_count_decrease_is_detected(legacy_db, tmp_path, monkeypatch):
     def lossy(self, path=None):
         real_init(self, path)
         with closing(sqlite3.connect(path)) as c:
-            c.execute("DELETE FROM audit_log")
+            c.execute("DELETE FROM decisions")  # audit_log is append-only (S7); any table shows the check
             c.commit()
     monkeypatch.setattr(core.Store, "__init__", lossy)
     dst = tmp_path / "lossy.db"

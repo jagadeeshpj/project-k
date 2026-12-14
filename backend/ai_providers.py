@@ -218,8 +218,8 @@ class Providers:
         return local
 
     def usage(self, store, name):
-        now = datetime.now(UTC)
-        day, month = now.strftime("%Y-%m-%d"), now.strftime("%Y-%m")
+        day = day_key()  # IST, same day key as the request rows (MR-05)
+        month = day[:7]
         with store.connect() as conn:
             row = conn.execute(
                 """SELECT COALESCE(SUM(CASE WHEN day=? THEN tokens ELSE 0 END),0), COALESCE(SUM(tokens),0),
@@ -236,7 +236,7 @@ class Providers:
                 raise ProviderError("Provider token budget exceeded")
             with store.connect() as conn:
                 return conn.execute("INSERT INTO ai_usage(provider,day,tokens,cost) VALUES (?,?,?,0)",
-                                    (name, datetime.now(UTC).date().isoformat(), charge)).lastrowid
+                                    (name, day_key(), charge)).lastrowid
 
     def reserve_session(self, store, session_id, agent, symbol, name, config, inbound, outbound, *, research=False, work=None):
         identifier = str(uuid4())

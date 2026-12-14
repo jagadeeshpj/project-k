@@ -267,7 +267,7 @@ def test_upgrade_and_verified_backup_preserve_existing_ledger(workstation):
     for database in (upgraded, restored):
         assert (database.orders(), database.setting("cash")) == before
         with database.connect() as conn:
-            assert conn.execute("PRAGMA user_version").fetchone()[0] == 16
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == 17
             assert conn.execute("PRAGMA foreign_key_check").fetchone() is None
             assert conn.execute("SELECT COUNT(*) FROM paper_trade_plans").fetchone()[0] == 0
 

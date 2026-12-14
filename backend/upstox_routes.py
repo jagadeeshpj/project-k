@@ -33,6 +33,73 @@ def localhost_settings(request):
         raise HTTPException(403, "Open settings on the local Nexus address")
 
 
+LABEL = "Read-only market data. Orders are locked."
+
+
+def algo_data_router(current_store):
+    """Algo Execution app: read-only data route. The token is write-only; saving never touches the trading lock."""
+    from backend import upstox_algo_data as algo
+
+    router = APIRouter(prefix="/api/upstox-algo-data")
+    headers = {"Cache-Control": "no-store"}
+
+    def current():
+        with current_store().connect() as conn:
+            on = algo.enabled(conn)
+        saved = algo.algo_vault().path.is_file()
+        return JSONResponse({"enabled": on, "token_set": saved, "active": on and saved, "label": LABEL}, headers=headers)
+
+    @router.get("")
+    def get(request: Request):
+        localhost_settings(request)
+        return current()
+
+    @router.put("")
+    async def put(request: Request):
+        localhost_settings(request)
+        if request.headers.get("content-type", "").partition(";")[0] != "application/json":
+            raise HTTPException(415, "JSON is required")
+        vault = algo.algo_vault()
+        try:
+            buffer = bytearray()
+            async for chunk in request.stream():
+                buffer.extend(chunk)
+                if len(buffer) > 16000:
+                    raise ValueError
+            body = json.loads(buffer)
+            if not isinstance(body, dict) or set(body) - {"token", "enabled"}:
+                raise ValueError
+            secret, flag = body.get("token", ""), body.get("enabled")
+            if not isinstance(secret, str) or flag is not None and not isinstance(flag, bool):
+                raise ValueError
+            secret = secret.strip()
+            if secret and (not 20 <= len(secret) <= 4096 or not secret.isascii() or any(ord(c) <= 32 for c in secret)):
+                raise ValueError
+        except (ValueError, TypeError):
+            raise HTTPException(422, "Invalid Algo data token or flag") from None  # fixed text: never echo input
+        if flag and not secret and not vault.path.is_file():
+            raise HTTPException(422, "Save the Algo data token before enabling the route")
+        try:
+            if secret:
+                await run_in_threadpool(vault.save, secret)
+        except OSError:
+            raise HTTPException(503, "Windows could not save the token securely") from None
+        store = current_store()
+        if flag is not None:
+            store.set_setting(algo.FLAG, "true" if flag else "false")
+        store.audit("algo_data_config_saved", {"enabled": flag, "token_replaced": bool(secret)})
+        return current()
+
+    @router.delete("/token")
+    def delete_token(request: Request):
+        localhost_settings(request)
+        algo.algo_vault().path.unlink(missing_ok=True)
+        current_store().audit("algo_data_token_cleared", {})
+        return current()
+
+    return router
+
+
 def upstox_router(market, current_store):
     router = APIRouter(prefix="/api/upstox")
 

@@ -398,6 +398,19 @@ def finish_session(store, *, now=None):
         return row["id"]
 
 
+def downtime_gap(conn, now):
+    """Unmonitored window from the newest heartbeat/shutdown/audit marker to this start. The path inside it is unknown."""
+    marks = [row[0] for row in conn.execute("SELECT checked_at FROM worker_checkpoints")]
+    last = conn.execute("SELECT created_at FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
+    if last:
+        marks.append(int(datetime.fromisoformat(last[0]).timestamp()))
+    if not marks or now <= max(marks):
+        return None
+    start = max(marks)
+    return {"start": datetime.fromtimestamp(start, timezone.utc).isoformat(), "end": datetime.fromtimestamp(now, timezone.utc).isoformat(),
+            "seconds": now - start, "intragap": "intragap path unknown"}
+
+
 def recover(store, *, now=None):
     from backend.rotation import cancel_pending
 
@@ -407,6 +420,7 @@ def recover(store, *, now=None):
         if any(row[0] != "ok" for row in verdict) or conn.execute("PRAGMA foreign_key_check").fetchone():
             raise RuntimeError("SQLite integrity validation failed")
         conn.execute("BEGIN IMMEDIATE")
+        gap = downtime_gap(conn, now)
         old = active(conn)
         state = reconcile(conn)
         if not state["unresolved"]:
@@ -423,8 +437,10 @@ def recover(store, *, now=None):
         conn.execute("UPDATE ai_router_attempts SET status='INTERRUPTED' WHERE status='STARTED'")
         conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('shutdown_prepared','false')")
         conn.execute("DELETE FROM worker_checkpoints WHERE worker='shutdown'")
+        if gap:  # journal only: no fills are ever inferred for the gap
+            store.audit("downtime_gap", gap, conn)
     checkpoint(store, "recovery", "BLOCKED" if state["unresolved"] else "IDLE",
-               {"interrupted": old["id"] if old else None, "recovery_required": count, **state})
+               {"interrupted": old["id"] if old else None, "recovery_required": count, "downtime_gap": gap, **state})
 
 
 def enqueue(store, session, row, priority=10, *, now=None):

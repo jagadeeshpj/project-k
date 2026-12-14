@@ -9,13 +9,14 @@ from pathlib import Path
 from time import monotonic, time
 from traceback import extract_tb
 from uuid import UUID
-from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from backend import perf_log
 from backend.backtest import BacktestRequest, run_backtest
 from backend.ai_providers import Providers
 from backend.ai_router import AIRouter
@@ -25,10 +26,11 @@ from backend.activity_routes import activity_router, activity_worker
 from backend.market_intelligence import MarketDiscovery
 from backend.market_board import board_router
 from backend.walkforward import strategy_router
-from backend.core import FEE_RATE, INSTRUMENTS, PAPER_BUY_CAP, STARTING_CAPITAL, Store, consensus, execute, paper_order_terms, snapshot, utcnow
+from backend.core import (FEE_RATE, INSTRUMENTS, PAPER_BUY_CAP, STARTING_CAPITAL, EmergencyStopConfirmRequired, Store, consensus,
+                          execute, paper_order_terms, snapshot, utcnow)
 from backend.terminal import INTERVALS, Preferences, candles, disk_status, preference_history, preferences, save_preferences, scanner_rows
 from backend.upstox import INDEX_KEYS, MarketError, MarketSettings, UpstoxMarket, load_settings
-from backend.upstox_routes import localhost_settings, upstox_router
+from backend.upstox_routes import algo_data_router, localhost_settings, upstox_router
 from backend.engine import Engine
 from backend.engine_routes import engine_router
 from backend.guardian_routes import guardian_router
@@ -98,6 +100,7 @@ class OrderRequest(BaseModel):
     price: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     request_id: UUID | None = None
     plan_id: UUID | None = None
+    emergency_exit_confirmed: bool = False  # user chose "Sell" in the Emergency Stop Sell/Hold dialog
 
 class StopRequest(BaseModel):
     active: bool
@@ -168,6 +171,7 @@ async def supervise(name, worker, shutdown):
 async def lifespan(_app):
     shutdown = asyncio.Event()
     with DatabaseLock(store.path):
+        perf_log.start(Path(store.path).parent / "perf-logs", perf_enabled())
         await run_in_threadpool(recover, store)
         await run_in_threadpool(recover_research, store)
         await run_in_threadpool(buddy.recover, store)
@@ -201,9 +205,42 @@ async def lifespan(_app):
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            perf_log.stop()
+            await run_in_threadpool(store.checkpoint_audit)  # S7: clean shutdown pins the chain head off-DB
             if not fixture_mode():
                 config = await run_in_threadpool(load_settings, store)
                 await market.change_connection(config.model_copy(update={"enabled": False}))
+
+
+def perf_enabled():
+    try:
+        return store.setting("perf_logging") != "false"  # default ON
+    except Exception:
+        return True
+
+
+class PerfTiming:
+    """Pure ASGI: times each http request by route template (never the raw path or query) and status."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        status, t0 = [500], monotonic()
+
+        async def seen(message):
+            if message["type"] == "http.response.start":
+                status[0] = message["status"]
+            await send(message)
+
+        try:
+            await self.app(scope, receive, seen)
+        finally:
+            route = getattr(scope.get("route"), "path", None) or "unmatched"
+            if not route.startswith("/api/perf"):
+                perf_log.record("http", route, (monotonic() - t0) * 1000, method=scope["method"], status=status[0], ok=status[0] < 500)
 
 
 LOCAL_HOST = re.compile(r"(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?")
@@ -251,8 +288,10 @@ app = FastAPI(title="NEXUS PRO", version="2.2.0", description="Paper-trading onl
               docs_url="/docs" if DEV_DOCS else None, redoc_url="/redoc" if DEV_DOCS else None,
               openapi_url="/openapi.json" if DEV_DOCS else None)
 app.add_middleware(LocalGuard)
+app.add_middleware(PerfTiming)
 buddy = Buddy(market, research)
 app.include_router(upstox_router(market, lambda: store))
+app.include_router(algo_data_router(lambda: store))
 app.include_router(engine_router(engine, providers, lambda: store, ai_router))
 app.include_router(intelligence_router(intelligence, lambda: store))
 app.include_router(session_router(sessions, lambda: store, fixture_mode))
@@ -284,7 +323,7 @@ app.include_router(real_risk_router(lambda: store))
 app.include_router(real_orders_router(lambda: store))
 app.include_router(news_router(lambda: store))
 app.include_router(shortlist_router(shortlist, lambda: store, market, research))
-app.include_router(buddy_analysis_router(lambda: store, market, providers, fixture_mode))
+app.include_router(buddy_analysis_router(lambda: store, market, providers, fixture_mode, ai_router=ai_router))
 from backend.demo_routes import demo_router
 app.include_router(demo_router)
 from backend.strategy_book import strategy_router
@@ -361,6 +400,50 @@ def dashboard_data():
             "breadth": {"advancing": sum(change > 0 for change in changes), "declining": sum(change < 0 for change in changes),
                         "unchanged": sum(change == 0 for change in changes), "coverage": len(changes)},
             "indices": {symbol: row for symbol, row in ticks if symbol in INDEX_KEYS}, "manual_orders": manual}
+
+class ClientTiming(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(pattern=r"^[A-Za-z0-9#/_.:-]{1,60}$")
+    ms: float = Field(ge=0, le=600000, allow_inf_nan=False)
+
+
+class ClientTimings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    events: list[ClientTiming] = Field(max_length=50)
+
+
+class PerfSettings(BaseModel):
+    enabled: bool
+
+
+@app.get("/api/perf/summary")
+def perf_summary(request: Request, minutes: int = Query(15, ge=1, le=1440)):
+    localhost_settings(request)
+    return perf_log.summary(minutes)
+
+
+@app.put("/api/perf/settings")
+def perf_settings(request: Request, body: PerfSettings):
+    localhost_settings(request)
+    store.set_setting("perf_logging", "true" if body.enabled else "false")
+    perf_log.set_enabled(body.enabled)
+    return {"enabled": perf_log.enabled()}
+
+
+@app.post("/api/perf/client")
+async def perf_client(request: Request):
+    localhost_settings(request)
+    raw = await request.body()
+    if len(raw) > 8192:
+        raise HTTPException(413, "Timing batch too large")
+    try:
+        batch = ClientTimings.model_validate_json(raw)
+    except ValidationError:
+        raise HTTPException(422, "Invalid timing batch") from None
+    for event in batch.events:
+        perf_log.record("client", event.name, event.ms)
+    return {"accepted": len(batch.events)}
+
 
 @app.websocket("/api/stream")
 async def dashboard_stream(socket: WebSocket, delta: bool = False):
@@ -547,8 +630,32 @@ def paper_order(order: OrderRequest, request: Request):
     try: return execute(store, symbol, order.side.upper(), order.quantity, price, request_id,
                         require_manual_authorization=not fixture_mode(), instrument=instrument,
                         issuer=instrument.isin if instrument else None, quote_observed_at=observed,
-                        trade_plan_id=str(order.plan_id) if order.plan_id else None, require_trade_plan=not fixture_mode())
+                        trade_plan_id=str(order.plan_id) if order.plan_id else None, require_trade_plan=not fixture_mode(),
+                        emergency_exit=order.emergency_exit_confirmed)
+    except EmergencyStopConfirmRequired as exc: raise HTTPException(409, exc.detail)
     except ValueError as exc: raise HTTPException(422, str(exc))
+
+def evidence_pause_state():
+    with store.connect() as conn:
+        row = conn.execute("SELECT value FROM settings WHERE key='evidence_pause'").fetchone()
+    return {"paused": row is not None, "since": int(row[0]) if row else None,
+            "reason": "Evidence collection failed repeatedly; new research and entries are paused. Protection continues."
+            if row else None}
+
+
+@app.get("/api/engine/evidence-pause")
+def evidence_pause(request: Request):
+    localhost_settings(request)
+    return evidence_pause_state()
+
+
+@app.post("/api/engine/evidence-resume")
+def evidence_resume(request: Request):
+    localhost_settings(request)
+    store.audit("evidence_resume_requested", {"was_paused": evidence_pause_state()["paused"]}, actor="user")
+    engine.resume_evidence(store)
+    return evidence_pause_state()
+
 
 @app.post("/api/emergency-stop")
 def emergency_stop(body: StopRequest):
@@ -558,5 +665,5 @@ def emergency_stop(body: StopRequest):
         if body.active:
             now = conn.execute("SELECT unixepoch()").fetchone()[0]
             cancel_rotations(store, conn, now, "Emergency stop activated")
-        store.audit("emergency_stop", {"active": body.active}, conn)
+        store.audit("emergency_stop", {"active": body.active}, conn, actor="user")
     return {"emergency_stop": body.active}

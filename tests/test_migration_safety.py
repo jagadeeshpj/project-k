@@ -84,7 +84,10 @@ def test_rollback_restores_exact_rows_bytes_and_secrets(env):
     report = ms.rollback(m, db)
     assert report["ok"] and rows(db) == 3
     assert sha256_file(db) == m["sha256"]
-    assert (db.parent / "upstox-market.dpapi").read_bytes() == b"secret-A"
+    # MR-36 / protocol §1 "never overwrite DPAPI": an existing, different credential is kept current, not reverted
+    assert (db.parent / "upstox-market.dpapi").read_bytes() == b"secret-B"
+    kept = str(db.resolve().parent / "upstox-market.dpapi")
+    assert report["kept_current"] == [kept] and kept not in report["restored_secrets"]
     assert Path(report["pre_rollback_db"]).is_file()
     assert (Path(report["pre_rollback_dir"]) / "secrets" / "0-upstox-market.dpapi").read_bytes() == b"secret-B"
     assert rows(report["pre_rollback_db"]) == 4
@@ -134,7 +137,10 @@ def test_localappdata_secret_restored_to_original_path(env, tmp_path):
     assert any(s["path"] == str(original.resolve()) for s in m["secrets"])
     original.write_bytes(b"token-B")
     ms.rollback(m, db)
-    assert original.read_bytes() == b"token-A"
+    assert original.read_bytes() == b"token-B"  # existing credential is never overwritten (MR-36)
+    original.unlink()
+    report = ms.rollback(m, db)  # a missing one is restored to its original path
+    assert original.read_bytes() == b"token-A" and str(original.resolve()) in report["restored_secrets"]
 
 
 def test_extra_secret_paths_explicit_and_empty(env, tmp_path):

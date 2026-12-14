@@ -120,6 +120,11 @@ def _identity(c):
     return c.isin or c.instrument_key
 
 
+def _order(c):
+    """MR-51: best score first, ties by instrument_key, so the result never depends on offer order."""
+    return -c.score, c.instrument_key
+
+
 def primary_listing(candidates: Iterable[Candidate]) -> list[Candidate]:
     """One listing per ISIN, preferring NSE_EQ; order of first appearance is kept."""
     best = {}
@@ -138,6 +143,7 @@ class Pool:
         self.items = {h: {} for h in HORIZONS}   # identity -> Candidate
         self.members = {h: {"detail": set(), "ai": set()} for h in HORIZONS}
         self.offers = dict.fromkeys(HORIZONS, 0)
+        self._nse = {h: set() for h in HORIZONS}  # identities whose NSE listing scored this cycle
         self._demoted = []
 
     def _scores(self, h):
@@ -154,7 +160,7 @@ class Pool:
         return {h: {s: self.cutoff(h, s) for s in ("pool", "detail", "ai")} for h in HORIZONS}
 
     def ranked(self, horizon):
-        return sorted(self.items[horizon].values(), key=lambda c: -c.score)
+        return sorted(self.items[horizon].values(), key=_order)
 
     def demotions(self):
         """Drain (horizon, instrument_key) pairs that fell out of a stage since the last call."""
@@ -174,20 +180,24 @@ class Pool:
             raise ValueError(f"unknown horizon {h!r}")
         self.offers[h] += 1
         old = self.items[h].get(ident)
+        nse = candidate.instrument_key.startswith("NSE_EQ|")
         if candidate.score is None:
-            if old:
+            if nse:
+                self._nse[h].discard(ident)
+            if old and old.instrument_key == candidate.instrument_key:  # MR-52: never the sibling listing
                 self._drop(h, ident)
             return []
-        if old and old.instrument_key != candidate.instrument_key and not candidate.instrument_key.startswith("NSE_EQ|"):
-            return []  # the NSE listing already represents this ISIN
+        if not nse and (ident in self._nse[h] or (old and old.instrument_key != candidate.instrument_key)):
+            return []  # the NSE listing represents this ISIN, even after the cap evicted it
+        if nse:
+            self._nse[h].add(ident)
         self.items[h][ident] = candidate
         cap = self.quotas.get(h, {}).get("pool", 0)
         if len(self.items[h]) > cap:
-            worst = min(self.items[h], key=lambda i: self.items[h][i].score)
+            worst = max(self.items[h], key=lambda i: _order(self.items[h][i]))
             self._drop(h, worst)
             if worst == ident:
                 return []
-        ranks = {_identity(c): i + 1 for i, c in enumerate(self.ranked(h))}
         promotions = []
         for stage in ("detail", "ai"):
             cut, members = self.cutoff(h, stage), self.members[h][stage]
@@ -207,9 +217,10 @@ class Pool:
                 if stage == "ai" and ident not in self.members[h]["detail"]:
                     continue
                 members.add(ident)
-                promotions.append(Promotion(h, candidate.instrument_key, candidate.symbol, stage, candidate.score, ranks[ident]))
+                rnk = 1 + sum(_order(c) < _order(candidate) for c in self.items[h].values())  # only when promoting
+                promotions.append(Promotion(h, candidate.instrument_key, candidate.symbol, stage, candidate.score, rnk))
                 if len(members) > self.quotas[h][stage]:  # full stage: the weakest member makes room (never over quota)
-                    worst = min(members, key=lambda i: self.items[h][i].score)
+                    worst = max(members, key=lambda i: _order(self.items[h][i]))
                     members.discard(worst)
                     if stage == "detail":
                         self.members[h]["ai"].discard(worst)

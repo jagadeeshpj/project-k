@@ -25,6 +25,35 @@ if (location.hash.length > 1) {
   if (unknown) window.dispatchEvent(new CustomEvent("nexus:route-unknown", { detail: unknown }));
 }
 
+// Client timings (MR-58/60): route start -> content ready (+ LCP), names and milliseconds only, batched, fire-and-forget.
+{
+  const post = window.fetch.bind(window);  // original fetch: must not feed the backend-down banner below
+  const queue = [];
+  let started = 0, lcp = 0;  // started = ms since navigation start (0 = initial load); null once measured
+  const flush = () => {
+    if (lcp) { queue.push({ name: "lcp", ms: Math.round(lcp) }); lcp = 0; }
+    if (!queue.length) return;
+    const events = queue.splice(0, 50);
+    post("/api/perf/client", { method: "POST", keepalive: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ events }) }).catch(() => {});
+  };
+  window.addEventListener("hashchange", () => { started = performance.now(); });
+  window.addEventListener("nexus:view", () => {
+    if (started === null) return;
+    const t0 = started;
+    started = null;
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      const route = location.hash.split(/[/?]/)[0].replace(/[^A-Za-z0-9#_.:-]/g, "").slice(0, 40) || "#mission";
+      queue.push({ name: `route${route}`, ms: Math.round(performance.now() - t0) });
+    }));
+  });
+  try {
+    new PerformanceObserver((list) => { lcp = list.getEntries().at(-1).startTime; }).observe({ type: "largest-contentful-paint", buffered: true });
+  } catch { /* LCP not supported */ }
+  setInterval(flush, 5000);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flush(); });
+  window.__nexusPerfFlush = flush;  // e2e hook
+}
+
 // Backend-down banner: two consecutive failed /api calls (network error, or 5xx confirmed by a failing /api/health) raise it; any success clears it.
 {
   let fails = 0, banner = null;

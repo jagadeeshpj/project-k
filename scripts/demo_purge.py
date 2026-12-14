@@ -1,5 +1,7 @@
 """Delete every DEMO_SIMULATED row from a TEMP database. Refuses data/nexus.db and anything outside the temp dir.
 
+Audit rows are kept: audit_log is an append-only hash chain (S7).
+
 Usage: python scripts/demo_purge.py --db <temp-db-path>
 """
 import argparse
@@ -70,9 +72,7 @@ def purge(db):
             marks = ",".join("?" * len(positions))
             for table in ("paper_position_terms", "managed_positions", "positions"):
                 conn.execute(f"DELETE FROM {table} WHERE symbol IN ({marks})", positions)
-        if manifest.get("audit_ids"):
-            marks = ",".join("?" * len(manifest["audit_ids"]))
-            conn.execute(f"DELETE FROM audit_log WHERE id IN ({marks})", manifest["audit_ids"])
+        # audit_log rows stay: the audit chain is append-only (S7) and its triggers refuse deletes
         if manifest.get("event_ids"):  # activity rows the paper fills published (derived from the audit log)
             marks = ",".join("?" * len(manifest["event_ids"]))
             conn.execute(f"DELETE FROM desktop_deliveries WHERE event_id IN ({marks})", manifest["event_ids"])

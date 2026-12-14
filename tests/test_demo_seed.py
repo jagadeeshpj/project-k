@@ -85,7 +85,10 @@ def test_every_new_row_is_marked_and_purge_removes_all(tmpdb):
     assert sum(marked.values()) > 0
     remaining = demo_purge.purge(tmpdb)
     assert sum(remaining.values()) == 0
-    assert counts(tmpdb) == before  # the database is back to its pre-seed state, cash included
+    after_purge = counts(tmpdb)
+    # the database is back to its pre-seed state, cash included; audit rows are append-only (S7) and stay
+    assert after_purge.pop("audit_log") == before["audit_log"] + len(manifest["audit_ids"])
+    assert after_purge == {table: n for table, n in before.items() if table != "audit_log"}
     with sqlite3.connect(tmpdb) as conn:
         assert conn.execute("SELECT value FROM settings WHERE key='cash'").fetchone()[0] == "10000"
 

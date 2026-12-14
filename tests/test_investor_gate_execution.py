@@ -184,6 +184,7 @@ def test_rotation_cancel_never_gated(desk, monkeypatch):  # noqa: F811
     reservation = rotation.reserve(store, request)
     seed_pass(store, "TCS", verdict="HOLD", reasons=["bad"], now=STAMP)
     monkeypatch.setattr(server, "store", store)
+    monkeypatch.setenv("NEXUS_MARKET_MODE", "fixture")  # live lifespan starts network workers whose threads outlive this test
     with TestClient(server.app, base_url="http://localhost") as client:
         response = client.post(f"/api/portfolio/rotations/{reservation['id']}/cancel", json={"version": reservation["version"]})
     assert response.status_code == 200 and response.json()["status"] == "CANCELLED"

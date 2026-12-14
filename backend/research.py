@@ -2,6 +2,7 @@
 
 import asyncio
 from collections import deque
+from copy import deepcopy
 from datetime import datetime, timedelta
 from hashlib import sha256
 import json
@@ -10,15 +11,18 @@ import re
 from math import isfinite
 from statistics import fmean, median, pstdev
 from time import monotonic, time
+from types import SimpleNamespace
 from typing import Literal
 from urllib.parse import quote
+from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 
 from backend.activity import label, redacted
 from backend.ai_router import settings_for as router_settings
-from backend.engine import EVIDENCE_LABELS, REQUIRED_EVIDENCE, ROLES, engine_config, gate_check, gate_record
+from backend.engine import (EVIDENCE_LABELS, REQUIRED_EVIDENCE, ROLES, VOTES, engine_config, evidence_snapshot, evidence_sources, gate_check,
+                            gate_record, seal, sealed_votes)
 from backend.intelligence import public_url
 from backend.investment import financial_evidence
 from backend.lifecycle import IST, active_session, cached
@@ -59,15 +63,8 @@ def review_scope(config, refs):
 
 
 def research_fingerprint(symbol, mode, selected, policy, routes, evidence):
-    sources = {}
-    for name, value in evidence.items():
-        if isinstance(value, dict):
-            value = {key: item for key, item in value.items() if key != "received"}
-            if name == "market" and isinstance(value.get("indicators"), dict):
-                value["indicators"] = {key: item for key, item in value["indicators"].items() if key != "feature_cache_hit"}
-        sources[name] = value
     identity = {"version": 1, "symbol": symbol, "mode": mode, "selected": selected,
-                "policy": policy, "routes": routes, "evidence": sources}
+                "policy": policy, "routes": routes, "evidence": evidence_sources(evidence)}
     return "verified-research:" + sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -193,6 +190,104 @@ def active_job_counters(conn, job_id):
                     (*requests, *analyses)))
 
 
+ROLE_QUEUE_DEPTH = 8  # per role: five broad candidates plus the focused lane, with headroom
+REVIEWS_IN_FLIGHT = 5  # candidates one broad run may have under review at once (live profile / trading session: 1)
+SHARED_REPORT_SECONDS = 900  # same as the longest research-cache TTL
+
+
+def withdrawn(role, reason):
+    return {"agent": role, "state": "INCOMPLETE", "rationale": reason, "objections": []}
+
+
+class RoleBoard:
+    """Performance package 6: one bounded queue and one worker per voting role, so different roles can review different
+    candidates at once while router provider slots decide how many calls really overlap. Task tracking (queues, leases)
+    is separate from those slots. One worker per role also keeps the router's run+role keys unambiguous.
+    MR-50: every task is fenced by (owner run, symbol, evidence snapshot, role, attempt) with a lease; a result is sealed
+    only while its lease holds. The same symbol+snapshot+role is reviewed once and its sealed report is shared."""
+
+    def __init__(self, depth=ROLE_QUEUE_DEPTH):
+        self.depth = depth
+        self.loop = None
+        self.queues, self.workers, self.shared, self.leases = {}, {}, {}, {}
+
+    async def submit(self, owner, symbol, snapshot, role, call, lease):
+        loop = asyncio.get_running_loop()
+        if self.loop is not loop:  # a new event loop (restart, tests) starts with no leases and nothing shared
+            self.loop, self.queues, self.workers, self.shared, self.leases = loop, {}, {}, {}, {}
+        now = monotonic()
+        for key, (created, future) in list(self.shared.items()):
+            if future.done() and now - created > SHARED_REPORT_SECONDS:
+                del self.shared[key]
+        key = (symbol, snapshot, role)
+        if key not in self.shared:
+            future = loop.create_future()
+            self.shared[key] = (now, future)
+            if role not in self.workers or self.workers[role].done():
+                self.queues.setdefault(role, asyncio.Queue(self.depth))
+                self.workers[role] = asyncio.create_task(self.work(role))
+            try:
+                await self.queues[role].put((owner, symbol, snapshot, role, call, lease, future))
+            except asyncio.CancelledError:
+                if not future.done():
+                    future.set_result(withdrawn(role, "Role task was withdrawn before it started."))
+                    self.shared.pop(key, None)
+                raise
+        return deepcopy(await asyncio.shield(self.shared[key][1]))
+
+    async def work(self, role):
+        queue = self.queues[role]
+        while True:
+            owner, symbol, snapshot, _, call, lease, future = await queue.get()
+            if future.done():
+                continue
+            attempt = uuid4().hex
+            running = asyncio.create_task(call(attempt))
+            self.leases[attempt] = (owner, role, symbol, monotonic() + lease, running)
+            try:
+                report = await running
+            except asyncio.CancelledError:
+                if asyncio.current_task().cancelling():
+                    raise
+                report = withdrawn(role, "Role task was stopped with its research run.")
+            except Exception:  # never strand the waiting candidates; the role counts as not approved
+                log.exception("research role task failed for %s %s", role, symbol)
+                report = withdrawn(role, "Specialist task failed.")
+            held = self.leases.pop(attempt, None)
+            if future.done():
+                continue
+            if not held:
+                report = withdrawn(role, "Role lease was released before the report was submitted.")
+            elif monotonic() > held[3]:
+                report = withdrawn(role, "Role lease expired before the report was submitted.")
+            future.set_result(seal(report, owner=owner, symbol=symbol, snapshot=snapshot, attempt=attempt))
+            if report["state"] not in VOTES:  # failures are never shared; a later task may retry
+                self.shared.pop((symbol, snapshot, role), None)
+
+    def revoke(self, owner):
+        """A stopped run's in-flight attempts lose their lease and are cancelled; late results never seal."""
+        for attempt, lease in list(self.leases.items()):
+            if lease[0] == owner:
+                self.leases.pop(attempt)
+                lease[4].cancel()
+
+    def close(self):
+        """Shutdown: drop every lease and resolve every waiter. Nothing carries over to the next start."""
+        for (_, _, role), (_, future) in self.shared.items():
+            if not future.done():
+                future.set_result(withdrawn(role, "Research worker stopped."))
+        workers = list(self.workers.values())
+        for worker in workers:
+            worker.cancel()
+        self.queues, self.workers, self.shared, self.leases = {}, {}, {}, {}
+        return workers
+
+    def status(self):  # read from the API threadpool: copy before iterating, as engine.active does
+        leased = {role: symbol for _, role, symbol, _, _ in self.leases.copy().values()}
+        queues = self.queues.copy()
+        return {role: {"queued": queues[role].qsize() if role in queues else 0, "symbol": leased.get(role)} for role in ROLES}
+
+
 class ResearchService:
     def __init__(self, market, engine):
         self.market = market
@@ -201,8 +296,9 @@ class ResearchService:
         self.activities = {}
         self.wake = asyncio.Event()
         self.requests = deque()
-        self.review_tasks = {}
+        self.review_tasks = {}  # run id -> {symbol: analyse task}
         self.awaiting_review = set()
+        self.board = RoleBoard()
         self.screen_timings = {}
         self.pressure = ResearchPressure()
         self.last_progress = {}
@@ -230,6 +326,7 @@ class ResearchService:
         view["agents"] = [{"role": key.removeprefix(prefix), "symbol": symbol,
                            "provider": self.engine.router.inflight.get(key) if self.engine.router else None}
                           for key, symbol in self.engine.active.copy().items() if key.startswith(prefix)] if selected else []
+        view["role_tasks"] = self.board.status()
         counts = view["counts"]
         if row and row["state"] in {"RUNNING", "PAUSED", "QUEUED"}:
             used = sum(provider["calls"] for provider in view["usage"])
@@ -481,31 +578,42 @@ class ResearchService:
                 financial = refs.setdefault("fundamental", {"source": "Upstox consolidated statements"})
                 financial["reported_financials"] = financials
         reports = []
-        critical = {}
         selected = review_scope(config, refs)
-        review_cache_key = None
+        review_cache_key = snapshot = None
         reused = False
         if not evidence.get("blocked") and self.engine.router and config.ai_calls:
+            context = (policy.model_dump(mode="json"), router_settings(store).model_dump(mode="json"))
+            snapshot = evidence_snapshot(symbol, refs, *context)
+
+            async def call(role, attempt):
+                if emergency_stopped(store):  # no new role task starts under Emergency Stop
+                    return {"agent": role, "state": "INCOMPLETE", "objections": [],
+                            "rationale": "Emergency Stop is active. No new specialist task was started."}
+                provider = policy.agent_providers.get(role, policy.provider)
+                result, latency, problem = await self.engine.review(store, role, provider, evidence, policy.timeout,
+                    policy.agent_models.get(role), research_id=identifier, work=activity_key(identifier, role, symbol, snapshot[:16], attempt))
+                # RoleBoard runs one task per role at a time, so these run+role keys belong to this attempt.
+                route = self.engine.router.assignments.get(activity_key(identifier, role), {}) if result else {}
+                report = {"agent": role, "state": result.decision if result else "INCOMPLETE", "latency_ms": latency,
+                          "model": label(route.get("model")), "provider": route.get("provider"),
+                          "rationale": redacted(result.rationale if result else problem),
+                          "limitations": redacted(result.limitations) if result else None,
+                          "evidence": result.evidence if result else [],
+                          "objections": [redacted(item) for item in result.objections] if result else []}
+                if role == "Critical Review":
+                    visible = getattr(self.engine, "visible", {}).pop(activity_key(identifier, role), None)
+                    if result:  # what the investor gate needs travels inside the sealed report
+                        report.update(flag_reviews=result.model_dump().get("flag_reviews", []), visible=sorted(visible or ()))
+                return report
+
             async def review(role):
                 required = REQUIRED_EVIDENCE[role]
                 if required not in refs:
                     return {"agent": role, "state": "INCOMPLETE", "rationale":
                             evidence.get("issues", {}).get(required, f"Missing {EVIDENCE_LABELS[required]}")}
-                provider = policy.agent_providers.get(role, policy.provider)
-                result, latency, problem = await self.engine.review(store, role, provider, evidence, policy.timeout,
-                    policy.agent_models.get(role), research_id=identifier, work=f"research:{identifier}:{symbol}")
-                route = self.engine.router.assignments.get(activity_key(identifier, role), {}) if result else {}
-                if role == "Critical Review":
-                    critical.update(result=result, visible=getattr(self.engine, "visible", {}).pop(activity_key(identifier, role), None))
-                return {"agent": role, "state": result.decision if result else "INCOMPLETE", "latency_ms": latency,
-                        "model": label(route.get("model")), "provider": route.get("provider"),
-                        "rationale": redacted(result.rationale if result else problem),
-                        "limitations": redacted(result.limitations) if result else None,
-                        "evidence": result.evidence if result else [],
-                        "objections": [redacted(item) for item in result.objections] if result else []}
+                return await self.board.submit(identifier, symbol, snapshot, role, lambda attempt: call(role, attempt), policy.timeout + 10)
 
-            review_cache_key = research_fingerprint(symbol, config.mode, selected, policy.model_dump(mode="json"),
-                                                   router_settings(store).model_dump(mode="json"), refs)
+            review_cache_key = research_fingerprint(symbol, config.mode, selected, *context, refs)
             with store.connect() as conn:
                 saved = conn.execute("SELECT body FROM research_cache WHERE key=? AND expires>?",
                                      (review_cache_key, started)).fetchone()
@@ -518,6 +626,15 @@ class ResearchService:
                 reports = [await review(role) for role in selected]
             else:
                 reports = await asyncio.gather(*(review(role) for role in selected))
+            # MR-50: only intact sealed reports on this candidate's current evidence count; anything else is not a vote.
+            valid = sealed_votes(reports, symbol, evidence_snapshot(symbol, refs, *context))
+            reports = [report if report["state"] not in VOTES or valid.get(report["agent"]) is report else
+                       withdrawn(report["agent"], "Report was not sealed on this candidate's current evidence snapshot.")
+                       for report in reports]
+        critical_report = next((item for item in reports if item["agent"] == "Critical Review" and item["state"] in VOTES
+                                and not item.get("cached")), None)  # cached reuse keeps failing the gate closed, as before
+        critical = {"result": SimpleNamespace(decision=critical_report["state"], flag_reviews=critical_report.get("flag_reviews", [])),
+                    "visible": set(critical_report.get("visible", ()))} if critical_report else {}
         completed = sum(item["state"] != "INCOMPLETE" for item in reports)
         stage = ("HELD" if evidence.get("blocked") else "COMPLETE" if completed == len(ROLES)
                  else "TARGETED" if reports and completed == len(selected)
@@ -554,7 +671,7 @@ class ResearchService:
                 if critical.get("result"):  # keep flag_reviews for the audit record
                     original_reviews["Critical Review"] = {
                         **original_reviews.get("Critical Review", {}),
-                        "flag_reviews": critical["result"].model_dump().get("flag_reviews", [])}
+                        "flag_reviews": critical["result"].flag_reviews}
                 gate_record(store, conn, symbol.upper(), evidence, gate, forced,
                             original_reviews,
                             research_id=identifier)
@@ -579,6 +696,9 @@ class ResearchService:
             return
         identifier = row["id"]
         settings = configuration(row)
+        inflight = self.review_tasks.get(identifier, {})
+        # Several candidates of one broad run may be under review at once; the RoleBoard bounds the role work.
+        limit = 1 if settings.performance_profile == "live" or active_session(store) else REVIEWS_IN_FLIGHT
         with store.connect() as conn:
             conn.create_function("historical_rating", 2, historical_rating, deterministic=True)
             queued = conn.execute("SELECT * FROM historical_screen WHERE run_id=? AND state='QUEUED' ORDER BY symbol LIMIT 1", (identifier,)).fetchone()
@@ -592,10 +712,11 @@ class ResearchService:
                 eligible_reviews = settings.shortlist
             item = conn.execute("""SELECT s.* FROM historical_screen s LEFT JOIN historical_findings f USING(run_id,symbol)
                 WHERE s.run_id=? AND (s.state='RANKED' OR (s.state IN ('FILTERED','UNAVAILABLE') AND ?))
-                AND (f.state IS NULL OR f.state='INTERRUPTED') ORDER BY CASE WHEN s.state='RANKED' THEN historical_rating(s.metrics,?) END DESC,
+                AND (f.state IS NULL OR f.state='INTERRUPTED') AND s.symbol NOT IN (SELECT value FROM json_each(?)) ORDER BY CASE WHEN s.state='RANKED' THEN historical_rating(s.metrics,?) END DESC,
                 s.metrics->>'median_daily_turnover' DESC,s.metrics->>'relative_volume' DESC,s.at DESC,s.symbol LIMIT 1""",
-                                (identifier, bool(settings.symbols), settings.mode == "long_term")).fetchone() if analysed < eligible_reviews else None
-        if item and identifier not in self.review_tasks:
+                                (identifier, bool(settings.symbols), json.dumps(list(inflight)), settings.mode == "long_term")).fetchone() if (
+                analysed + len(inflight) < eligible_reviews and len(inflight) < limit) else None
+        if item:
             if settings.mode == "individual":
                 await self.analyse(store, row, item)
                 return
@@ -603,12 +724,14 @@ class ResearchService:
                 await run_in_threadpool(self.record_deterministic, store, row, item)
             else:
                 task = asyncio.create_task(self.analyse(store, row, item))
-                self.review_tasks[identifier] = task
+                self.review_tasks.setdefault(identifier, {})[item["symbol"]] = task
                 task.add_done_callback(lambda _: self.wake.set())
+        inflight = self.review_tasks.get(identifier, {})
         if queued:
             await self.screen_batch(store, row, config)
-        elif identifier in self.review_tasks:
-            self.awaiting_review.add(identifier)
+        elif inflight:
+            if not item or len(inflight) >= limit:  # nothing more to admit until a review finishes
+                self.awaiting_review.add(identifier)
         elif item:
             return
         else:
@@ -683,13 +806,16 @@ class ResearchService:
                         retry[identifier] = retry_at
                     else:
                         retry.pop(identifier, None)
-                for identifier, task in list(self.review_tasks.items()):
-                    if task.done():
+                for identifier, reviews in list(self.review_tasks.items()):
+                    for symbol, task in list(reviews.items()):
+                        if task.done():
+                            reviews.pop(symbol)
+                            self.awaiting_review.discard(identifier)
+                            retry_at = self.finish_step(store, identifier, task)
+                            if retry_at:
+                                retry[identifier] = retry_at
+                    if not reviews:
                         self.review_tasks.pop(identifier)
-                        self.awaiting_review.discard(identifier)
-                        retry_at = self.finish_step(store, identifier, task)
-                        if retry_at:
-                            retry[identifier] = retry_at
                 with store.connect() as conn:
                     now = int(time())
                     idle = not self.tasks and not self.review_tasks and not conn.execute(
@@ -707,7 +833,9 @@ class ResearchService:
                 for identifier in self.tasks.keys() - running.keys():
                     self.tasks[identifier].cancel()
                 for identifier in self.review_tasks.keys() - running.keys():
-                    self.review_tasks[identifier].cancel()
+                    for task in self.review_tasks[identifier].values():
+                        task.cancel()
+                    self.board.revoke(identifier)
                 for identifier in retry.keys() - running.keys():
                     retry.pop(identifier)
                 for identifier in set(self.last_progress) - running.keys():
@@ -727,9 +855,10 @@ class ResearchService:
                 except TimeoutError:
                     pass
         finally:
-            pending = [*self.tasks.values(), *self.review_tasks.values()]
+            pending = [*self.tasks.values(), *(task for reviews in self.review_tasks.values() for task in reviews.values())]
             for task in pending:
                 task.cancel()
+            pending += self.board.close()
             await asyncio.gather(*pending, return_exceptions=True)
             self.tasks.clear()
             self.review_tasks.clear()

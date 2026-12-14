@@ -24,3 +24,10 @@ data/.migrate-stage-*/
 *.sqlite-*
 .env.*
 !.env.example
+*.log
+*.db
+*.db-*
+*.key
+*.pem
+*.token
+*.secret

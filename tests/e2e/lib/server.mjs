@@ -2,7 +2,7 @@ import { spawn, execFile } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 const root = resolve(import.meta.dirname, "..", "..", "..");
@@ -30,7 +30,7 @@ function portFree(port) {
 export async function startServer({ port, db, demo = false, news = false, shortlist = false, env = {} } = {}) {
   if (!Number.isInteger(port) || RESERVED.has(port)) throw new Error(`refusing port ${port}`);
   if (child) throw new Error("server already started");
-  if (db && resolve(db) === join(root, "data", "nexus.db")) throw new Error("refusing the real database data/nexus.db");
+  if (db && !resolve(db).toLowerCase().startsWith(resolve(tmpdir()).toLowerCase() + sep)) throw new Error(`refusing a database outside the temp dir: ${db}`);
   if (!(await portFree(port))) throw new Error(`port ${port} is already in use`);
   // the temp dir (DB + redirected credential dir) is removed after the child exits
   if (!db) { tempDir = mkdtempSync(join(tmpdir(), "nexus-e2e-")); db = join(tempDir, "paper.db"); }
