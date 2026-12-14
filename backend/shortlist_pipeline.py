@@ -394,6 +394,7 @@ class ShortlistPipeline:
             ctx = await run_in_threadpool(self._open, store, settings, window.name, decision.workload, estop, trigger, now)
             self._status.update(stage="RUNNING", cycle_id=ctx.id, data={"reference": ctx.reference})
             self._touch()
+            await run_in_threadpool(self._warmup_resident, store, ctx)
             await self._positions(store, ctx)                                   # R2 (P0)
             self._touch()
             await run_in_threadpool(self._news_triggers, store, ctx)            # news stories -> triggers
@@ -718,6 +719,22 @@ class ShortlistPipeline:
                 producer.cancel()
                 await asyncio.gather(producer, return_exceptions=True)
 
+    def _warmup_resident(self, store, ctx):
+        """Publish an initial ResidentShortlist snapshot from cached features before network gap recovery."""
+        if self.resident.current() is not None or not self._by_key:
+            return
+        keys = list(self._by_key)
+        with store.connect() as conn:
+            have = sf.load_features(conn, keys)
+        if not have:
+            return
+        need_fund = any(ctx.pool.quotas[h]["pool"] for h in ("long_term", "multibagger"))
+        rows = list(have.values())
+        fund = self._fundamentals_for(store, ctx, rows) if need_fund else {}
+        self.resident.retain(self._by_key)
+        self.resident.update(rows, self._by_key, fund)
+        self._publish_resident(ctx)
+
     def _publish_resident(self, ctx):
         """One consistent generation after a full pass, ranked from memory; readers keep the previous one until the swap."""
         self.resident.retain(self._by_key)
@@ -937,6 +954,8 @@ class ShortlistPipeline:
                 self._event("resumed", ids=resumed)
         for out in done:
             await run_in_threadpool(self._reconsolidate, store, ctx, out["symbol"], out["horizon"])
+        if done and "stage4" in ctx.work:
+            await self._dispatch(ctx)
 
     def _reconsolidate(self, store, ctx, symbol, horizon):
         with store.connect() as conn:
