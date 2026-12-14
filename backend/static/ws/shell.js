@@ -21,9 +21,12 @@ $("ask-nexus")?.addEventListener("click", () => window.dispatchEvent(new CustomE
       btn.setAttribute("aria-pressed", String(btn.dataset.exchange === ex));
     });
   };
+  const pushExchange = (ex) => fetch(`/api/research/exchange?exchange=${encodeURIComponent(ex)}`, { method: "PUT", keepalive: true }).catch(() => {});
   syncSwitch();
+  if (NexusStore.getExchange() !== "BOTH") pushExchange(NexusStore.getExchange());
   NexusStore.subscribe("exchange", (ex) => {
     syncSwitch(ex);
+    pushExchange(ex);
     window.dispatchEvent(new CustomEvent("nexus:exchange-change", { detail: ex }));
     window.dispatchEvent(new HashChangeEvent("hashchange"));
   });

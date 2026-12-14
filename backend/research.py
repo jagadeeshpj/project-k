@@ -433,6 +433,9 @@ class ResearchService:
         calculation = "daily-v1-long" if configuration(row).mode == "long_term" else "daily-v1-standard"
         dates = json.loads(row["calendar"])
         with store.connect() as conn:
+            focus_row = conn.execute("SELECT value FROM settings WHERE key='exchange_focus'").fetchone()
+            focus = focus_row["value"] if focus_row else "BOTH"
+            key_like = f"{focus}_%" if focus in ("NSE", "BSE") else "%"
             return conn.execute("""WITH watched AS (SELECT DISTINCT instrument_key FROM watchlist_members)
                 SELECT s.symbol,s.instrument_key,f.metrics AS saved_metrics,f.reason AS saved_reason
                 FROM historical_screen s LEFT JOIN historical_features f
@@ -441,9 +444,9 @@ class ResearchService:
                   AND f.calculated_at>=unixepoch()-?
                 LEFT JOIN watched w ON w.instrument_key=s.instrument_key
                 WHERE s.run_id=? AND s.state='QUEUED'
-                ORDER BY f.metrics IS NULL,w.instrument_key IS NULL,s.symbol LIMIT ?""",
+                ORDER BY CASE WHEN s.instrument_key LIKE ? THEN 0 ELSE 1 END,f.metrics IS NULL,w.instrument_key IS NULL,s.symbol LIMIT ?""",
                 (calculation, dates.get("BSE", {}).get("reference_date"), dates.get("NSE", {}).get("reference_date"),
-                 FEATURE_MAX_AGE, row["id"], limit)).fetchall()
+                 FEATURE_MAX_AGE, row["id"], key_like, limit)).fetchall()
 
     def commit_screen(self, store, row, settings, dates, results):
         live = self.market.quote_snapshot()[0] if settings.mode in {"auto", "live", "individual"} else {}
@@ -1034,6 +1037,12 @@ def instrument_search(universe, query, offset=0):
 
 def research_router(service, current_store):
     router = APIRouter(prefix="/api/research")
+
+    @router.put("/exchange")
+    def set_exchange(request: Request, exchange: Literal["BOTH", "NSE", "BSE"] = "BOTH"):
+        localhost_settings(request)
+        current_store().set_setting("exchange_focus", exchange)
+        return {"exchange": exchange}
 
     @router.get("/sessions")
     def status(request: Request, id: str | None = Query(None, max_length=36), exchange: Literal["BOTH", "NSE", "BSE"] = "BOTH"):
