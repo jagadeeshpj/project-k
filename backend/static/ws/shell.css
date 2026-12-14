@@ -16,6 +16,10 @@
 .ask-button:hover:not(:disabled) { background: var(--accent); color: var(--on-accent); }
 .top-session { color: var(--muted); font: 600 11px var(--font-mono); letter-spacing: .06em; white-space: nowrap; padding: 4px 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--panel); }
 .top-right { margin-left: auto; gap: 10px; }
+.exchange-switch { display: inline-flex; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); overflow: hidden; background: var(--panel); }
+.exchange-switch button { border: 0; border-right: 1px solid var(--line); border-radius: 0; background: transparent; color: var(--muted); font: 600 11px var(--font-mono); padding: 4px 8px; cursor: pointer; min-height: 26px; }
+.exchange-switch button:last-child { border-right: 0; }
+.exchange-switch button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
 #clock { color: var(--muted); font-size: 12px; }
 .topbar .paper-chip { color: var(--warn); background: var(--warn-tint); border-color: var(--warn); border-radius: var(--radius-sm); font: 700 11px var(--font-mono); letter-spacing: .08em; padding: 4px 8px; }
 #emergency { background: var(--stop); color: var(--on-stop); border-color: var(--stop); font-weight: 700; letter-spacing: .02em; white-space: nowrap; }

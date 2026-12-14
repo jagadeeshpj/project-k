@@ -68,6 +68,11 @@
     <button id="ask-nexus" class="ask-button" type="button" title="Ask NEXUS"><span aria-hidden="true">✦</span><span class="ask-label">Ask NEXUS</span></button>
     <span id="top-session" class="top-session" role="status" aria-label="Market session">SESSION UNAVAILABLE</span>
     <div class="top-right">
+      <div id="exchange-switch" class="exchange-switch" role="group" aria-label="Exchange focus">
+        <button type="button" data-exchange="BOTH" aria-pressed="true">BOTH</button>
+        <button type="button" data-exchange="NSE" aria-pressed="false">NSE</button>
+        <button type="button" data-exchange="BSE" aria-pressed="false">BSE</button>
+      </div>
       <time id="clock" class="mono"></time>
       <span class="chip amber paper-chip"><i></i>PAPER MODE</span>
       <button id="emergency" class="danger" disabled>Emergency stop</button>

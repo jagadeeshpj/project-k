@@ -46,6 +46,16 @@ def ai_current(conn, research_service):
     return {**rows[0], "roles": [{"role": r, "state": "running" if activity_key(rid, r) in active else "waiting"} for r in ROLES]}
 
 
+def _matches_exchange(row: dict, exchange: str) -> bool:
+    if exchange == "BOTH":
+        return True
+    key = row.get("instrument_key") or ""
+    if key:
+        return key.startswith(f"{exchange}_")
+    sym = (row.get("symbol") or "").upper()
+    return sym.startswith("BSE:") if exchange == "BSE" else not sym.startswith("BSE:")
+
+
 def shortlist_router(pipeline, current_store, market, research_service) -> APIRouter:
     router = APIRouter(prefix="/api/shortlist")
 
@@ -87,16 +97,17 @@ def shortlist_router(pipeline, current_store, market, research_service) -> APIRo
         return {"revision": pub["revision"], "rows": rows, "snapshot_at": at[0]["m"] if at else None}
 
     @router.get("")
-    def shortlist(horizon: Horizon | None = None, since: int = 0):
+    def shortlist(horizon: Horizon | None = None, since: int = 0, exchange: Literal["BOTH", "NSE", "BSE"] = "BOTH"):
         store, now = current_store(), time.time()
         with store.connect() as conn:
             settings = load_settings(store)
             out = read_rows(conn, settings, horizon, since, now)
+            rows = [r for r in out["rows"] if _matches_exchange(r, exchange)]
             return {"revision": out["revision"], "monitoring": monitoring(store, conn, settings, now),
-                    "rows": out["rows"], "snapshot_at": out["snapshot_at"]}
+                    "rows": rows, "snapshot_at": out["snapshot_at"]}
 
     @router.get("/resident")
-    def resident(horizon: Horizon | None = None, limit: int = 50):
+    def resident(horizon: Horizon | None = None, limit: int = 50, exchange: Literal["BOTH", "NSE", "BSE"] = "BOTH"):
         """In-memory ranking of every listing (no DB, no network): the last complete resident generation."""
         snap = pipeline.resident.current() if getattr(pipeline, "resident", None) else None
         if snap is None:
@@ -107,17 +118,19 @@ def shortlist_router(pipeline, current_store, market, research_service) -> APIRo
         return {"available": True, "generation": snap.generation, "built_at": snap.built_at, "listings": snap.listings,
                 "horizons": {h: {"scored": snap.scored.get(h, 0), "rows": [
                     {"symbol": c.symbol, "instrument_key": c.instrument_key, "isin": c.isin, "score": c.score,
-                     "reason": c.reason} for c in snap.horizons.get(h, ())[:limit]]} for h in pick}}
+                     "reason": c.reason} for c in snap.horizons.get(h, ())
+                    if exchange == "BOTH" or c.instrument_key.startswith(f"{exchange}_")][:limit]} for h in pick}}
 
     @router.get("/telemetry")
-    def telemetry():
+    def telemetry(exchange: Literal["BOTH", "NSE", "BSE"] = "BOTH"):
         store, now = current_store(), time.time()
         st = pipeline.status() or {}
         with store.connect() as conn:
             settings = load_settings(store)
             by_h = {h: [] for h in HORIZONS}
             for r in read_rows(conn, settings, None, 0, now)["rows"]:
-                by_h[r["horizon"]].append({k: r[k] for k in ROW_KEYS})
+                if _matches_exchange(r, exchange):
+                    by_h[r["horizon"]].append({k: r[k] for k in ROW_KEYS})
             reasons: dict[str, list[str]] = {}
             for t in _rows(conn, "SELECT symbol,reason,source FROM tracked_instruments WHERE status='TRACKING'"):
                 reasons.setdefault(t["symbol"], []).append(f"user: {t['reason']}")

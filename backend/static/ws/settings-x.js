@@ -12,7 +12,32 @@ if (save && bar) {
 }
 
 // Intelligence sources (news). Backend owns all state/validation: this only shows what it returns and relays user actions.
+import { NexusStore } from "/assets/nexus-store.js";
 import { h, badge, stateMsg } from "/assets/ws/ui.js";
+
+{
+  const settingsSec = document.querySelector('section[data-views="settings"]');
+  if (settingsSec) {
+    const grp = h("div", { class: "exchange-switch", role: "group", "aria-label": "Dashboard exchange focus" },
+      ...["BOTH", "NSE", "BSE"].map((ex) => h("button", {
+        type: "button",
+        dataset: { exchange: ex },
+        "aria-pressed": String(NexusStore.getExchange() === ex),
+        onclick: () => NexusStore.setExchange(ex),
+      }, ex === "BOTH" ? "BOTH (NSE + BSE)" : ex)),
+    );
+    const sync = (ex = NexusStore.getExchange()) => {
+      grp.querySelectorAll("button[data-exchange]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.exchange === ex)));
+    };
+    NexusStore.subscribe("exchange", sync);
+    const card = h("section", { class: "news-sources", "aria-labelledby": "exchange-focus-h" },
+      h("h3", { id: "exchange-focus-h" }, "Exchange focus"),
+      h("p", { class: "news-note" }, "Focus the entire dashboard (Radar, Shortlist, Discovery, Scanner, Decisions, Research) on NSE, BSE, or BOTH."),
+      grp,
+    );
+    settingsSec.prepend(card);
+  }
+}
 
 const newsHost = h("section", { class: "news-sources", "aria-labelledby": "news-sources-h" });
 document.querySelector('section[data-views="settings"]')?.append(newsHost);

@@ -24,7 +24,7 @@ def decision_router(current_store):
     router = APIRouter(prefix="/api/decision-centre")
 
     @router.get("/list")
-    def decisions(request: Request, limit: int = Query(200, ge=1, le=500)):
+    def decisions(request: Request, limit: int = Query(200, ge=1, le=500), exchange: Literal["BOTH", "NSE", "BSE"] = "BOTH"):
         localhost_settings(request)
         with current_store().connect() as conn:
             rows = conn.execute("""SELECT d.*,o.reason,o.rating,o.state AS state FROM decisions d
@@ -33,6 +33,11 @@ def decision_router(current_store):
         out = []
         for row in rows:
             item = dict(row)
+            sym = str(item.get("symbol") or "").upper()
+            if exchange == "BSE" and not sym.startswith("BSE:"):
+                continue
+            if exchange == "NSE" and sym.startswith("BSE:"):
+                continue
             item["reports"] = [{"agent": label(r.get("agent")), "verdict": label(r.get("verdict")), "rationale": redacted(r.get("rationale")),
                                 "gate": r.get("gate")} for r in json.loads(row["reports"]) if isinstance(r, dict)]
             out.append(item)

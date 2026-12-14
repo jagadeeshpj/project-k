@@ -126,11 +126,19 @@ const activeTabs = {
   settings: "upstox",
 };
 
+const SAVED_EXCHANGE = (() => {
+  try {
+    const v = localStorage.getItem("nexus.exchange");
+    return v === "NSE" || v === "BSE" || v === "BOTH" ? v : "BOTH";
+  } catch { return "BOTH"; }
+})();
+
 const state = {
   workspace: "mission",
   tab: null,
   page: "mission",
   symbol: "",
+  exchange: SAVED_EXCHANGE,
   connected: false,
   session: null,
   marketCoverage: null,
@@ -198,6 +206,20 @@ export const NexusStore = {
 
   getTab(workspace = state.workspace) {
     return activeTabs[workspace] ?? null;
+  },
+
+  getExchange() {
+    return state.exchange;
+  },
+
+  setExchange(next) {
+    const val = next === "NSE" || next === "BSE" ? next : "BOTH";
+    if (state.exchange === val) return val;
+    state.exchange = val;
+    try { localStorage.setItem("nexus.exchange", val); } catch { /* ignore */ }
+    readings.clear();
+    emit("exchange", val);
+    return val;
   },
 
   resolveRoute(rawHash) {

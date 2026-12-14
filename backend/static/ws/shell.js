@@ -14,6 +14,25 @@ if (source && target) {
 
 $("ask-nexus")?.addEventListener("click", () => window.dispatchEvent(new CustomEvent("nexus:buddy-open")));
 
+{
+  const root = $("exchange-switch");
+  const syncSwitch = (ex = NexusStore.getExchange()) => {
+    root?.querySelectorAll("button[data-exchange]").forEach((btn) => {
+      btn.setAttribute("aria-pressed", String(btn.dataset.exchange === ex));
+    });
+  };
+  syncSwitch();
+  NexusStore.subscribe("exchange", (ex) => {
+    syncSwitch(ex);
+    window.dispatchEvent(new CustomEvent("nexus:exchange-change", { detail: ex }));
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  });
+  root?.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-exchange]");
+    if (btn) NexusStore.setExchange(btn.dataset.exchange);
+  });
+}
+
 // Unknown hash: resolveRoute() already routed to Mission Control; say so and clean the URL.
 window.addEventListener("nexus:route-unknown", (event) => {
   toast(`Unknown view "${event.detail}". Opened Mission Control.`);
@@ -69,10 +88,21 @@ if (location.hash.length > 1) {
       document.body.prepend(banner);
     } else if (ok && banner) { banner.remove(); banner = null; }
   };
+  const EXCHANGE_ENDPOINTS = ["/api/shortlist", "/api/discovery", "/api/opportunities", "/api/research/instruments", "/api/scanner", "/api/decision-centre/list"];
+  const withExchange = (input) => {
+    const ex = NexusStore.getExchange();
+    if (ex === "BOTH" || typeof input !== "string") return input;
+    const base = input.startsWith("/api/") ? input : input.startsWith(location.origin + "/api/") ? input.slice(location.origin.length) : null;
+    if (!base || !EXCHANGE_ENDPOINTS.some((p) => base === p || base.startsWith(p + "?") || base.startsWith(p + "/"))) return input;
+    const u = new URL(input, location.origin);
+    if (!u.searchParams.has("exchange")) u.searchParams.set("exchange", ex);
+    return input.startsWith("http") ? u.toString() : u.pathname + u.search;
+  };
   window.fetch = (input, init) => {
-    const url = typeof input === "string" ? input : input?.url ?? "";
+    const target = withExchange(input);
+    const url = typeof target === "string" ? target : target?.url ?? "";
     const api = url.startsWith("/api/") || url.includes(`${location.origin}/api/`);
-    const p = realFetch(input, init);
+    const p = realFetch(target, init);
     // A 5xx can be a healthy backend reporting Upstox disconnected (503); only count it when /api/health also fails.
     if (api) p.then((r) => {
       if (r.status < 500) return note(true);

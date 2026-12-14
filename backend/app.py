@@ -479,8 +479,11 @@ async def dashboard_stream(socket: WebSocket, delta: bool = False):
         pass
 
 @app.get("/api/scanner")
-def scanner():
-    return scanner_rows() if fixture_mode() else market.scanner()
+def scanner(exchange: Literal["BOTH", "NSE", "BSE"] = "BOTH"):
+    rows = scanner_rows() if fixture_mode() else market.scanner()
+    if exchange == "BOTH":
+        return rows
+    return [r for r in rows if (r.get("exchange") or ("BSE" if str(r.get("symbol", "")).startswith("BSE:") else "NSE")) == exchange]
 
 @app.get("/api/candles/{symbol}")
 def market_candles(symbol: str, interval: str = "5m", start: date | None = None, end: date | None = None, period: str = "1D"):
