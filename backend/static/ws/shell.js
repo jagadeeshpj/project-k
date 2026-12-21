@@ -7,12 +7,141 @@ const $ = (id) => document.getElementById(id);
 // terminal.js writes the session label into #market-session; mirror it into the top bar without touching that code.
 const source = $("market-session"), target = $("top-session");
 if (source && target) {
-  const sync = () => { target.textContent = source.textContent.trim() || "SESSION UNAVAILABLE"; };
+  const toneOf = (txt) => {
+    const u = txt.toUpperCase();
+    if (u.includes("SIMULAT")) return "sim";
+    if (u.includes("CLOSING") || u.includes("PRE_OPEN") || u.includes("PRE-OPEN")) return "closing";
+    if (u.includes("OPEN") && !u.includes("CLOSED")) return "open";
+    return "closed";
+  };
+  const sync = () => {
+    const txt = source.textContent.trim() || "SESSION UNAVAILABLE";
+    target.textContent = txt;
+    target.dataset.sessionTone = toneOf(txt);
+  };
   new MutationObserver(sync).observe(source, { childList: true, characterData: true, subtree: true });
   sync();
 }
 
-$("ask-nexus")?.addEventListener("click", () => window.dispatchEvent(new CustomEvent("nexus:buddy-open")));
+// Trader keyboard shortcuts: ? (cheat sheet), / (focus search), Alt+B (Ask NEXUS), G then H/D/R/P/A/S (workspace jump).
+{
+  const CHORDS = { h: "#home", d: "#discover", r: "#ai-research", p: "#portfolio", a: "#activity", s: "#settings" };
+  let chordPending = false, chordTimer = null, helpDlg = null;
+
+  const openShortcutHelp = () => {
+    if (!helpDlg) {
+      helpDlg = document.createElement("dialog");
+      helpDlg.id = "shortcut-help";
+      helpDlg.setAttribute("closedby", "any");
+      helpDlg.setAttribute("aria-labelledby", "shortcut-help-title");
+      const rows = [
+        ["Ctrl + K", "Command palette & stock search"],
+        ["/", "Focus current filter / search"],
+        ["?", "Toggle keyboard shortcuts"],
+        ["Alt + B", "Open Ask NEXUS Buddy"],
+        ["G then H", "Home"],
+        ["G then D", "Discover"],
+        ["G then R", "AI Research"],
+        ["G then P", "Portfolio"],
+        ["G then A", "Activity"],
+        ["G then S", "Settings"],
+      ];
+      const hdr = document.createElement("header");
+      const h1 = document.createElement("h1");
+      h1.id = "shortcut-help-title";
+      h1.textContent = "Keyboard Shortcuts";
+      const form = document.createElement("form");
+      form.method = "dialog";
+      const closeBtn = document.createElement("button");
+      closeBtn.type = "submit";
+      closeBtn.className = "sk-close";
+      closeBtn.setAttribute("autofocus", "");
+      closeBtn.textContent = "Close";
+      form.append(closeBtn);
+      hdr.append(h1, form);
+
+      const body = document.createElement("div");
+      body.className = "sk-body";
+      const grid = document.createElement("div");
+      grid.className = "sk-grid";
+      for (const [k, label] of rows) {
+        const row = document.createElement("div");
+        row.className = "sk-row";
+        const span = document.createElement("span");
+        span.textContent = label;
+        const kbd = document.createElement("kbd");
+        kbd.textContent = k;
+        row.append(span, kbd);
+        grid.append(row);
+      }
+      const note = document.createElement("small");
+      note.style.color = "var(--muted)";
+      note.textContent = "All execution shortcuts stay strictly in PAPER MODE. Real broker orders remain permanently locked.";
+      body.append(grid, note);
+      helpDlg.append(hdr, body);
+      helpDlg.addEventListener("close", () => { helpDlg.returnValue = ""; });
+      if (!("closedBy" in HTMLDialogElement.prototype)) {
+        let downOutside = false;
+        const outside = (e) => {
+          const r = helpDlg.getBoundingClientRect();
+          return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+        };
+        helpDlg.addEventListener("pointerdown", (e) => { downOutside = outside(e); });
+        helpDlg.addEventListener("pointerup", (e) => { if (downOutside && outside(e)) helpDlg.close(); });
+      }
+      document.body.append(helpDlg);
+    }
+    if (helpDlg.open) helpDlg.close();
+    else helpDlg.showModal();
+  };
+
+  window.addEventListener("keydown", (e) => {
+    const tag = e.target?.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target?.isContentEditable) return;
+    if (e.ctrlKey || e.metaKey) return;
+    if (e.altKey && e.key.toLowerCase() === "b") {
+      e.preventDefault();
+      window.dispatchEvent(new CustomEvent("nexus:buddy-open", { detail: { symbol: NexusStore.get("symbol") || "" } }));
+      return;
+    }
+    if (e.altKey) return;
+    if (document.querySelector("dialog[open]") && !(e.key === "?" && helpDlg?.open)) return;
+
+    if (e.key === "?") {
+      e.preventDefault();
+      openShortcutHelp();
+      return;
+    }
+    if (e.key === "/") {
+      const ws = document.documentElement.dataset.nexusWorkspace;
+      const search = ws ? document.querySelector(`#ws-${ws} input[type="search"]`) : null;
+      if (search && search.offsetParent !== null) {
+        e.preventDefault();
+        search.focus();
+      } else {
+        e.preventDefault();
+        $("search-open")?.click();
+      }
+      return;
+    }
+    const lower = e.key.toLowerCase();
+    if (chordPending) {
+      clearTimeout(chordTimer);
+      chordPending = false;
+      if (CHORDS[lower]) {
+        e.preventDefault();
+        location.hash = CHORDS[lower];
+      }
+      return;
+    }
+    if (lower === "g") {
+      chordPending = true;
+      chordTimer = setTimeout(() => { chordPending = false; }, 900);
+    }
+  });
+}
+
+$("ask-nexus")?.addEventListener("click", () => window.dispatchEvent(new CustomEvent("nexus:buddy-open", { detail: { symbol: NexusStore.get("symbol") || "" } })));
 
 {
   const root = $("exchange-switch");
@@ -36,10 +165,10 @@ $("ask-nexus")?.addEventListener("click", () => window.dispatchEvent(new CustomE
   });
 }
 
-// Unknown hash: resolveRoute() already routed to Mission Control; say so and clean the URL.
+// Unknown hash: resolveRoute() already routed to Home; say so and clean the URL.
 window.addEventListener("nexus:route-unknown", (event) => {
-  toast(`Unknown view "${event.detail}". Opened Mission Control.`);
-  if (location.hash.replace(/^#/, "").split("?")[0] === event.detail) history.replaceState(null, "", "#mission");
+  toast(`Unknown view "${event.detail}". Opened Home.`);
+  if (location.hash.replace(/^#/, "").split("?")[0] === event.detail) history.replaceState(null, "", "#home");
 });
 // terminal.js navigates before this module loads, so re-resolve once to catch an unknown initial hash.
 if (location.hash.length > 1) {
@@ -64,7 +193,7 @@ if (location.hash.length > 1) {
     const t0 = started;
     started = null;
     requestAnimationFrame(() => requestAnimationFrame(() => {
-      const route = location.hash.split(/[/?]/)[0].replace(/[^A-Za-z0-9#_.:-]/g, "").slice(0, 40) || "#mission";
+      const route = location.hash.split(/[/?]/)[0].replace(/[^A-Za-z0-9#_.:-]/g, "").slice(0, 40) || "#home";
       queue.push({ name: `route${route}`, ms: Math.round(performance.now() - t0) });
     }));
   });
@@ -113,4 +242,45 @@ if (location.hash.length > 1) {
     }, () => note(false));
     return p;
   };
+}
+
+// Read-only Upstox auth expiry banner. Skipped in fixture mode so Playwright fixture specs stay unaffected.
+{
+  const realFetch = window.fetch.bind(window);
+  let authBanner = null, timer = null;
+  const syncBanner = (s) => {
+    const expired = Boolean(s?.enabled && (s.token_status === "EXPIRED" || s.websocket === "AUTH_FAILED"));
+    if (expired) {
+      if (!authBanner) {
+        authBanner = document.createElement("div");
+        authBanner.setAttribute("role", "status");
+        authBanner.dataset.testid = "upstox-auth-banner";
+        authBanner.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 12px;background:#78350f;color:#fef3c7;font:600 12px var(--font-ui);border-bottom:1px solid #d97706";
+        const msg = document.createElement("span");
+        msg.textContent = "Upstox read-only authentication expired (EXPIRED / AUTH FAILED). Live quotes paused — using historical/cached data where available.";
+        const link = document.createElement("a");
+        link.href = "#settings/market-data";
+        link.textContent = "Reconnect Upstox";
+        link.style.cssText = "color:#fde68a;text-decoration:underline;white-space:nowrap";
+        authBanner.append(msg, link);
+        document.body.prepend(authBanner);
+      }
+    } else if (authBanner) {
+      authBanner.remove();
+      authBanner = null;
+    }
+  };
+  const checkAuth = () => {
+    if (document.documentElement.dataset.marketMode === "fixture") return;
+    realFetch("/api/upstox/status", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((s) => { if (s) syncBanner(s); })
+      .catch(() => {});
+  };
+  checkAuth();
+  setInterval(checkAuth, 60000);
+  window.addEventListener("hashchange", () => {
+    clearTimeout(timer);
+    timer = setTimeout(checkAuth, 500);
+  });
 }

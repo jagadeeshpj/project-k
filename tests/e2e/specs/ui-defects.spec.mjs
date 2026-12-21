@@ -15,38 +15,39 @@ try {
   page.on("request", (r) => requests.push(r.url()));
   const hit = (re) => requests.filter((u) => re.test(u)).length;
 
-  // 1) IPOs are requested only when the IPO tab opens
+  // 1) IPOs are requested only when the IPO lens opens
   await page.route("**/api/investment/ipos*", (r) => r.fulfill({ json: { rows: [] } }));
-  await page.goto(url + "/#radar");
-  await page.locator("#ws-radar .ws-tabs a[aria-current=page]", { hasText: "Ranked" }).waitFor();
-  await page.locator("#ws-radar").getByText("Universe").waitFor();
-  assert.equal(hit(/investment\/ipos/), 0, "no IPO request on Radar load");
-  await page.locator("#ws-radar .ws-tabs a", { hasText: "IPOs" }).click();
-  await page.locator("#ws-radar").getByText("No upcoming IPOs reported.").waitFor();
-  assert.ok(hit(/investment\/ipos/) >= 1, "IPO request when the tab opens");
+  await page.goto(url + "/#discover");
+  await page.locator('[data-testid="lens-ranked"][aria-pressed="true"]').waitFor();
+  await page.locator("#ws-discover").getByText("Universe").waitFor();
+  assert.equal(hit(/investment\/ipos/), 0, "no IPO request on Discover load");
+  await page.locator('[data-testid="lens-ipos"]').click();
+  await page.locator("#ws-discover").getByText("No upcoming IPOs reported.").waitFor();
+  assert.ok(hit(/investment\/ipos/) >= 1, "IPO request when the lens opens");
 
-  // 5) sub-routes without a tab land on a real tab, with the URL and label corrected
-  for (const [from, to, label] of [["funnel", "ranked", "Ranked"], ["governance", "events", "Events"], ["long-term", "ranked", "Ranked"], ["nonsense", "ranked", "Ranked"]]) {
-    await page.goto(url + "/#mission");
+  // 5) sub-routes without a lens land on a real lens, with the URL and chip corrected
+  for (const [from, to, testid] of [["funnel", "ranked", "lens-ranked"], ["governance", "events", "lens-events"], ["long-term", "ranked", "lens-ranked"], ["nonsense", "ranked", "lens-ranked"]]) {
+    await page.goto(url + "/#home");
     await page.evaluate((h) => { location.hash = h; }, `#radar/${from}`);
-    await page.locator(`#ws-radar .ws-tabs a[aria-current=page]`, { hasText: label }).waitFor();
+    await page.locator(`[data-testid="${testid}"][aria-pressed="true"]`).waitFor();
     assert.equal(await page.evaluate(() => location.hash), `#radar/${to}`, `${from} redirects`);
   }
 
-  // 4) Mission has one "Mission Control" heading
-  await page.goto(url + "/#mission");
-  await page.locator("#ws-mission .mission-pipeline").waitFor();
-  assert.equal(await page.locator("#ws-mission h1").count(), 0, "no second h1 inside the workspace");
-  assert.equal(await page.locator("h1", { hasText: "Mission Control" }).count(), 1, "single page heading");
+  // 4) Home has one "Home" heading and single-line 5-stage pipeline; System Details holds shortlist telemetry
+  await page.goto(url + "/#home");
+  await page.locator("#ws-home .home-pipeline").waitFor();
+  assert.equal(await page.locator("#ws-home h1").count(), 0, "no second h1 inside the workspace");
+  assert.equal(await page.locator("h1", { hasText: "Home" }).count(), 1, "single page heading");
 
   // 2) counters: eligible never above universe; one label per scope
-  await page.locator("#ws-mission .pipe-stage", { hasText: "Universe" }).waitFor();
+  await page.locator("#ws-home .pipe-stage", { hasText: "Universe" }).waitFor();
   const cov = (await (await page.request.get(url + "/api/discovery")).json()).coverage;
   assert.ok(cov.eligible == null || cov.universe >= cov.eligible, `universe ${cov.universe} >= eligible ${cov.eligible}`);
-  const pipe = await page.locator("#ws-mission .mission-pipeline").innerText();
-  assert.match(pipe, /Attempted/i); assert.doesNotMatch(pipe, /Screened/i);
-  await page.locator("#ws-mission [data-testid=scan-progress]").waitFor();
-  assert.match(await page.locator("#ws-mission .sl-top").innerText(), /Shortlist scan/i);
+  const pipe = await page.locator("#ws-home .home-pipeline").innerText();
+  assert.match(pipe, /Universe[\s\S]*Eligible[\s\S]*Researched[\s\S]*Qualified[\s\S]*Blocked/i);
+  await page.locator("#home-system-details > summary").click();
+  await page.locator("#ws-home [data-testid=scan-progress]").waitFor();
+  assert.match(await page.locator("#ws-home .sl-top").innerText(), /Shortlist scan/i);
 
   // 3) Research Terminal: no financials request when the instrument has no ISIN; request when it has
   await page.route("**/api/buddy-analysis/NOISIN", (r) => r.fulfill({ json: { symbol: "NOISIN", price: { state: "unavailable", reason: "x" }, gate: { state: "unavailable", reason: "x" },
@@ -57,18 +58,18 @@ try {
     requests.length = 0;
     await page.goto(url + "/#mission");
     await page.evaluate((s) => window.NexusStore.set("symbol", s), sym);
-    await page.goto(url + "/#research-terminal/financials");
-    await page.locator("#ws-research-terminal .rt-bar").waitFor();
-    if (expectCall) await page.locator("#ws-research-terminal").getByText("The data provider returned no statements").waitFor();
-    else await page.locator("#ws-research-terminal").getByText("Financial statements unavailable: not an eligible company ISIN").waitFor();
+    await page.goto(url + "/#ai-research/fundamental");
+    await page.locator("#ws-ai-research .air-bar").waitFor();
+    if (expectCall) await page.locator("#ws-ai-research").getByText("The data provider returned no statements").waitFor();
+    else await page.locator("#ws-ai-research").getByText("Financial statements unavailable: not an eligible company ISIN").waitFor();
     assert.equal(hit(/investment\/financials\//) > 0, expectCall, `${sym} financials request`);
   }
 
   // 6) Buddy drawer closes when the workspace changes
-  await page.goto(url + "/#mission");
-  await page.locator("#m-ask").click();
+  await page.goto(url + "/#home");
+  await page.locator("#ask-nexus").click();
   await page.locator("#buddy-drawer").waitFor({ state: "visible" });
-  await page.locator("a[href='#radar']").first().click();
+  await page.locator("a[href='#discover']").first().click();
   await page.locator("#buddy-drawer").waitFor({ state: "hidden" });
   console.log("ui-defects OK");
 } finally {

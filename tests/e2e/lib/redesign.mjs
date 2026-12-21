@@ -8,14 +8,19 @@ export const SHOT_DIR = ["accel", "qa"]; // docs/redesign/screenshots/accel/qa/
 // ids: values window dataset nexusWorkspace may take for the route (legacy shells keep their old id until a lane swaps them).
 // containers: section ids that may host it (#ws-*). If none exists in the DOM the workspace is still the legacy view.
 export const WORKSPACES = [
-  { name: "mission", hash: "mission", ids: ["mission"], containers: ["ws-mission"], subs: ["monitor"] },
-  { name: "radar", hash: "radar", ids: ["radar"], containers: ["ws-radar"], subs: ["ranked", "funnel", "tracking", "momentum", "volume", "breakouts", "sectors", "events", "governance", "ipos", "long-term", "watchlists"] },
-  { name: "decisions", hash: "decisions", ids: ["decisions"], containers: ["ws-decisions"], subs: ["all", "timeline", "holds"] },
-  { name: "guardian", hash: "guardian", ids: ["guardian"], containers: ["ws-guardian"], subs: ["paper", "real", "rotation", "risk"] },
-  { name: "research-terminal", hash: "research-terminal", ids: ["research-terminal"], containers: ["ws-research-terminal"], subs: ["overview", "financials", "technicals", "ownership", "corporate", "peers", "scenarios", "runs"] },
+  { name: "home", hash: "home", ids: ["home", "mission"], containers: ["ws-home", "ws-mission"], subs: [] },
+  { name: "mission", hash: "mission", ids: ["home", "mission"], containers: ["ws-home", "ws-mission"], subs: ["monitor"] },
+  { name: "discover", hash: "discover", ids: ["discover", "radar"], containers: ["ws-discover", "ws-radar"], subs: ["ranked", "momentum", "volume", "watchlist", "tracking", "sectors", "ipos", "events", "news", "breakouts"] },
+  { name: "radar", hash: "radar", ids: ["discover", "radar"], containers: ["ws-discover", "ws-radar"], subs: ["ranked", "funnel", "tracking", "momentum", "volume", "breakouts", "sectors", "events", "governance", "ipos", "long-term", "watchlists"] },
+  { name: "ai-research", hash: "ai-research", ids: ["ai-research", "research-terminal"], containers: ["ws-ai-research", "ws-research-terminal"], subs: ["technical", "fundamental", "news-events", "order-flow", "ai-reviews"] },
+  { name: "portfolio", hash: "portfolio", ids: ["portfolio", "guardian"], containers: ["ws-portfolio", "ws-guardian"], subs: ["overview", "positions", "trading", "performance"] },
+  { name: "activity", hash: "activity", ids: ["activity", "decisions"], containers: ["ws-activity", "ws-decisions"], subs: ["decisions", "alerts", "news-risks", "trades", "sessions", "audit", "holds-blocks"] },
+  { name: "decisions", hash: "decisions", ids: ["activity", "decisions"], containers: ["ws-activity", "ws-decisions"], subs: ["all", "timeline", "holds"] },
+  { name: "guardian", hash: "guardian", ids: ["portfolio", "guardian"], containers: ["ws-portfolio", "ws-guardian"], subs: ["paper", "real", "rotation", "risk"] },
+  { name: "research-terminal", hash: "research-terminal", ids: ["ai-research", "research-terminal"], containers: ["ws-ai-research", "ws-research-terminal"], subs: ["overview", "financials", "technicals", "ownership", "corporate", "peers", "scenarios", "runs"] },
   { name: "terminal", hash: "terminal", ids: ["terminal", "trading"], containers: ["ws-terminal", "ws-trading"], subs: [] },
-  { name: "lab", hash: "lab", ids: ["lab"], containers: ["ws-lab"], subs: ["performance", "outcomes", "backtest", "validation", "stress", "sessions", "reports"] },
-  { name: "settings", hash: "settings", ids: ["settings"], containers: ["ws-settings"], subs: ["general", "appearance", "market-data", "trading-risk", "research", "ai-providers", "notifications", "storage", "security", "diagnostics"] },
+  { name: "lab", hash: "lab", ids: ["portfolio", "lab"], containers: ["ws-portfolio", "ws-lab"], subs: ["performance", "outcomes", "backtest", "validation", "stress", "sessions", "reports"] },
+  { name: "settings", hash: "settings", ids: ["settings"], containers: ["ws-settings"], subs: ["general", "appearance", "market-data", "trading-risk", "research", "ai-providers", "notifications", "storage", "security", "diagnostics", "system-recovery"] },
 ];
 
 // INFORMATION_ARCHITECTURE.md section 5 rows 1-30 (old hashes) + row 31 (empty hash).

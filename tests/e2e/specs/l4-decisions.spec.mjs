@@ -20,33 +20,32 @@ try {
   const log = collectConsole(page);
   await page.goto(url + "/#decisions");
   await page.locator("#connection").filter({ hasText: "Backend stream connected" }).waitFor();
-  const ws = page.locator("#ws-decisions");
-  await ws.locator(".dc-table tbody tr").first().waitFor();
-  assert.equal(await ws.locator(".dc-table tbody tr").count(), 5, "five seeded decisions");
-  assert.match(await ws.innerText(), /▲ BUY/);
+  const ws = page.locator("#ws-activity");
+  await ws.locator("tbody tr.act-row").first().waitFor();
+  assert.equal(await ws.locator("tbody tr.act-row").count(), 5, "five seeded decisions");
+  assert.match(await ws.innerText(), /BUY/);
   // filters
-  await ws.locator("#dc-type").selectOption("HOLD");
-  assert.equal(await ws.locator(".dc-table tbody tr").count(), 2);
-  await ws.locator("#dc-type").selectOption("");
-  await ws.locator("#dc-sym").fill("rel");
-  assert.equal(await ws.locator(".dc-table tbody tr").count(), 1);
-  await ws.locator("#dc-sym").fill("INFY");
-  // detail
-  await ws.locator(".dc-table tbody tr").first().locator("button").click();
-  await ws.getByText("Specialist reviews").waitFor();
+  await ws.locator("#act-search").fill("HOLD");
+  assert.equal(await ws.locator("tbody tr.act-row").count(), 2);
+  await ws.locator("#act-search").fill("rel");
+  assert.equal(await ws.locator("tbody tr.act-row").count(), 1);
+  await ws.locator("#act-search").fill("INFY");
+  // detail (select the seeded cand-l4 INFY row at index 1 under newest-first timeline sort)
+  await ws.locator("tbody tr.act-row").nth(1).locator("button.act-link").click();
+  await ws.getByText("Five Specialist Reviews").waitFor();
   const text = (await ws.innerText()).toLowerCase();
-  for (const t of ["Momentum", "Critical Review", "https://example.com/infy-results", "Valuation stretched", "Earnings data is stale", "not recorded", "Earlier decisions for INFY"]) assert.ok(text.includes(t.toLowerCase()), `detail shows ${t}`);
+  for (const t of ["Momentum", "Critical Review", "https://example.com/infy-results", "Valuation stretched", "Earnings data is stale", "not recorded"]) assert.ok(text.includes(t.toLowerCase()), `detail shows ${t}`);
   await ws.locator(".gp").waitFor();
   assert.match(await ws.locator(".gp").innerText(), /HOLD[\s\S]*STALE|data STALE/);
   assert.match(await ws.locator(".gp").innerText(), /AI cannot clear|not proof/);
   for (const size of ["1366x768", "1920x1080"]) { await page.setViewportSize(VIEWPORTS[size]); await assertNoOverflow(page); }
   await page.setViewportSize(VIEWPORTS["1366x768"]);
   await shot(page, "accel", "l4", "decisions-all", "1366x768");
-  await ws.locator("#dc-sym").fill("");
-  // timeline
+  await ws.locator("#act-search").fill("");
+  // timeline sort
   await page.goto(url + "/#decisions/timeline");
-  await ws.locator(".dc-timeline li").first().waitFor();
-  assert.equal(await ws.locator(".dc-timeline li").count(), 5);
+  await ws.locator("tbody tr.act-row").first().waitFor();
+  assert.equal(await ws.locator("tbody tr.act-row").count(), 5);
   await shot(page, "accel", "l4", "decisions-timeline", "1366x768");
   // holds
   await page.goto(url + "/#decisions/holds");

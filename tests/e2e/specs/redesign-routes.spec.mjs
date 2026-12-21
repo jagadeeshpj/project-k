@@ -77,10 +77,10 @@ try {
   await qa.check("back and forward move between workspaces", async () => {
     await setHash(page, "mission"); await setHash(page, "radar"); await setHash(page, "decisions");
     const ws = () => page.evaluate(() => document.documentElement.dataset.nexusWorkspace);
-    await page.goBack(); await settle(page, "radar"); assert.equal(await ws(), "radar");
-    await page.goBack(); await settle(page, "mission"); assert.equal(await ws(), "mission");
-    await page.goForward(); await settle(page, "radar"); assert.equal(await ws(), "radar");
-    await page.goForward(); await settle(page, "decisions"); assert.equal(await ws(), "decisions");
+    await page.goBack(); await settle(page, "radar"); assert.equal(await ws(), "discover");
+    await page.goBack(); await settle(page, "mission"); assert.equal(await ws(), "home");
+    await page.goForward(); await settle(page, "radar"); assert.equal(await ws(), "discover");
+    await page.goForward(); await settle(page, "decisions"); assert.equal(await ws(), "activity");
     assert.equal(loads, 1, "back/forward reloaded the page");
     assert.equal(stream.isClosed(), false);
   });

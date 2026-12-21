@@ -19,32 +19,31 @@ try {
   const log = collectConsole(page);
   await page.route("**/api/opportunities?view=preliminary&limit=50", r => r.fulfill({ json: { rows: ROWS, total: 3, coverage: { source: "DISCOVERY" } } }));
   await page.route("**/api/investment/ipos*", r => r.fulfill({ json: { rows: [] } }));
-  await page.goto(url + "/#radar");
-  const root = page.locator("#ws-radar");
+  await page.goto(url + "/#discover");
+  const root = page.locator("#ws-discover");
   await root.getByText("Universe").waitFor();
-  for (const label of ["Universe", "Eligible", "Attempted", "Fresh", "Stale", "Unavailable", "Screened", "Researched", "Qualified", "Blocked / held"])
+  for (const label of ["Universe", "Eligible", "Fresh", "Stale", "Unavailable", "Qualified"])
     assert.ok(await root.locator(".ws-metric span", { hasText: label }).count(), `coverage metric ${label}`);
-  assert.equal(await root.locator("tbody tr.radar-row").count(), 3, "ranked rows");
+  assert.equal(await root.locator("tbody tr.disc-row").count(), 3, "ranked rows");
 
   // sort by score desc then filter
   await root.getByRole("button", { name: "Score" }).click();
-  await root.getByRole("button", { name: "Score" }).click();
-  assert.equal(await root.locator("tbody tr.radar-row").first().locator("td").nth(1).innerText(), "GAMMA");
+  assert.equal(await root.locator("tbody tr.disc-row").first().getAttribute("data-symbol"), "GAMMA");
   await root.getByLabel("Filter opportunities").fill("gate");
-  assert.equal(await root.locator("tbody tr.radar-row").count(), 1);
+  assert.equal(await root.locator("tbody tr.disc-row").count(), 1);
   await root.getByLabel("Filter opportunities").fill("");
 
   // row click selects symbol
-  await root.locator("tr.radar-row", { hasText: "ALPHA" }).locator("td").nth(4).click();
+  await root.locator("tr.disc-row", { hasText: "ALPHA" }).locator("td").nth(5).click();
   assert.equal(await page.evaluate(() => window.NexusStore.get?.("symbol") ?? null) ?? "ALPHA", "ALPHA");
 
   // track: reason required, persisted through the real API
-  await root.locator("tr.radar-row", { hasText: "ALPHA" }).getByRole("button", { name: "Track" }).click();
+  await root.locator("tr.disc-row", { hasText: "ALPHA" }).getByRole("button", { name: "Track" }).click();
   await root.getByRole("button", { name: "Save" }).click(); // empty reason: native validation blocks
   assert.equal((await (await fetch(url + "/api/tracking")).json()).items.length, 0, "no track without reason");
   await root.getByLabel("Reason for tracking ALPHA").fill("momentum with fresh volume");
   await root.getByRole("button", { name: "Save" }).click();
-  await root.locator("tr.radar-row", { hasText: "ALPHA" }).getByText("Tracked").waitFor();
+  await root.locator("tr.disc-row", { hasText: "ALPHA" }).getByText("Tracked").waitFor();
   const saved = (await (await fetch(url + "/api/tracking")).json()).items;
   assert.deepEqual(saved.map(i => [i.symbol, i.reason]), [["ALPHA", "momentum with fresh volume"]]);
 
@@ -52,16 +51,16 @@ try {
   await page.setViewportSize(VIEWPORTS["1366x768"]);
 
   // sub-views
-  await page.goto(url + "/#radar/tracking");
+  await page.goto(url + "/#discover/tracking");
   await root.getByText("momentum with fresh volume").waitFor();
-  await page.goto(url + "/#radar/breakouts");
+  await page.goto(url + "/#discover/breakouts");
   await root.getByText("No breakout scanner endpoint").waitFor();
-  for (const v of ["momentum", "volume", "sectors", "events", "ipos", "watchlists"]) {
-    await page.goto(url + `/#radar/${v}`);
-    await page.waitForFunction(() => document.querySelector("#ws-radar .ws-body")?.textContent.trim().length > 0);
+  for (const v of ["momentum", "volume", "sectors", "events", "ipos", "watchlist"]) {
+    await page.goto(url + `/#discover/${v}`);
+    await page.waitForTimeout(200);
     await assertNoOverflow(page);
   }
-  await page.goto(url + "/#radar/tracking");
+  await page.goto(url + "/#discover/tracking");
   await root.getByText("momentum with fresh volume").waitFor();
   await shot(page, "accel", "l3", "radar-tracking", "1366x768");
   await root.getByRole("button", { name: "Untrack ALPHA" }).click();

@@ -72,7 +72,7 @@ export function onView(id, fn) {
 }
 
 // Poll only while workspace `id` is visible (uses NexusStore lifecycle).
-export const poll = (key, fn, ms, id) => NexusStore.registerPoller(key, fn, ms, [id]);
+export const poll = (key, fn, ms, id) => NexusStore.registerPoller(key, fn, ms, Array.isArray(id) ? id : [id]);
 
 export async function safeRead(path, opts) {
   try { return { data: await read(path, opts) }; } catch (error) { return { error: error.message || String(error) }; }
@@ -96,8 +96,8 @@ export function toast(message) {
   toastTimer = setTimeout(() => { el.hidden = true; }, 4500);
 }
 
-// The eight primary workspaces: single list for nav-adjacent UI (search, cross-links).
+// Five primary workspaces + Settings: single list for nav-adjacent UI (search, cross-links).
 export const WORKSPACE_LINKS = [
-  ["Mission Control", "#mission"], ["Opportunity Radar", "#radar"], ["Decision Centre", "#decisions"], ["Portfolio Guardian", "#guardian"],
-  ["Research Terminal", "#research-terminal"], ["Trading Terminal", "#terminal"], ["Performance Lab", "#lab"], ["Settings", "#settings"],
+  ["Home", "#home"], ["Discover", "#discover"], ["AI Research", "#ai-research"],
+  ["Portfolio", "#portfolio"], ["Activity", "#activity"], ["Settings", "#settings"],
 ];

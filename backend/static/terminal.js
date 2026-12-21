@@ -30,9 +30,9 @@ const signed = (element, value) => {
   element.classList.toggle("up", value > 0);
   element.classList.toggle("down", value < 0);
 };
-const text = (id, value) => { $(id).textContent = value; };
+const text = (id, value) => { const el = $(id); if (el) el.textContent = value; };
 // Ticket outcome line: kind drives styling only; the message is always the backend's own text.
-const ticketNote = (value, kind) => { const el = $("ticket-message"); el.textContent = value; if (value && kind) el.dataset.kind = kind; else delete el.dataset.kind; };
+const ticketNote = (value, kind) => { const el = $("ticket-message"); if (!el) return; el.textContent = value; if (value && kind) el.dataset.kind = kind; else delete el.dataset.kind; };
 const setPressed = (element, active) => element.setAttribute("aria-pressed", String(active));
 const states = { command: "Trading desk", chart: "Trading", scanner: "Trading", portfolio: "Trading", holdings: "Trading", intelligence: "Intelligence",
   "market-research": "Research", investment: "Research", buddy: "Research",
@@ -40,7 +40,7 @@ const states = { command: "Trading desk", chart: "Trading", scanner: "Trading", 
   "intelligence-settings": "Configuration", agents: "Intelligence", research: "Research", engine: "Operations",
   providers: "Configuration", "ai-router": "Configuration", upstox: "Configuration", risk: "Operations", system: "Operations", settings: "Operations",
   session: "Trading", recovery: "Operations", usage: "Operations", missing: "Workspace" };
-const nav = all("#rail a");
+const nav = all("#rail a, #header-settings");
 const state = {
   rows: [], decisions: [], events: [], data: null, symbol: "", page: "command", tab: "positions",
   sort: "momentum_score", direction: -1, chart: null, chartBars: [], preferences: null,
@@ -498,6 +498,7 @@ function renderRecords() {
 }
 
 function renderTicket() {
+  if (!$("ticket") || !$("side")) return;
   const data = state.data;
   const qty = $("quantity").valueAsNumber;
   const quote = data?.quotes[state.symbol];
@@ -548,6 +549,12 @@ function renderAccount(data) {
   const presentation = marketPresentation(data.market_session, data.quote_source);
   const origin = presentation.quote === "SIMULATED" ? "SIMULATED MARKET DATA" : "UPSTOX · " + presentation.quote;
   text("market-source", origin);
+  const sourceWrap = $("header-source");
+  if (sourceWrap) {
+    sourceWrap.dataset.sourceTone = presentation.quote === "SIMULATED" ? "sim"
+      : presentation.quote === "LIVE" ? "live"
+      : /STALE|UNAVAILABLE|DISCONNECTED/.test(presentation.quote) ? "stale" : "hist";
+  }
   text("feed-summary", origin);
   text("bottom-feed", "Upstox " + data.upstox_state.toLowerCase());
   renderMarketRibbon(data);
@@ -559,7 +566,16 @@ function renderAccount(data) {
 }
 
 function renderMarketRibbon(data) {
-  text("market-session", marketPresentation(data.market_session, data.quote_source).market);
+  const labelText = marketPresentation(data.market_session, data.quote_source).market;
+  text("market-session", labelText);
+  const topSession = $("top-session");
+  if (topSession) {
+    topSession.textContent = labelText;
+    const u = labelText.toUpperCase();
+    topSession.dataset.sessionTone = u.includes("SIMULAT") ? "sim"
+      : (u.includes("CLOSING") || u.includes("PRE_OPEN") || u.includes("PRE-OPEN")) ? "closing"
+      : (u.includes("OPEN") && !u.includes("CLOSED")) ? "open" : "closed";
+  }
   for (const label of all("[data-index]")) {
     const tick = data.indices[label.dataset.index];
     const quote = tick ? money(tick.price) + (tick.source === "STALE" ? " · stale" : "") : "—";
@@ -766,7 +782,12 @@ const TAB_HASH = {
   "research-studio:investment": "#investment", "research-studio:intelligence": "#intelligence",
   "portfolio:blotter": "#portfolio", "portfolio:performance": "#performance",
   "portfolio:holdings": "#holdings", "portfolio:backtest": "#research",
-  "settings:upstox": "#upstox", "settings:ai": "#providers", "settings:risk": "#risk", "settings:notifications": "#notifications", "settings:system": "#settings",
+  "settings:market-data": "#settings/market-data",
+  "settings:ai-providers": "#settings/ai-providers",
+  "settings:trading-risk": "#settings/trading-risk",
+  "settings:notifications": "#settings/notifications",
+  "settings:system-recovery": "#settings/system-recovery",
+  "settings:upstox": "#upstox", "settings:ai": "#providers", "settings:risk": "#risk", "settings:system": "#settings",
 };
 
 function renderWorkspaceTabs(workspace, activeTab) {
@@ -783,8 +804,8 @@ function renderWorkspaceTabs(workspace, activeTab) {
   bar.hidden = false;
   bar.replaceChildren(...cfg.tabs.map((item) => {
     const tabBtn = button(item.label, () => {
-      const targetHash = TAB_HASH[`${workspace}:${item.id}`];
-      if (targetHash) location.hash = targetHash;
+      const targetHash = TAB_HASH[`${workspace}:${item.id}`] || `#${workspace}/${item.id}`;
+      location.hash = targetHash;
     });
     tabBtn.id = `tab-${workspace}-${item.id}`;
     tabBtn.setAttribute("role", "tab");
@@ -890,7 +911,8 @@ function navigate() {
   document.documentElement.dataset.nexusView = view;
   document.documentElement.dataset.nexusWorkspace = workspace;
   for (const link of nav) {
-    if (link.hash === "#" + workspace) link.setAttribute("aria-current", "page");
+    const match = (link.dataset.navFor?.split(" ") ?? []).includes(workspace) || link.hash === "#" + workspace;
+    if (match) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
   const wsCfg = window.NexusStore?.WORKSPACES[workspace];
@@ -1149,11 +1171,11 @@ $("settings-form").addEventListener("submit", async (event) => {
     text("settings-message", error.message);
   } finally { $("apply-settings").disabled = !settingsDirty(); }
 });
-$("ticket").addEventListener("input", () => {
-  $("paper-plan-result").hidden = true;
+$("ticket")?.addEventListener("input", () => {
+  if ($("paper-plan-result")) $("paper-plan-result").hidden = true;
   renderTicket();
 });
-$("ticket").addEventListener("submit", async (event) => {
+$("ticket")?.addEventListener("submit", async (event) => {
   event.preventDefault();
   if ($("submit-order").disabled) return;
   const order = { symbol: state.symbol, side: $("side").value, quantity: $("quantity").valueAsNumber, request_id: crypto.randomUUID() };

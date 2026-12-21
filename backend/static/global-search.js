@@ -3,6 +3,12 @@ import { WORKSPACE_LINKS } from "/assets/ws/ui.js";
 
 const $ = (id) => document.getElementById(id);
 const dialog = $("palette");
+if (dialog && !dialog.querySelector(".palette-hint")) {
+  const hint = document.createElement("div");
+  hint.className = "palette-hint";
+  hint.textContent = "Tip: Press ? for trader keyboard shortcuts \u00B7 G then H / D / R / P / A / S to jump";
+  dialog.append(hint);
+}
 const input = $("palette-search");
 const workspaces = $("palette-workspaces");
 const instruments = $("palette-instruments");
@@ -52,7 +58,7 @@ async function equities(query, offset = 0) {
       const watch = document.createElement("a"); watch.href = `/?watch=${encodeURIComponent(row.symbol)}#investment`;
       watch.textContent = "Add"; watch.title = `Add ${displayLabel(row.trading_symbol, row.exchange)} to a watchlist`;
       const choice = anchor(displayLabel(row.trading_symbol, row.exchange), `${row.name} · ${row.instrument_type} · ${row.isin}`,
-        "#research-terminal");
+        "#ai-research");
       choice.addEventListener("click", (event) => {
         if (target) event.preventDefault();
         // Field pickers keep their own target; a plain search selects the stock and opens the Research Terminal.
@@ -79,11 +85,16 @@ function search() {
   controller?.abort();
   const query = input.value.trim();
   const links = [...WORKSPACE_LINKS];
-  links.push(["Classic: Overview", "#overview"], ["Classic: AI Command Center", "#ai-center"], ["Classic: Research Studio", "#research-studio"],
-    ["Classic: Portfolio & Analytics", "#portfolio"], ["Agent review", "#agents"], ["AI Router", "#ai-router"], ["Market Scanner", "#scanner"],
-    ["Session controls", "#session"], ["Performance & Stress", "#performance"], ["Backtest Laboratory", "#research"], ["My Holdings", "#holdings"],
-    ["NEXUS AI Buddy", "#buddy"], ["Investment & IPOs", "#investment"], ["Corporate Intelligence", "#intelligence"],
-    ["Corporate Intelligence settings", "#intelligence-settings"], ["Notifications", "#notifications"], ["Recovery and safe shutdown", "#recovery"]);
+  links.push(
+    ["Settings: Market Data", "#settings/market-data"],
+    ["Settings: AI Providers", "#settings/ai-providers"],
+    ["Settings: Trading & Risk", "#settings/trading-risk"],
+    ["Settings: Notifications", "#settings/notifications"],
+    ["Settings: System & Recovery", "#settings/system-recovery"],
+    ["Opportunity Radar", "#discover"], ["Order Flow Intelligence", "#discover/order-flow"], ["Order Blocks", "#discover/order-blocks"],
+    ["Research Terminal", "#ai-research"], ["Portfolio Guardian", "#portfolio"], ["Decision Centre", "#activity"],
+    ["Holds & Blocks", "#activity/holds-blocks"], ["Alerts", "#activity/alerts"], ["Trades", "#activity/trades"], ["Sessions", "#activity/sessions"],
+    ["NEXUS AI Buddy", "#buddy-drawer"], ["Compact Monitor (pop-out)", "/?compact=1#monitor"], ["Recovery and safe shutdown", "#recovery"]);
   workspaces.replaceChildren(...(target ? [] : links).filter(([name]) => name.toLowerCase().includes(query.toLowerCase()))
     .map(([name, path]) => anchor(name, "", path)));
   instruments.replaceChildren();
@@ -91,7 +102,30 @@ function search() {
   listed = 0;
   highlight(-1);
   status.textContent = query.length < 2 ? "Enter at least two characters to search NSE and BSE equities." : "Searching the official instrument catalog…";
-  if (query.length >= 2) timer = setTimeout(() => equities(query), 240);
+  if (query.length >= 2) timer = setTimeout(() => { equities(query); secondaryResults(query); }, 240);
+}
+
+async function secondaryResults(query) {
+  const q = query.toLowerCase();
+  const extra = [];
+  const fetchSafe = async (p) => { try { const r = await fetch(`/api/${p}`, { cache: "no-store" }); return r.ok ? r.json() : null; } catch { return null; } };
+  const [wls, decs, pos, alerts] = await Promise.all([
+    fetchSafe("watchlists"), fetchSafe("decision-centre/list"),
+    fetchSafe("guardian/positions"), fetchSafe("order-flow/alerts?limit=25"),
+  ]);
+  for (const w of Array.isArray(wls) ? wls : []) {
+    if (String(w.name || "").toLowerCase().includes(q)) extra.push([`Watchlist: ${w.name}`, `${w.members ?? 0} members`, "#discover/watchlist"]);
+  }
+  for (const d of Array.isArray(decs) ? decs.slice(0, 30) : []) {
+    if (`${d.symbol} ${d.action}`.toLowerCase().includes(q)) extra.push([`Decision: ${d.symbol} (${d.action})`, `Score ${d.score ?? "—"}`, "#activity/decisions"]);
+  }
+  for (const o of [...(pos?.pending_orders || []), ...(pos?.today_trades || [])].slice(0, 20)) {
+    if (`${o.symbol} ${o.side}`.toLowerCase().includes(q)) extra.push([`Paper order: ${o.side} ${o.symbol}`, `${o.state || "SIMULATED FILL"}`, "#portfolio/positions"]);
+  }
+  for (const a of (alerts?.alerts || []).slice(0, 20)) {
+    if (`${a.symbol} ${a.alert_type} ${a.reason}`.toLowerCase().includes(q)) extra.push([`Alert: ${a.symbol} ${String(a.alert_type || "").replaceAll("_", " ")}`, a.reason || "", "#activity/alerts"]);
+  }
+  if (extra.length) workspaces.append(...extra.slice(0, 12).map(([t, m, h]) => anchor(t, m, h)));
 }
 
 function open(field = null) {

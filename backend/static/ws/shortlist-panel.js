@@ -12,9 +12,11 @@ const defaultFetch = async (path, opts) => {
 const list = (items, render, empty) => (items?.length ? h("ul", { class: "sl-list" }, items.map(render)) : stateMsg("empty", empty));
 const kv = (obj) => Object.entries(obj || {}).filter(([, v]) => v == null || typeof v !== "object").map(([k, v]) => `${label(k)}: ${v ?? "—"}`);
 
-export function mountShortlistPanel(root, { fetchJson = defaultFetch, pollMs = 6000 } = {}) {
+export function mountShortlistPanel(root, { fetchJson = defaultFetch, pollMs = 6000, initialTelemetry = null } = {}) {
   if (!document.querySelector("link[data-shortlist-css]")) document.head.append(h("link", { rel: "stylesheet", href: "/assets/ws/shortlist-panel.css", "data-shortlist-css": "" }));
-  let horizon = HORIZONS[0], stopPoll, dead = false, rows = null;
+  let horizon = HORIZONS[0], stopPoll, dead = false, rows = null, ctrl = null, pendingInit = initialTelemetry;
+  const revisions = {};
+  const rowsByHorizon = {};
   const slots = {};
   const slot = (id, title, extra = {}) => { slots[id] = h("div", { ...extra }); return panel(title, slots[id]); };
   const tabBtns = HORIZONS.map((hz) => h("button", { type: "button", "data-testid": `horizon-tab-${hz}`, "aria-pressed": hz === horizon ? "true" : "false", onclick: () => { horizon = hz; tabBtns.forEach((b, i) => b.setAttribute("aria-pressed", HORIZONS[i] === hz ? "true" : "false")); refresh(); } }, label(hz)));
@@ -24,8 +26,12 @@ export function mountShortlistPanel(root, { fetchJson = defaultFetch, pollMs = 6
     down,
     h("div", { class: "sl-top" },
       h("div", {}, h("span", { class: "sl-k" }, "Monitoring "), h("span", { "data-testid": "monitoring-state" }, "—")),
+      h("div", {}, h("span", { class: "sl-k" }, "Auth "), h("span", { "data-testid": "auth-state" }, "—")),
+      h("div", {}, h("span", { class: "sl-k" }, "Session "), h("span", { "data-testid": "market-session" }, "—")),
+      h("div", {}, h("span", { class: "sl-k" }, "Scan status "), h("span", { "data-testid": "scan-status" }, "—")),
       h("div", {}, h("span", { class: "sl-k" }, "Stage "), h("span", { "data-testid": "stage" }, "—")),
       h("div", {}, h("span", { class: "sl-k" }, "Shortlist scan "), h("span", { "data-testid": "scan-progress" }, "—")),
+      h("div", {}, h("span", { class: "sl-k" }, "Last quote "), h("span", { "data-testid": "last-quote" }, "—")),
       h("div", {}, h("span", { class: "sl-k" }, "Next reassessment "), h("span", { "data-testid": "next-reassessment" }, "—")),
       h("div", {}, h("span", { class: "sl-k" }, "Last refresh "), h("span", { "data-testid": "last-refresh" }, "—"))),
     h("nav", { class: "sl-tabs", "aria-label": "Horizon" }, tabBtns),
@@ -46,22 +52,38 @@ export function mountShortlistPanel(root, { fetchJson = defaultFetch, pollMs = 6
   function renderRows() {
     slots.shortlist.replaceChildren(!rows ? stateMsg("loading", "Loading…") : !rows.length ? stateMsg("empty", "No shortlist for this horizon yet.") :
       h("table", { class: "ws-table" },
-        h("thead", {}, h("tr", {}, ["#", "Symbol", "Score", "Status", "Freshness"].map((t) => h("th", { scope: "col" }, t)))),
+        h("thead", {}, h("tr", {}, ["#", "Symbol", "Score", "Status", "Freshness", "Reason"].map((t) => h("th", { scope: "col" }, t)))),
         h("tbody", {}, rows.map((r) => h("tr", { "data-testid": "shortlist-row", "data-freshness": r.freshness ?? "UNAVAILABLE" },
           h("td", {}, r.rank ?? "—"),
           h("td", {}, h("strong", {}, r.symbol ?? "—"), r.name ? h("span", { class: "sl-name" }, ` ${r.name}`) : null),
           h("td", {}, r.score == null ? "UNAVAILABLE" : fmtNum(r.score, 1)),
           h("td", {}, label(r.status)),
-          h("td", {}, badge(r.freshness ?? "UNAVAILABLE", FRESH_KIND[r.freshness] ?? "")))))));
+          h("td", {}, badge(r.freshness ?? "UNAVAILABLE", FRESH_KIND[r.freshness] ?? "")),
+          h("td", { class: "sl-reason" }, (Array.isArray(r.reasons) && r.reasons.length ? r.reasons.join("; ") : r.reason) || "—"))))));
   }
 
   function render(t) {
     const p = t.pipeline || {}, s1 = t.stage1 || {}, nx = t.next || {}, lo = t.last_ok || {}, sp = t.speed || {};
+    const up = t.usage?.upstox || {};
     put("monitoring-state", label(t.monitoring?.state ?? "UNAVAILABLE") + (t.monitoring?.gaps?.length ? ` (${t.monitoring.gaps.length} gap${t.monitoring.gaps.length > 1 ? "s" : ""})` : ""));
-    put("stage", `${label(p.stage ?? "UNAVAILABLE")}${p.window ? ` · ${label(p.window)}` : ""}${p.modes?.length ? ` · ${p.modes.join(", ")}` : ""}`);
+    const authParts = [up.token_status, up.websocket].filter(Boolean).map(label);
+    put("auth-state", authParts.length ? authParts.join(" · ") : "—");
+    const segEntries = up.segments && typeof up.segments === "object" ? Object.entries(up.segments).map(([k, v]) => `${k.replace("_EQ", "")} ${label(v)}`) : [];
+    put("market-session", segEntries.length ? segEntries.join(", ") : (p.window ? label(p.window) : "—"));
+    put("scan-status", label(p.scan_status ?? (p.stage === "RUNNING" || p.stage === "STAGE1" ? "RUNNING" : "QUEUED")));
+    put("stage", `${label(p.stage ?? "UNAVAILABLE")}${p.window ? ` · ${label(p.window)}` : ""}${t.current ? ` · ${t.current}` : ""}${p.modes?.length ? ` · ${p.modes.join(", ")}` : ""}`);
     put("scan-progress", s1.universe == null ? "UNAVAILABLE" : `${s1.scanned ?? 0} scanned, ${s1.remaining ?? 0} remaining of ${s1.universe}`);
+    const lastQ = up.last_rest_quote_at || up.last_tick || lo.positions_at;
+    put("last-quote", lastQ ? fmtTime(lastQ) : "None");
     put("next-reassessment", nx.reassessment_at ? fmtTime(nx.reassessment_at) : "—");
-    put("last-refresh", Object.entries(lo).map(([k, v]) => `${k} ${v ? fmtTime(v) : "—"}`).join(" · ") || "—");
+    const refreshParts = [];
+    if (lo.cycle_at) refreshParts.push(`cycle ${fmtTime(lo.cycle_at)}`);
+    if (lo.positions_at) refreshParts.push(`positions ${fmtTime(lo.positions_at)}`);
+    if (t.resident?.built_at) refreshParts.push(`resident ${fmtTime(t.resident.built_at)}`);
+    for (const [k, v] of Object.entries(lo)) {
+      if (k !== "cycle_at" && k !== "positions_at" && v) refreshParts.push(`${label(k)} ${fmtTime(v)}`);
+    }
+    put("last-refresh", refreshParts.join(" · ") || "—");
 
     slots.tracked.replaceChildren(h("p", { class: "sl-k" }, `${t.tracked?.count ?? 0} tracked`),
       list(t.tracked?.items, (i) => h("li", { "data-testid": "tracked-item" }, h("strong", {}, i.symbol), ` ${(i.reasons || []).map(label).join(", ") || "no reason recorded"}`), "Nothing tracked."));
@@ -72,7 +94,31 @@ export function mountShortlistPanel(root, { fetchJson = defaultFetch, pollMs = 6
 
     slots.decisions.replaceChildren(list(t.decisions, (d) => h("li", { "data-testid": "decision-item" }, h("strong", {}, d.symbol), ` ${label(d.horizon)} `, badge(label(d.outcome), d.outcome === "BLOCKED" ? "neg" : d.outcome === "ENGINE_ELIGIBLE" ? "pos" : ""), ` ${(d.reasons || []).join("; ")}`), "No decisions yet."));
 
-    slots.data.replaceChildren(h("ul", { class: "sl-list" }, Object.entries(t.data || {}).map(([k, v]) => h("li", {}, `${label(k)}: ${v?.fresh ?? "—"} fresh, ${v?.stale ?? "—"} stale, ${v?.unavailable ?? "—"} unavailable`))));
+    const dataObj = t.data || {};
+    const dataItems = [];
+    if (dataObj.universe && typeof dataObj.universe === "object") {
+      const u = dataObj.universe;
+      dataItems.push(h("li", {}, `Universe: ${u.eligible ?? "—"} eligible / ${u.total ?? "—"} active NSE+BSE (${u.restricted ?? 0} restricted series)`));
+    }
+    if (dataObj.bars && typeof dataObj.bars === "object") {
+      const b = dataObj.bars;
+      dataItems.push(h("li", {}, `Historical cached bars (${b.source || "HISTORICAL_CACHE"}): ${b.fresh ?? "—"} fresh, ${b.stale ?? "—"} stale, ${b.missing ?? "—"} missing (latest ${b.latest_session || "—"})`));
+    }
+    if (dataObj.quotes && typeof dataObj.quotes === "object") {
+      const qd = dataObj.quotes;
+      dataItems.push(h("li", {}, `Live quotes (${qd.source || "UNAVAILABLE"}): ${qd.fresh ?? "—"} live, ${qd.stale ?? "—"} stale, ${qd.failed ?? "—"} failed, ${qd.unavailable ?? "—"} unavailable`));
+    }
+    if (dataObj.reference && typeof dataObj.reference === "object" && Object.keys(dataObj.reference).length) {
+      const ref = dataObj.reference;
+      dataItems.push(h("li", {}, `Archive reference: NSE ${ref.NSE || "—"}, BSE ${ref.BSE || "—"}`));
+    }
+    const reserved = new Set(["bars", "quotes", "universe", "reference", "quotes_failed"]);
+    for (const [k, v] of Object.entries(dataObj)) {
+      if (!reserved.has(k) && v && typeof v === "object") {
+        dataItems.push(h("li", {}, `${label(k)}: ${v?.fresh ?? "—"} fresh, ${v?.stale ?? "—"} stale, ${v?.unavailable ?? "—"} unavailable`));
+      }
+    }
+    slots.data.replaceChildren(dataItems.length ? h("ul", { class: "sl-list" }, dataItems) : stateMsg("empty", "No data summary yet."));
     slots.speed.textContent = `${sp.instruments_per_s == null ? "—" : fmtNum(sp.instruments_per_s, 1)} instruments/s · ${sp.reviews_per_h == null ? "—" : fmtNum(sp.reviews_per_h, 1)} reviews/h · ETA ${sp.eta_s == null ? "unavailable" : `${Math.round(sp.eta_s)} s`}`;
 
     const u = t.usage || {};
@@ -84,15 +130,36 @@ export function mountShortlistPanel(root, { fetchJson = defaultFetch, pollMs = 6
 
   async function refresh() {
     if (dead) return;
+    ctrl?.abort();
+    const myCtrl = new AbortController();
+    ctrl = myCtrl;
     const hz = horizon;
+    const since = revisions[hz] || 0;
     try {
-      const [t, l] = await Promise.all([fetchJson("/api/shortlist/telemetry"), fetchJson(`/api/shortlist?horizon=${hz}`)]);
-      if (dead) return;
-      // ponytail: full list each poll; use ?since=revision when lists get large
-      if (hz === horizon) { rows = Array.isArray(l) ? l : l?.rows || []; renderRows(); }
+      const telPromise = pendingInit ? Promise.resolve(pendingInit) : fetchJson("/api/shortlist/telemetry", { signal: myCtrl.signal });
+      pendingInit = null;
+      const [t, l] = await Promise.all([telPromise, fetchJson(`/api/shortlist?horizon=${hz}&since=${since}`, { signal: myCtrl.signal })]);
+      if (dead || myCtrl.signal.aborted) return;
+      if (hz === horizon) {
+        if (Array.isArray(l)) {
+          rows = l;
+          rowsByHorizon[hz] = rows;
+          renderRows();
+        } else {
+          const rev = l?.revision ?? 0;
+          const nextRows = l?.rows || [];
+          if (rev !== since || !(hz in rowsByHorizon)) {
+            revisions[hz] = rev;
+            rows = nextRows.length || !(hz in rowsByHorizon) ? nextRows : rowsByHorizon[hz];
+            rowsByHorizon[hz] = rows;
+            renderRows();
+          }
+        }
+      }
       render(t);
       down.hidden = true;
-    } catch {
+    } catch (err) {
+      if (err?.name === "AbortError") return;
       if (!dead) down.hidden = false; // keep the last rows
     }
   }
@@ -100,6 +167,6 @@ export function mountShortlistPanel(root, { fetchJson = defaultFetch, pollMs = 6
   renderRows();
   Promise.resolve(fetchJson("/api/shortlist/wake", { method: "POST" })).catch(() => {});
   refresh();
-  stopPoll = poll("shortlist-panel", refresh, pollMs, "mission"); // registerPoller skips hidden tabs
-  return { refresh, destroy() { dead = true; stopPoll?.(); root.replaceChildren(); } };
+  stopPoll = poll("shortlist-panel", refresh, pollMs, ["home", "mission"]); // registerPoller skips hidden tabs
+  return { refresh, destroy() { dead = true; ctrl?.abort(); stopPoll?.(); root.replaceChildren(); } };
 }

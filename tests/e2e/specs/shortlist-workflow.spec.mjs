@@ -44,20 +44,32 @@ try {
   browser = await launch();
   const page = await (await browser.newContext({ viewport: ALL_VIEWPORTS["1366x768"] })).newPage();
   const log = collectConsole(page);
-  await page.goto(url + "/#mission");
-  const panel = page.locator("#ws-mission [data-testid=shortlist-panel]");
+  await page.goto(url + "/#home");
+  await page.locator("#home-system-details > summary").click();
+  const panel = page.locator("#ws-home [data-testid=shortlist-panel]");
   await panel.waitFor();
   const text = (id) => panel.locator(`[data-testid=${id}]`).innerText();
 
   // 1. progress is visible while the first cycle runs: scanned count increases, stage is RUNNING, then IDLE
   const scans = new Set(), stages = new Set();
-  await until("scan to finish", async () => {
-    const [scan, stage] = [await text("scan-progress"), await text("stage")];
-    const m = /^(\d+) scanned, (\d+) remaining of (\d+)/.exec(scan);
-    if (m) scans.add(Number(m[1]));
-    stages.add(stage.split(" · ")[0].toUpperCase());
-    return m && Number(m[2]) === 0 && Number(m[3]) === 1500;
-  }, { every: 100 });
+  let lastScan = "", lastStage = "", lastErr = "";
+  const end = Date.now() + 120000;
+  let done = false;
+  while (Date.now() < end && !done) {
+    try {
+      const [scan, stage] = [await text("scan-progress"), await text("stage")];
+      lastScan = scan; lastStage = stage;
+      const m = /^(\d+) scanned, (\d+) remaining of (\d+)/.exec(scan);
+      if (m) scans.add(Number(m[1]));
+      stages.add(stage.split(" · ")[0].toUpperCase());
+      done = Boolean(m && Number(m[2]) === 0 && Number(m[3]) === 1500);
+    } catch (e) { lastErr = e.message; }
+    if (!done) await delay(200);
+  }
+  if (!done) {
+    const t = await telemetry().catch(() => ({}));
+    throw new Error(`timed out waiting for scan to finish (lastScan=${JSON.stringify(lastScan)}, lastStage=${JSON.stringify(lastStage)}, stage1=${JSON.stringify(t.stage1)}, pipeline=${JSON.stringify(t.pipeline)}, err=${lastErr})`);
+  }
   assert.ok(scans.size >= 2, `scanned count increased over time: ${[...scans]}`);
   // RUNNING is set only for an instant before the scan reports STAGE1; either one proves an active cycle was shown
   assert.ok([...stages].some((x) => x === "RUNNING" || /^STAGE\d/.test(x)), `active stage observed: ${[...stages]}`);
@@ -112,7 +124,9 @@ try {
   url = await startServer({ port: PORT, db, shortlist: true, env });
   const gaps = await until("recovery gap", async () => { const g = (await get("/api/shortlist/gaps")).gaps; return g.length ? g : null; }, { timeout: 30000 });
   assert.equal(gaps[0].kind, "APP_CLOSED", `gap kind ${gaps[0].kind}`);
-  await page.goto(url + "/#mission");
+  await page.goto(url + "/#home");
+  const sysDetails = page.locator("#home-system-details");
+  if (!(await sysDetails.evaluate((d) => d.open))) await sysDetails.locator("> summary").click();
   await panel.waitFor();
   await page.waitForFunction(() => /gap/i.test(document.querySelector("[data-testid=monitoring-state]")?.textContent ?? ""), null, { timeout: 30000 });
   assert.equal(((await get("/api/shortlist/telemetry")).monitoring.gaps ?? []).some((g) => g.kind === "APP_CLOSED"), true, "gap reported as APP_CLOSED");

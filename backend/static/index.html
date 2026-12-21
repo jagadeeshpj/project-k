@@ -8,11 +8,13 @@
   <link rel="stylesheet" href="/assets/terminal.css">
   <link rel="stylesheet" href="/assets/ws/tokens.css">
   <link rel="stylesheet" href="/assets/ws/shell.css">
-  <link rel="stylesheet" href="/assets/ws/mission.css">
-  <link rel="stylesheet" href="/assets/ws/radar.css">
-  <link rel="stylesheet" href="/assets/ws/decisions.css">
-  <link rel="stylesheet" href="/assets/ws/guardian.css">
-  <link rel="stylesheet" href="/assets/ws/research-terminal.css">
+  <link rel="stylesheet" href="/assets/ws/home.css">
+  <link rel="stylesheet" href="/assets/ws/discover.css">
+  <link rel="stylesheet" href="/assets/ws/activity.css">
+  <link rel="stylesheet" href="/assets/ws/portfolio.css">
+  <link rel="stylesheet" href="/assets/ws/paper-ticket.css">
+  <link rel="stylesheet" href="/assets/ws/order-flow.css">
+  <link rel="stylesheet" href="/assets/ws/ai-research.css">
   <link rel="stylesheet" href="/assets/ws/forecast.css">
   <link rel="stylesheet" href="/assets/ws/buddy-drawer.css">
   <link rel="stylesheet" href="/assets/ws/terminal-x.css">
@@ -47,11 +49,13 @@
   <script type="module" src="/assets/buddy.js"></script>
   <script type="module" src="/assets/discovery.js"></script>
   <script type="module" src="/assets/ws/shell.js"></script>
-  <script type="module" src="/assets/ws/mission.js"></script>
-  <script type="module" src="/assets/ws/radar.js"></script>
-  <script type="module" src="/assets/ws/decisions.js"></script>
-  <script type="module" src="/assets/ws/guardian.js"></script>
-  <script type="module" src="/assets/ws/research-terminal.js"></script>
+  <script type="module" src="/assets/ws/home.js"></script>
+  <script type="module" src="/assets/ws/discover.js"></script>
+  <script type="module" src="/assets/ws/activity.js"></script>
+  <script type="module" src="/assets/ws/paper-ticket.js"></script>
+  <script type="module" src="/assets/ws/portfolio.js"></script>
+  <script type="module" src="/assets/ws/order-flow.js"></script>
+  <script type="module" src="/assets/ws/ai-research.js"></script>
   <script type="module" src="/assets/ws/forecast.js"></script>
   <script type="module" src="/assets/ws/buddy-drawer.js"></script>
   <script type="module" src="/assets/ws/terminal-x.js"></script>
@@ -63,66 +67,48 @@
   <header class="topbar">
     <a class="skip-workspace" href="#workspace-content">Skip to workspace</a>
     <button id="rail-toggle" class="icon-button" aria-label="Toggle navigation" aria-controls="rail" aria-expanded="true" title="Toggle navigation">☰</button>
-    <a class="brand" href="#mission" aria-label="NEXUS PRO, Mission Control"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span><span class="brand-name">NEXUS <b>PRO</b></span></a>
+    <a class="brand" href="#home" aria-label="NEXUS PRO, Home"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span><span class="brand-name">NEXUS <b>PRO</b></span></a>
     <button id="search-open" class="search-button" type="button" aria-keyshortcuts="Control+K"><span class="search-label">Search stocks &amp; workspaces</span><kbd>Ctrl K</kbd></button>
-    <button id="ask-nexus" class="ask-button" type="button" title="Ask NEXUS"><span aria-hidden="true">✦</span><span class="ask-label">Ask NEXUS</span></button>
+    <button id="ask-nexus" class="ask-button" type="button" title="Ask NEXUS (Alt+B)" aria-keyshortcuts="Alt+B"><span aria-hidden="true">✦</span><span class="ask-label">Ask NEXUS</span></button>
     <span id="top-session" class="top-session" role="status" aria-label="Market session">SESSION UNAVAILABLE</span>
+    <span id="header-source" class="top-source" role="status" aria-label="Data source and freshness"><i aria-hidden="true"></i><span id="market-source">MARKET DATA UNAVAILABLE</span></span>
     <div class="top-right">
       <div id="exchange-switch" class="exchange-switch" role="group" aria-label="Exchange focus">
         <button type="button" data-exchange="BOTH" aria-pressed="true">BOTH</button>
         <button type="button" data-exchange="NSE" aria-pressed="false">NSE</button>
         <button type="button" data-exchange="BSE" aria-pressed="false">BSE</button>
       </div>
-      <time id="clock" class="mono"></time>
       <span class="chip amber paper-chip"><i></i>PAPER MODE</span>
+      <span class="chip lock-chip" data-testid="real-broker-locked" aria-label="Real broker orders locked" title="Real broker order placement, modification and cancellation are permanently disabled"><span class="lock-full">REAL BROKER ORDERS LOCKED</span><span class="lock-short" aria-hidden="true">LIVE LOCKED</span></span>
       <button id="emergency" class="danger" disabled>Emergency stop</button>
+      <a id="header-settings" class="icon-button header-settings" href="#settings" data-nav-for="settings" aria-label="Settings" title="Settings (G then S)">⚙</a>
     </div>
   </header>
   <div class="app-shell">
     <button type="button" id="rail-scrim" aria-label="Close navigation" tabindex="-1" hidden></button>
     <aside id="rail" aria-label="Workspace navigation">
       <nav aria-label="Primary workspaces" class="rail-primary">
-          <a href="#mission" title="Mission Control"><span class="ico" aria-hidden="true">◉</span><span class="lbl">Mission Control</span></a>
-          <a href="#radar" title="Opportunity Radar"><span class="ico" aria-hidden="true">◎</span><span class="lbl">Opportunity Radar</span></a>
-          <a href="#decisions" title="Decision Centre"><span class="ico" aria-hidden="true">⚖</span><span class="lbl">Decision Centre</span></a>
-          <a href="#guardian" title="Portfolio Guardian"><span class="ico" aria-hidden="true">⛨</span><span class="lbl">Portfolio Guardian</span></a>
-          <a href="#research-terminal" title="Research Terminal"><span class="ico" aria-hidden="true">⌕</span><span class="lbl">Research Terminal</span></a>
-          <a href="#terminal" title="Trading Terminal"><span class="ico" aria-hidden="true">⌁</span><span class="lbl">Trading Terminal</span></a>
-          <a href="#lab" title="Performance Lab"><span class="ico" aria-hidden="true">▤</span><span class="lbl">Performance Lab</span></a>
-          <a href="#settings" title="Settings"><span class="ico" aria-hidden="true">⚙</span><span class="lbl">Settings</span></a>
+          <a href="#home" data-nav-for="home mission overview" title="Home (G then H)"><span class="ico" aria-hidden="true">⌂</span><span class="lbl">Home</span></a>
+          <a href="#discover" data-nav-for="discover radar order-flow research-studio" title="Discover (G then D)"><span class="ico" aria-hidden="true">◎</span><span class="lbl">Discover</span></a>
+          <a href="#ai-research" data-nav-for="ai-research research-terminal terminal" title="AI Research (G then R)"><span class="ico" aria-hidden="true">⌕</span><span class="lbl">AI Research</span></a>
+          <a href="#portfolio" data-nav-for="portfolio guardian lab" title="Portfolio (G then P)"><span class="ico" aria-hidden="true">⛨</span><span class="lbl">Portfolio</span></a>
+          <a href="#activity" data-nav-for="activity decisions ai-center" title="Activity (G then A)"><span class="ico" aria-hidden="true">⚖</span><span class="lbl">Activity</span></a>
       </nav>
-      <details class="rail-classic" open>
-        <summary aria-label="Classic views"><span class="ico" aria-hidden="true">▾</span><span class="lbl">Classic views</span></summary>
-        <nav aria-label="Classic views">
-          <a href="#overview" title="Overview"><span class="ico" aria-hidden="true">▦</span><span class="lbl">Overview</span></a>
-          <a href="#ai-center" title="AI Command Center"><span class="ico" aria-hidden="true">◉</span><span class="lbl">AI Command Center</span></a>
-          <a href="#research-studio" title="Research Studio"><span class="ico" aria-hidden="true">⌕</span><span class="lbl">Research Studio</span></a>
-          <a href="#portfolio" title="Portfolio &amp; Analytics"><span class="ico" aria-hidden="true">▤</span><span class="lbl">Portfolio &amp; Analytics</span></a>
-        </nav>
-      </details>
-      <div class="rail-foot">
-        <strong id="feed-summary">Upstox disconnected</strong>
-        <a href="#recovery" class="rail-recovery">Recovery and safe shutdown</a>
-      </div>
     </aside>
     <main id="workspace">
-      <div class="index-strip" role="region" tabindex="0" aria-label="Market data availability">
-        <span>NIFTY 50 <b data-index="NIFTY 50">—</b></span><span>SENSEX <b data-index="SENSEX">—</b></span><span>BANK NIFTY <b data-index="BANK NIFTY">—</b></span><span>INDIA VIX <b data-index="INDIA VIX">—</b></span>
-        <span class="index-note" id="market-session">SESSION UNAVAILABLE</span>
-      </div>
       <div class="workspace-header">
-        <div><h1 id="page-title" tabindex="-1">Overview</h1><p id="section-label" class="workspace-context"></p></div>
-        <span class="chip amber"><i></i><span id="market-source">MARKET DATA UNAVAILABLE</span></span>
+        <div><h1 id="page-title" tabindex="-1">Home</h1><p id="section-label" class="workspace-context"></p></div>
       </div>
       <div id="workspace-tabs" class="workspace-tabs" role="tablist" aria-label="Workspace sections" hidden></div>
       <div id="workspace-content" class="workspace-content" tabindex="-1">
-      <section id="ws-mission" class="ws" data-views="mission" hidden></section>
-      <section id="ws-radar" class="ws" data-views="radar" hidden></section>
-      <section id="ws-decisions" class="ws" data-views="decisions" hidden></section>
-      <section id="ws-guardian" class="ws" data-views="guardian" hidden></section>
-      <section id="ws-research-terminal" class="ws" data-views="research-terminal" hidden></section>
+      <section id="ws-home" class="ws" data-views="home" hidden></section>
+      <section id="ws-discover" class="ws" data-views="discover" hidden></section>
+      <section id="ws-activity" class="ws" data-views="activity" hidden></section>
+      <section id="ws-portfolio" class="ws" data-views="portfolio" hidden></section>
+      <section id="ws-order-flow" class="ws" data-views="order-flow" hidden></section>
+      <section id="ws-ai-research" class="ws" data-views="ai-research" hidden></section>
       <section id="ws-lab" class="ws" data-views="lab" hidden></section>
-      <div class="metrics" data-views="overview portfolio performance">
+      <div class="metrics" data-views="overview performance">
         <div><span>Portfolio equity</span><strong id="equity">—</strong></div>
         <div><span>Available cash</span><strong id="cash">—</strong></div>
         <div><span>Market value</span><strong id="exposure">—</strong></div>
@@ -314,28 +300,14 @@
       </section>
       <section class="panel" data-views="missing" hidden><p class="empty">This workspace address is unavailable. <a href="#overview">Open Overview</a></p></section>
       <div class="lower-grid" id="lower-grid">
-        <section class="panel records-panel" data-views="chart portfolio">
+        <section class="panel records-panel" data-views="chart">
           <div class="panel-head"><h2>Trading blotter</h2><div class="segmented"><button id="positions-tab" aria-pressed="true">Positions</button><button id="orders-tab" aria-pressed="false">Fills</button></div></div>
           <div id="records" class="table-scroll"></div>
         </section>
         <section class="panel ticket-panel" data-views="chart">
-          <div class="panel-head"><h2>Paper order ticket</h2><span class="chip amber ticket-paper" title="Paper trading only: no live orders"><i></i>PAPER</span><span id="ticket-symbol" class="mono"></span><button type="button" data-instrument-target="terminal">Find instrument</button></div>
-          <form id="ticket">
-            <div class="ticket-fields"><label>Side<select id="side"><option>BUY</option><option>SELL</option></select></label><label>Quantity<input id="quantity" type="number" min="1" max="10000" step="1" value="1" required></label></div>
-            <fieldset id="paper-plan-fields" hidden>
-              <legend>Pre-trade checklist</legend>
-              <div class="ticket-fields">
-                <label>Stop price (₹)<input id="ticket-stop" type="number" min="0.01" step="0.01"></label>
-                <label>Target price (₹)<input id="ticket-target" type="number" min="0.01" step="0.01"></label>
-              </div>
-              <label>Trade reason<textarea id="ticket-reason" rows="2" minlength="10" maxlength="1000"></textarea></label>
-            </fieldset>
-            <div class="ticket-estimate"><span>Estimated charges</span><strong id="fee">—</strong><span>Estimated settlement</span><strong id="notional">—</strong></div>
-            <button id="submit-order" class="primary" disabled>Review paper order</button>
-            <p id="ticket-permissions" class="empty" hidden>Enable this side in an active <a href="#session">paper session</a> before submitting a manual order.</p>
-            <div id="ticket-message" role="status" aria-live="polite"></div>
-            <div id="paper-plan-result" aria-live="polite" hidden></div>
-          </form>
+          <div class="panel-head"><h2>Paper order ticket</h2><span class="chip amber ticket-paper" title="Paper trading only: no live orders"><i></i>PAPER</span></div>
+          <p class="empty">Paper orders now use the single shared Paper Order Ticket drawer so fees, depth, R:R, and manual confirmation stay consistent across every workspace.</p>
+          <button type="button" class="primary" onclick="window.dispatchEvent(new CustomEvent('nexus:open-paper-ticket', { detail: { side: 'BUY' } }))">Open Paper Order Ticket</button>
         </section>
       </div>
       <section class="panel" id="portfolio-reports" data-views="performance" hidden>
@@ -365,7 +337,7 @@
         <div id="stress-summary" class="definition-list"></div><div id="stress-positions" class="table-scroll"></div>
         <p id="stress-message" class="empty" role="status">Illustrative scenario with beta 1. Actual portfolio behavior will differ.</p>
       </section>
-      <section class="panel" data-views="portfolio" hidden>
+      <section class="panel" data-views="blotter-rotation" hidden>
         <div class="panel-head"><h2>Paper capital rotation</h2><button type="button" id="rotation-refresh">Refresh</button></div>
         <details class="coverage-note">
           <summary>Authorize a replacement</summary>
@@ -563,7 +535,7 @@
           <div class="cluster"><span id="live-link" class="chip">Connecting</span><span id="live-session-state" class="chip">—</span><span id="live-regime" class="chip">—</span></div>
           <div class="cluster"><button id="live-pause" disabled>Pause new entries</button><button id="live-stop" class="danger" disabled>Emergency stop</button>
             <a class="live-full-only" href="#notifications">Notification settings</a>
-            <a href="/?compact=1#monitor" target="nexus-monitor" id="live-open-monitor">Open monitoring window</a><a href="/#live" id="live-open-full" target="_blank" rel="noopener" hidden>Open full dashboard</a></div>
+            <a href="/?compact=1#monitor" target="nexus-monitor" id="live-open-monitor">Open monitoring window</a><a href="/#home" id="live-open-full" target="_blank" rel="noopener" hidden>Open full dashboard</a></div>
         </div>
         <div class="metrics live-metrics">
           <div><span>Session remaining</span><strong id="live-time">—</strong></div><div><span>Listings attempted</span><strong id="live-coverage">—</strong><small id="live-scan-detail">—</small></div>
@@ -1018,7 +990,7 @@
       </div>
     </main>
   </div>
-  <footer class="statusbar" tabindex="0" aria-label="Connection status"><span id="connection" role="status"><i></i>Connecting to backend</span><span id="scanner-state">Scanner status unavailable</span><span>SQLite · Local workspace</span><span id="bottom-feed">Upstox disconnected</span></footer>
+  <footer class="statusbar" tabindex="0" aria-label="Connection status"><span id="connection" role="status"><i></i>Connecting to backend</span><span id="scanner-state">Scanner status unavailable</span><span>SQLite · Local workspace</span></footer>
   <dialog id="palette"><form method="dialog"><div class="panel-head"><h2>Global search</h2><button aria-label="Close search">×</button></div></form>
     <div class="palette-query"><input id="palette-search" type="search" aria-label="Search instruments and workspaces" placeholder="Symbol, company, ISIN or workspace" autocomplete="off" maxlength="80"><kbd>↑ ↓ · Enter</kbd></div>
     <div id="palette-results"><section><h3>Instruments</h3><p id="palette-status" role="status"></p><div id="palette-instruments"></div><button id="palette-more" type="button" hidden>More results</button></section>

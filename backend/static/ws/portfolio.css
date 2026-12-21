@@ -1,0 +1,43 @@
+/* Unified Portfolio workspace (#portfolio): 4 sections, max 6 KPI tiles, 1 segmented table, collapsed Broker/Rotation/Backtest. Tokens only. */
+#ws-portfolio { display: grid; gap: var(--gap); }
+.pf-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+.pf-head h1 { margin: 0; font: 600 16px var(--font-fig); }
+.pf-note { font-size: 12px; color: var(--muted); }
+.pf-status-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-lg); font-size: 12px; }
+.pf-metrics { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+@media (min-width: 1280px) { .pf-metrics { grid-template-columns: repeat(6, minmax(0, 1fr)); } }
+.pf-stats-bar { display: flex; flex-wrap: wrap; gap: 8px 18px; padding: 6px 12px; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius-sm); font-size: 12px; color: var(--muted); }
+.pf-stats-bar strong { color: var(--text); margin-left: 5px; font-family: var(--font-mono); }
+.pf-seg { display: inline-flex; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); overflow: hidden; background: var(--panel); margin-bottom: 8px; flex-wrap: wrap; }
+.pf-seg button { border: 0; border-right: 1px solid var(--line); background: transparent; color: var(--muted); font: 600 12px var(--font-ui); padding: 5px 12px; cursor: pointer; min-height: 30px; }
+.pf-seg button:last-child { border-right: 0; }
+.pf-seg button[aria-pressed="true"] { background: var(--accent-tint); color: var(--accent); }
+.pf-btn { min-height: 30px; padding: 0 12px; background: var(--raised); color: var(--text); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); font: 600 12px var(--font-ui); cursor: pointer; }
+.pf-btn:hover { background: var(--hover); }
+.pf-btn.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.pf-mini { min-height: 24px; padding: 1px 8px; font-size: 11px; background: var(--raised); color: var(--text); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); cursor: pointer; }
+.pf-sym { background: none; border: 0; color: var(--accent); font: 600 12px var(--font-mono); cursor: pointer; padding: 0; }
+.pf-bar { display: grid; grid-template-columns: 140px minmax(0, 1fr) 56px; gap: 8px; align-items: center; font-size: 12px; margin-bottom: 5px; }
+.pf-track { height: 7px; background: var(--raised); border-radius: 99px; overflow: hidden; }
+.pf-track i { display: block; height: 100%; background: var(--accent); }
+.pf-dl { display: grid; grid-template-columns: minmax(140px, 1fr) auto; gap: 5px 12px; margin: 0; font-size: 12px; }
+.pf-dl dt { color: var(--muted); } .pf-dl dd { margin: 0; font-weight: 600; font-family: var(--font-mono); }
+.pf-details { border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--panel); }
+.pf-details > summary { padding: 10px 12px; cursor: pointer; font: 600 12px var(--font-ui); color: var(--muted); letter-spacing: .03em; text-transform: uppercase; list-style: none; display: flex; justify-content: space-between; align-items: center; }
+.pf-details > summary::-webkit-details-marker { display: none; }
+.pf-details > summary::after { content: "▸"; }
+.pf-details[open] > summary::after { content: "▾"; }
+.pf-details[open] > summary { border-bottom: 1px solid var(--line); color: var(--text); }
+.pf-details-body { padding: 10px 12px; display: grid; gap: 10px; }
+.pf-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 12px; }
+.pf-form input, .pf-form select { min-height: 30px; background: var(--raised); color: var(--text); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); padding: 0 8px; font: 500 12px var(--font-ui); }
+.pf-result { font-size: 12px; color: var(--muted); }
+.pf-result.ok { color: var(--pos); } .pf-result.refused { color: var(--neg); }
+.pf-pos { color: var(--pos); } .pf-neg { color: var(--neg); } .pf-sub { color: var(--muted); font-size: 11px; display: block; }
+.pf-curve { width: 100%; height: 150px; display: block; }
+.pf-zero { stroke: var(--line-strong); stroke-dasharray: 4 3; }
+.pf-line { stroke: var(--accent); stroke-width: 2; }
+.pf-range { display: inline-flex; gap: 4px; flex-wrap: wrap; margin-bottom: 8px; }
+.pf-range button { min-height: 26px; padding: 0 9px; font-size: 11px; background: var(--raised); color: var(--muted); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); cursor: pointer; }
+.pf-range button[aria-pressed="true"] { background: var(--accent-tint); color: var(--accent); border-color: var(--accent); }
+.pf-table-wrap { overflow-x: auto; }

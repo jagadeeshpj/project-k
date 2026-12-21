@@ -15,28 +15,33 @@ if (save && bar) {
 import { NexusStore } from "/assets/nexus-store.js";
 import { h, badge, stateMsg } from "/assets/ws/ui.js";
 
+// Exchange focus selector lives strictly in the global header (#exchange-switch).
+// UDiFF NSE/BSE archive import control in Settings > Market Data (reuses existing POST /api/research/exchange-archive).
 {
-  const makeCard = () => {
-    const grp = h("div", { class: "exchange-switch", role: "group", "aria-label": "Dashboard exchange focus" },
-      ...["BOTH", "NSE", "BSE"].map((ex) => h("button", {
-        type: "button",
-        dataset: { exchange: ex },
-        "aria-pressed": String(NexusStore.getExchange() === ex),
-        onclick: () => NexusStore.setExchange(ex),
-      }, ex === "BOTH" ? "BOTH (NSE + BSE)" : ex)),
-    );
-    const sync = (ex = NexusStore.getExchange()) => {
-      grp.querySelectorAll("button[data-exchange]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.exchange === ex)));
-    };
-    NexusStore.subscribe("exchange", sync);
-    return h("section", { class: "news-sources", "aria-labelledby": "exchange-focus-h" },
-      h("h3", { id: "exchange-focus-h" }, "Exchange focus"),
-      h("p", { class: "news-note" }, "Focus the entire dashboard (Radar, Shortlist, Discovery, Scanner, Decisions, Research) on NSE, BSE, or BOTH."),
-      grp,
-    );
-  };
-  document.querySelector('section[data-views="upstox"]')?.prepend(makeCard());
-  document.querySelector('section[data-views="settings"]')?.prepend(makeCard());
+  const upstoxSec = document.querySelector('section[data-views="upstox"]');
+  if (upstoxSec && !upstoxSec.querySelector("#settings-udiff-form")) {
+    const exSel = h("select", { name: "exchange", "aria-label": "Exchange" }, h("option", {}, "NSE"), h("option", {}, "BSE"));
+    const fileIn = h("input", { type: "file", name: "report", accept: ".csv,.zip", required: true });
+    const msg = h("span", { class: "news-msg", role: "status" });
+    const form = h("form", {
+      id: "settings-udiff-form",
+      class: "backtest-form",
+      onsubmit: async (e) => {
+        e.preventDefault();
+        const report = fileIn.files[0];
+        if (!report) return;
+        if (!await window.nexusConfirm("Import exchange report", `Import ${report.name} into ${exSel.value} history?`)) return;
+        msg.textContent = "Importing…";
+        try {
+          const r = await fetch(`/api/research/exchange-archive?exchange=${encodeURIComponent(exSel.value)}`, { method: "POST", body: report, cache: "no-store" });
+          const j = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(typeof j.detail === "string" ? j.detail : "Import rejected");
+          msg.textContent = `${j.date} · ${j.instruments} listings · ${j.duplicate ? "Already imported" : "Imported"}`;
+        } catch (err) { msg.textContent = err.message; }
+      },
+    }, h("label", {}, "Exchange", exSel), h("label", {}, "UDiFF cash-equity CSV/ZIP", fileIn), h("button", { type: "submit", class: "primary" }, "Import archive"), msg);
+    upstoxSec.append(h("details", { class: "coverage-note" }, h("summary", {}, "UDiFF NSE/BSE archive import"), form));
+  }
 }
 
 const newsHost = h("section", { class: "news-sources", "aria-labelledby": "news-sources-h" });
