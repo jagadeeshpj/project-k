@@ -104,3 +104,47 @@ def test_upstox_accept_frame_records_monotonic_latency_and_caches_segment():
     # Replaying identical frame marks duplicate without advancing tick_count
     m.accept_frame(raw, {"NSE_EQ|INE009A01021": "INFY"})
     assert m.duplicates == 1 and m.tick_count == 1
+
+
+def test_fast_path_engine_separates_tick_from_closed_bar_and_caches_evidence():
+    from backend.fast_path import FastPathEngine
+
+    m = UpstoxMarket()
+    m.connection = "CONNECTED"
+    fp = FastPathEngine()
+    fp.attach(m)
+
+    # Emit one live tick via real UpstoxMarket.accept_frame
+    msg = FeedResponse()
+    msg.type = 1
+    now_ms = int(time.time() * 1000)
+    msg.current_ts = now_ms
+    msg.market_info.segment_status["NSE_EQ"] = 1
+    f = msg.feeds["NSE_EQ|INE009A01021"]
+    f.full_feed.market.ltpc.ltp = 1500.0
+    f.full_feed.market.ltpc.ltt = now_ms
+    f.full_feed.market.ltpc.cp = 1480.0
+    f.full_feed.market.volume = 5000
+    m.accept_frame(msg.SerializeToString(), {"NSE_EQ|INE009A01021": "INFY"})
+
+    assert fp.tick_events == 1
+    assert fp.bar_events == 0  # live tick NEVER updates closed-bar indicators
+    assert "INFY" not in fp.indicators
+    assert len(fp.candidates) == 1
+
+    # Closed bar explicitly updates IncrementalIndicators
+    fp.on_closed_bar("INFY", 1505.0, 1495.0, 1500.0, 10000.0)
+    assert fp.bar_events == 1
+    assert fp.indicators["INFY"].count == 1
+
+    # Versioned evidence cache hits in O(1) on unchanged inputs
+    calls = {"n": 0}
+    def compute():
+        calls["n"] += 1
+        return {"score": 88}
+
+    assert fp.get_or_compute_evidence("INFY", "momentum", "5m", "upstox", "v1", compute) == {"score": 88}
+    assert fp.get_or_compute_evidence("INFY", "momentum", "5m", "upstox", "v1", compute) == {"score": 88}
+    assert calls["n"] == 1
+    fp.detach(m)
+

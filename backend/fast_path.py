@@ -290,3 +290,96 @@ class PriorityCandidateQueue:
 
     def __len__(self) -> int:
         return len(self._latest)
+
+
+class FastPathEngine:
+    """Zero-blocking orchestrator wired to UpstoxMarket.tick_listeners.
+
+    Strictly separates:
+    - on_tick(symbol, snap): updates InstrumentState + pushes changed candidates to PriorityCandidateQueue
+      and invalidates ONLY live_quote cache entries. Never updates closed-bar indicators.
+    - on_closed_bar(symbol, high, low, close, volume): updates IncrementalIndicators in O(1)
+      and invalidates bar_indicators cache entries. Never treats an incomplete candle as closed.
+    """
+
+    def __init__(self, *, queue_maxlen: int = 500, tracer_maxlen: int = 2048) -> None:
+        self.states: dict[str, InstrumentState] = {}
+        self.indicators: dict[str, IncrementalIndicators] = {}
+        self.cache = VersionedEvidenceCache()
+        self.candidates = PriorityCandidateQueue(maxlen=queue_maxlen)
+        self.tracer = MonotonicTracer(maxlen=tracer_maxlen)
+        self.tick_events = 0
+        self.bar_events = 0
+
+    def attach(self, market) -> None:
+        if self.on_tick not in market.tick_listeners:
+            market.tick_listeners.append(self.on_tick)
+
+    def detach(self, market) -> None:
+        if self.on_tick in market.tick_listeners:
+            market.tick_listeners.remove(self.on_tick)
+
+    def on_tick(self, symbol: str, snap: dict) -> str:
+        t0 = self.tracer.start()
+        key = snap.get("instrument_key") or symbol
+        seg = snap.get("segment") or key.partition("|")[0]
+        st = self.states.get(key)
+        if st is None:
+            st = InstrumentState(instrument_key=key, symbol=symbol, segment=seg)
+            self.states[key] = st
+        price = float(snap.get("price") or 0.0)
+        trade_time = float(snap.get("trade_time") or 0.0)
+        received_at = float(snap.get("received_at") or time())
+        chg = snap.get("change_pct")
+        prev_close = price / (1.0 + chg / 100.0) if isinstance(chg, (int, float)) and chg > -99.9 else 0.0
+        status = st.update(
+            price=price, trade_time=trade_time, received_at=received_at,
+            provider_at=snap.get("provider_at"), prev_close=prev_close,
+            volume=snap.get("volume"), depth=snap.get("depth") or (),
+        )
+        self.tracer.stop("state_update", t0)
+        if status == "UPDATED":
+            self.tick_events += 1
+            self.cache.invalidate_instrument(symbol, "live_quote")
+            t1 = self.tracer.start()
+            priority = abs(st.change_pct or 0.0)
+            self.candidates.push(key, priority, trade_time, {"symbol": symbol, "price": price, "paise": st.ltp_paise})
+            self.tracer.stop("pq_push", t1)
+        return status
+
+    def on_closed_bar(self, symbol: str, high: float, low: float, close: float, volume: float) -> IncrementalIndicators:
+        t0 = self.tracer.start()
+        ind = self.indicators.get(symbol)
+        if ind is None:
+            ind = IncrementalIndicators()
+            self.indicators[symbol] = ind
+        ind.update_bar(high, low, close, volume)
+        self.bar_events += 1
+        self.cache.invalidate_instrument(symbol, "bar_indicators")
+        self.tracer.stop("indicators", t0)
+        return ind
+
+    def get_or_compute_evidence(self, symbol: str, evidence_type: str, timeframe: str,
+                                source: str, data_version: str, compute_fn,
+                                *, strategy_version: str = "v1", config_hash: str = "default",
+                                ttl_seconds: float = 60.0) -> object:
+        key = (symbol, evidence_type, timeframe, source, data_version, strategy_version, config_hash)
+        t0 = self.tracer.start()
+        hit = self.cache.get(key)
+        self.tracer.stop("cache_get", t0)
+        if hit is not None:
+            return hit.value
+        val = compute_fn()
+        self.cache.put(key, val, ttl_seconds=ttl_seconds, source=source, data_version=data_version)
+        return val
+
+    def snapshot(self) -> dict:
+        return {
+            "instruments": len(self.states),
+            "indicator_series": len(self.indicators),
+            "queue_depth": len(self.candidates),
+            "tick_events": self.tick_events,
+            "bar_events": self.bar_events,
+            "cache": self.cache.stats(),
+            "latency": self.tracer.snapshot(),
+        }
