@@ -82,6 +82,7 @@ class EngineConfig(BaseModel):
     allow_cloud_research_review: bool = False
     research_cloud_backup: bool = False
     evidence_failure_limit: int = Field(3, ge=1, le=20)  # MR-32: consecutive failed evidence fetches before admission pauses
+    llm_enabled: bool = True  # Set False or NEXUS_LLM_ENABLED=false for zero-LLM deterministic fast path
 
 
 class Review(BaseModel):
@@ -387,6 +388,36 @@ class Engine:
         self.active[key] = evidence["symbol"]
         self.active_since[key] = time()
         try:
+            # Deterministic fast-path toggle: NEXUS_LLM_ENABLED=false or EngineConfig(llm_enabled=False)
+            import os
+            env_flag = os.environ.get("NEXUS_LLM_ENABLED")
+            llm_on = (env_flag.strip().lower() not in {"0", "false", "no"}) if env_flag is not None else engine_config(store).llm_enabled
+            if not llm_on:
+                from backend.fast_path import deterministic_five_review
+                det_ev = evidence.get("evidence") or {}
+                det = deterministic_five_review(evidence.get("symbol", ""), det_ev)
+                rep = det["reports"].get(role) or {"decision": "INCOMPLETE", "reason": "No deterministic output"}
+                dec = rep["decision"]
+                if dec == "INCOMPLETE":
+                    return None, round((monotonic() - started) * 1000), rep.get("reason", "Insufficient deterministic evidence")
+                req_k = REQUIRED_EVIDENCE[role]
+                ev_keys = [req_k] if req_k in det_ev else ["market"]
+                if role == "Critical Review":
+                    parsed = CriticalReview(
+                        decision=dec, evidence=ev_keys, rationale=rep.get("reason", "Deterministic check"),
+                        limitations="Deterministic fast-path mode (LLM_ENABLED=false).",
+                        objections=[] if dec == "APPROVE" else [rep.get("reason", "Hold/Reject")],
+                        objections_checked=rep.get("objections_checked") or [],
+                        unresolved_risks=rep.get("unresolved_risks") or [],
+                    )
+                    self.visible[key] = set(ev_keys)
+                else:
+                    parsed = Review(
+                        decision=dec, evidence=ev_keys, rationale=rep.get("reason", "Deterministic check"),
+                        limitations="Deterministic fast-path mode (LLM_ENABLED=false).",
+                        objections=[] if dec == "APPROVE" else [rep.get("reason", "Hold/Reject")],
+                    )
+                return parsed, round((monotonic() - started) * 1000), None
             required = REQUIRED_EVIDENCE[role]
             allowed = evidence["evidence"] if role == "Critical Review" else {
                 key: value for key, value in evidence["evidence"].items()

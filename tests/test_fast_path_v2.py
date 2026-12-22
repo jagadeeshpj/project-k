@@ -213,3 +213,55 @@ def test_deterministic_five_review_passes_all_or_fails_closed():
     assert adv["action"] == "HOLD" and adv["reports"]["News"]["decision"] == "REJECT"
 
 
+def test_sync_protected_positions_and_llm_disabled_toggle(tmp_path):
+    import asyncio
+    from backend.core import Store
+    from backend.engine import Engine, EngineConfig, ROLES, save_engine
+    from backend.fast_path import FastPathEngine
+    from backend.ai_providers import Providers
+
+    store = Store(tmp_path / "sync.db")
+    with store.connect() as conn:
+        conn.execute("INSERT INTO positions(symbol, quantity, average_price, updated_at) VALUES(?,?,?,?)",
+                     ("INFY", 5, 1000.0, "2026-12-22T09:00:00+00:00"))
+        conn.execute("INSERT INTO managed_positions(symbol, stop, target) VALUES(?,?,?)",
+                     ("INFY", 960.0, 1080.0))
+
+    fp = FastPathEngine()
+    assert fp.sync_protected_positions(store) == 1
+    assert "INFY" in fp.protection.positions
+    assert fp.protection.positions["INFY"].stop_loss == 960.0
+    now = time.time()
+    fp.on_tick("INFY", {"instrument_key": "NSE_EQ|INE009A01021", "price": 955.0, "trade_time": now, "received_at": now})
+    assert fp.protection_alerts and "STOP_LOSS_HIT" in fp.protection_alerts[-1][2]
+
+    # Closing position removes it from monitor
+    with store.connect() as conn:
+        conn.execute("UPDATE positions SET quantity=0 WHERE symbol='INFY'")
+    assert fp.sync_protected_positions(store) == 0
+    assert "INFY" not in fp.protection.positions
+
+    # Engine.review() with llm_enabled=False never invokes provider
+    save_engine(store, EngineConfig(llm_enabled=False))
+    eng = Engine(None, Providers())
+    ev_full = {"symbol": "INFY", "evidence": {
+        "market": {"data_state": "FRESH", "return_pct": 2.1, "relative_volume": 1.6, "volatility_pct": 2.0},
+        "news": {"data_state": "FRESH", "has_verified_article": True, "material_adverse": False},
+        "fundamental": {"data_state": "FRESH"},
+    }}
+    async def run_all():
+        for role in ROLES:
+            parsed, _, err = await eng.review(store, role, "groq", ev_full, 5)
+            assert not err and parsed is not None and parsed.decision == "APPROVE"
+    asyncio.run(run_all())
+
+    # Missing news still fails closed (INCOMPLETE) even with llm_enabled=False
+    ev_no_news = {"symbol": "INFY", "evidence": {
+        "market": {"data_state": "FRESH", "return_pct": 2.1, "relative_volume": 1.6, "volatility_pct": 2.0},
+        "fundamental": {"data_state": "FRESH"},
+    }}
+    parsed, _, err = asyncio.run(eng.review(store, "News", "groq", ev_no_news, 5))
+    assert parsed is None and err is not None
+
+
+

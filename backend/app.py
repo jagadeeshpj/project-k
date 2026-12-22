@@ -73,6 +73,10 @@ store = Store()
 market = UpstoxMarket()
 fast_path = FastPathEngine()
 fast_path.attach(market)
+try:
+    fast_path.sync_protected_positions(store)
+except Exception:
+    pass
 use_market(market)  # daily loss marks every held symbol from fresh LIVE quotes
 providers = Providers()
 ai_router = AIRouter(providers)
@@ -651,11 +655,17 @@ def paper_order(order: OrderRequest, request: Request):
         raise HTTPException(422, "request_id is required so a retry cannot double-fill")
     symbol, price, instrument, observed = confirmed_order_quote(order, request)
     request_id = str(order.request_id) if order.request_id else None
-    try: return execute(store, symbol, order.side.upper(), order.quantity, price, request_id,
-                        require_manual_authorization=not fixture_mode(), instrument=instrument,
-                        issuer=instrument.isin if instrument else None, quote_observed_at=observed,
-                        trade_plan_id=str(order.plan_id) if order.plan_id else None, require_trade_plan=not fixture_mode(),
-                        emergency_exit=order.emergency_exit_confirmed)
+    try:
+        res = execute(store, symbol, order.side.upper(), order.quantity, price, request_id,
+                      require_manual_authorization=not fixture_mode(), instrument=instrument,
+                      issuer=instrument.isin if instrument else None, quote_observed_at=observed,
+                      trade_plan_id=str(order.plan_id) if order.plan_id else None, require_trade_plan=not fixture_mode(),
+                      emergency_exit=order.emergency_exit_confirmed)
+        try:
+            fast_path.sync_protected_positions(store)
+        except Exception:
+            pass
+        return res
     except EmergencyStopConfirmRequired as exc: raise HTTPException(409, exc.detail)
     except ValueError as exc: raise HTTPException(422, str(exc))
 

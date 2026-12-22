@@ -554,6 +554,27 @@ class FastPathEngine:
         self.cache.put(key, val, ttl_seconds=ttl_seconds, source=source, data_version=data_version)
         return val
 
+    def sync_protected_positions(self, store) -> int:
+        """Read-only sync of open paper positions + managed stops/targets into PositionProtectionMonitor."""
+        with store.connect() as conn:
+            pos_rows = conn.execute("SELECT symbol, quantity, average_price FROM positions WHERE quantity > 0").fetchall()
+            managed = {
+                r[0]: (float(r[1]), float(r[2]))
+                for r in conn.execute("SELECT symbol, stop, target FROM managed_positions")
+            }
+        active_syms = set()
+        for sym, qty, avg_price in pos_rows:
+            active_syms.add(sym)
+            entry = float(avg_price)
+            stop, target = managed.get(sym, (round(entry * 0.98, 2), None))
+            self.protection.register(ProtectedPosition(
+                symbol=sym, qty=int(qty), entry_price=entry, stop_loss=stop, target=target,
+            ))
+        for sym in list(self.protection.positions):
+            if sym not in active_syms:
+                self.protection.remove(sym)
+        return len(active_syms)
+
     def snapshot(self) -> dict:
         return {
             "instruments": len(self.states),
@@ -561,6 +582,11 @@ class FastPathEngine:
             "queue_depth": len(self.candidates),
             "tick_events": self.tick_events,
             "bar_events": self.bar_events,
+            "protected_positions": len(self.protection.positions),
+            "protection_alerts": [
+                {"at": at, "symbol": sym, "alerts": list(al)}
+                for at, sym, al in list(self.protection_alerts)[-20:]
+            ],
             "cache": self.cache.stats(),
             "latency": self.tracer.snapshot(),
         }
