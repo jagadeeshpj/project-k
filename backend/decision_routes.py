@@ -1,6 +1,7 @@
 """Read-only Decision Centre endpoints: decision list with reasons, full gate verdict (incl. flags) and holds/blocks."""
 
 import json
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
