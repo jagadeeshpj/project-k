@@ -20,7 +20,7 @@ import os
 import re
 from threading import RLock
 from random import uniform
-from time import monotonic, time
+from time import monotonic, perf_counter_ns, time
 from urllib.parse import quote, urlsplit
 from uuid import uuid4
 
@@ -34,6 +34,8 @@ from websockets.asyncio.client import connect
 from backend.core import utcnow
 from backend.upstox_secret import WindowsTokenStore
 from backend.upstox_wire import FeedResponse
+
+_FEED_FROM_STRING = FeedResponse.FromString
 
 API = "https://api.upstox.com"
 ASSET_ROOT = "https://assets.upstox.com/market-quote/instruments/exchange/"
@@ -242,6 +244,8 @@ class UpstoxMarket:
         self.enabled = False
         self.connection = "DISCONNECTED"
         self.quotes = {}
+        self._segment_cache = {}
+        self.last_frame_ns = 0
         self.segments = {}
         self.tick_count = 0
         self.subscription_count = 0
@@ -754,46 +758,74 @@ class UpstoxMarket:
                 self.full_depth_count = sum(mode == "full" for mode in next_modes.values())
 
     def accept_frame(self, frame, reverse):
-        message = FeedResponse.FromString(frame)
+        t_frame = perf_counter_ns()
+        message = _FEED_FROM_STRING(frame)
         received = time()
         emitted = []
+        isfinite = math.isfinite
+        seg_cache = self._segment_cache
+        max_ts = received + 5
         with self.lock:
             self.last_frame_at = received
             for segment, status in message.market_info.segment_status.items():
                 self.segments[segment] = MARKET_STATUS.get(status, "UNKNOWN")
+            provider_raw = message.current_ts / 1000
+            provider_at = provider_raw if 0 < provider_raw <= max_ts else None
+            quotes = self.quotes
+            has_listeners = bool(self.tick_listeners)
             for key, tick in message.feeds.items():
                 symbol = reverse.get(key)
-                full = tick.full_feed.market if tick.HasField("full_feed") and tick.full_feed.HasField("market") else None
+                if not symbol:
+                    continue
+                if tick.HasField("full_feed"):
+                    ff = tick.full_feed
+                    full = ff.market if ff.HasField("market") else None
+                else:
+                    full = None
                 data = full.ltpc if full is not None else tick.ltpc
-                if not symbol or not math.isfinite(data.ltp) or data.ltp <= 0:
+                ltp = data.ltp
+                if not isfinite(ltp) or ltp <= 0:
                     continue
                 last_trade = data.ltt / 1000
-                if not 0 < last_trade <= received + 5:
+                if not 0 < last_trade <= max_ts:
                     continue
-                old = self.quotes.get(symbol)
-                provider_at = message.current_ts / 1000 if 0 < message.current_ts / 1000 <= received + 5 else None
-                if old and (last_trade < old["trade_time"] or last_trade == old["trade_time"] and provider_at is not None
-                            and old.get("provider_at") is not None and provider_at < old["provider_at"]):
-                    self.out_of_order += 1
-                    continue
-                change = (data.ltp / data.cp - 1) * 100 if math.isfinite(data.cp) and data.cp > 0 else None
-                depth = tuple((level.bid_p, level.bid_q, level.ask_p, level.ask_q) for level in full.market_level.levels[:5]
-                              if math.isfinite(level.bid_p) and math.isfinite(level.ask_p)) if full is not None else ()
-                volume = full.volume if full is not None else None
-                if old and (last_trade, data.ltp, change, depth, volume) == (old["trade_time"], old["price"], old["change_pct"],
-                                                                          old["depth"], old["volume"]):
+                old = quotes.get(symbol)
+                if old is not None:
+                    old_trade = old["trade_time"]
+                    if last_trade < old_trade or (last_trade == old_trade and provider_at is not None
+                                                  and old.get("provider_at") is not None and provider_at < old["provider_at"]):
+                        self.out_of_order += 1
+                        continue
+                cp = data.cp
+                change = (ltp / cp - 1) * 100 if isfinite(cp) and cp > 0 else None
+                if full is not None:
+                    levels = full.market_level.levels
+                    depth = tuple((lv.bid_p, lv.bid_q, lv.ask_p, lv.ask_q) for lv in levels[:5]
+                                  if isfinite(lv.bid_p) and isfinite(lv.ask_p)) if levels else ()
+                    volume = full.volume
+                else:
+                    depth = ()
+                    volume = None
+                if old is not None and (last_trade == old["trade_time"] and ltp == old["price"]
+                                        and change == old["change_pct"] and depth == old["depth"] and volume == old["volume"]):
                     self.duplicates += 1
-                    old.update(received_at=received, fetched_at=received, provider_at=provider_at or old.get("provider_at"))
+                    old["received_at"] = received
+                    old["fetched_at"] = received
+                    if provider_at is not None:
+                        old["provider_at"] = provider_at
                     continue
-                snap = {"price": data.ltp, "change_pct": change, "volume_ratio": None,
+                seg = seg_cache.get(key)
+                if seg is None:
+                    seg = key.partition("|")[0]
+                    seg_cache[key] = seg
+                snap = {"price": ltp, "change_pct": change, "volume_ratio": None,
                         "trade_time": last_trade, "exchange_ltt": last_trade, "received_at": received,
                         "fetched_at": received, "provider_at": provider_at, "depth": depth, "volume": volume,
-                        "segment": key.split("|")[0],
-                        "instrument_key": key}
-                self.quotes[symbol] = snap
+                        "segment": seg, "instrument_key": key}
+                quotes[symbol] = snap
                 self.tick_count += 1
                 self.last_tick = received
-                if self.tick_listeners:
+                if has_listeners:
                     emitted.append((symbol, snap))
         if emitted:
             for listener in tuple(self.tick_listeners):
@@ -802,6 +834,7 @@ class UpstoxMarket:
                         listener(symbol, snap)
                     except Exception:  # noqa: BLE001
                         pass
+        self.last_frame_ns = perf_counter_ns() - t_frame
 
     def quote_snapshot(self, symbols=None):
         now = time()
