@@ -193,6 +193,54 @@ def _extract_ratelimit_headers(headers):
         return None
 
 
+RATE_LIMIT_SCHEMA = """
+CREATE TABLE IF NOT EXISTS ai_provider_rate_limits (
+  provider TEXT NOT NULL,
+  model TEXT NOT NULL,
+  limit_requests INTEGER,
+  remaining_requests INTEGER,
+  reset_requests_at REAL,
+  limit_tokens INTEGER,
+  remaining_tokens INTEGER,
+  reset_tokens_at REAL,
+  observed_at REAL NOT NULL,
+  PRIMARY KEY(provider, model)
+);
+"""
+
+
+def persist_rate_limit(store, provider, model, snap):
+    if store is None or not snap or not model:
+        return
+    with store.connect() as conn:
+        conn.execute(RATE_LIMIT_SCHEMA)
+        conn.execute("""INSERT OR REPLACE INTO ai_provider_rate_limits
+            (provider, model, limit_requests, remaining_requests, reset_requests_at,
+             limit_tokens, remaining_tokens, reset_tokens_at, observed_at)
+            VALUES (?,?,?,?,?,?,?,?,?)""", (
+            provider, model,
+            snap.get("limit_requests"), snap.get("remaining_requests"), snap.get("reset_requests_at"),
+            snap.get("limit_tokens"), snap.get("remaining_tokens"), snap.get("reset_tokens_at"),
+            snap.get("observed_at", time()),
+        ))
+
+
+def load_rate_limits(store, now=None):
+    if store is None:
+        return {}
+    now = time() if now is None else now
+    out = {}
+    with store.connect() as conn:
+        conn.execute(RATE_LIMIT_SCHEMA)
+        for r in conn.execute("SELECT * FROM ai_provider_rate_limits"):
+            snap = dict(r)
+            # Ignore expired remaining=0 request snapshots
+            if snap.get("remaining_requests") == 0 and (snap.get("reset_requests_at") or 0) <= now:
+                snap["remaining_requests"] = None
+            out[(snap["provider"], snap["model"])] = snap
+    return out
+
+
 class Providers:
     def __init__(self, transport=None):
         self.transport = transport
@@ -498,6 +546,8 @@ class Providers:
         except asyncio.CancelledError:
             self.finish_request(store, request_id, "FAILED_OR_INTERRUPTED", before, research=research)
             raise
+        if model and (name, model) in self.rate_limits:
+            persist_rate_limit(store, name, model, self.rate_limits[(name, model)])
         try:
             usage = data.get("usage") or {}
             if local_native:

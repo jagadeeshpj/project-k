@@ -13,8 +13,8 @@ from fastapi.responses import JSONResponse
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from backend.ai_providers import ENDPOINTS, ProviderConfig, ProviderError, config_for, endpoint_for, local_inference
-from backend.ai_router import RouterSettings, settings_for
+from backend.ai_providers import ENDPOINTS, ProviderConfig, ProviderError, config_for, endpoint_for, load_rate_limits, local_inference
+from backend.ai_router import COMPLEX, RouterSettings, settings_for
 from backend.engine import ROLES, EngineConfig, engine_config, local_evidence_required, save_engine
 from backend.lifecycle import active_session
 from backend.upstox_routes import localhost_settings
@@ -265,6 +265,8 @@ def engine_router(engine, providers, current_store, ai_router):
                     reason = "Requires local inference. Enable a capable Ollama or loopback-compatible model, or review the external evidence permissions."
                 elif not config.profiles:
                     reason = "Register a model and confirm its provider and pricing eligibility."
+                elif role in COMPLEX:
+                    reason = "No complex route available. Do not move complex roles to non-complex models without approval."
                 else:
                     reason = "No eligible route with available credentials, model capabilities and quota."
                 blocked.append({"agent": role, "reason": reason})
@@ -373,12 +375,49 @@ def engine_router(engine, providers, current_store, ai_router):
                 "latency_p50_ms": _percentile(durs, 0.5),
                 "latency_p95_ms": _percentile(durs, 0.95),
             }
+        from backend.lifecycle import day_key
+        today_key = day_key()
+        wasted_by_provider = {}
+        complete_reviews_rem = 0
+        try:
+            rtr_cfg = settings_for(store)
+            rl_map = {**load_rate_limits(store), **getattr(providers, "rate_limits", {})}
+            now_rl = __import__("time").time()
+            complex_rem = 0
+            total_rem = 0
+            with store.connect() as conn:
+                for pr_row in conn.execute("""
+                    SELECT provider, COUNT(*) as total,
+                           SUM(CASE WHEN status='VALID' THEN 1 ELSE 0 END) as valid,
+                           SUM(CASE WHEN status!='VALID' THEN 1 ELSE 0 END) as wasted
+                    FROM ai_router_attempts WHERE day=? GROUP BY provider
+                """, (today_key,)):
+                    wasted_by_provider[pr_row[0]] = {"total": pr_row[1], "valid": pr_row[2], "wasted": pr_row[3]}
+                for prof in rtr_cfg.profiles:
+                    if not prof.enabled or prof.provider in rtr_cfg.providers_disabled or prof.tier != "free":
+                        continue
+                    used_m = conn.execute(
+                        "SELECT COUNT(*) FROM ai_router_attempts WHERE day=? AND provider=? AND model=?",
+                        (today_key, prof.provider, prof.model),
+                    ).fetchone()[0]
+                    rem_m = max(0, prof.daily_requests - used_m)
+                    rl_s = rl_map.get((prof.provider, prof.model))
+                    if rl_s and rl_s.get("remaining_requests") is not None and (rl_s.get("reset_requests_at") or 0) > now_rl:
+                        rem_m = min(rem_m, max(0, rl_s["remaining_requests"]))
+                    total_rem += rem_m
+                    if prof.complex:
+                        complex_rem += rem_m
+            complete_reviews_rem = min(complex_rem // 2, total_rem // 5)
+        except Exception:
+            pass
         rc_hits = readiness_cache["hits"]
         rc_misses = readiness_cache["misses"]
         return {
             "total_decisions": total_decisions,
             "all_five_complete": all_five_complete,
             "all_five_completion_rate_pct": round(all_five_complete / max(1, total_decisions) * 100, 1),
+            "complete_reviews_remaining_today": complete_reviews_rem,
+            "wasted_calls_today": wasted_by_provider,
             "v222_split_utc": v222_split,
             "decisions_by_era": split_stats,
             "actions": actions,

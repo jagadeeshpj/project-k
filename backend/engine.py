@@ -433,6 +433,12 @@ class Engine:
                 parsed = review_model.model_validate_json(raw)
                 if not set(parsed.evidence) <= visible or (parsed.decision == "APPROVE" and required not in parsed.evidence):
                     raise ProviderError("Missing or unknown evidence reference")
+                if critical and parsed.decision == "APPROVE":
+                    if not parsed.objections_checked or parsed.unresolved_risks:
+                        raise ProviderError(
+                            "Critical Review APPROVE requires non-empty objections_checked and empty unresolved_risks",
+                            422, scope="model", kind="invalid_schema",
+                        )
                 seen["visible"] = visible
                 return parsed
 

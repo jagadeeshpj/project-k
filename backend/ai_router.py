@@ -11,7 +11,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from backend.ai_providers import ENDPOINTS, ProviderError, config_for, local_inference
+from backend.ai_providers import ENDPOINTS, ProviderError, config_for, load_rate_limits, local_inference
 from backend.activity import SECRET, label, publish
 from backend.lifecycle import active_session, day_key, entry_cutoff, settings_of
 from backend.research_state import activity_key
@@ -210,6 +210,13 @@ class AIRouter:
         preferred = config.preferences.get(agent) or preferred
         routes = []
         provider_configs = {name: config_for(store, name) for name in PRIORITY}
+        persisted_rl = load_rate_limits(store, now)
+        live_rl = getattr(self.providers, "rate_limits", {})
+        effective_rl = {**persisted_rl}
+        for key, snap in live_rl.items():
+            prev = effective_rl.get(key)
+            if prev is None or (snap.get("observed_at") or 0) >= (prev.get("observed_at") or 0):
+                effective_rl[key] = snap
         for profile in config.profiles:
             provider, model = profile.provider, profile.model
             identifier = provider + "/" + model
@@ -251,7 +258,7 @@ class AIRouter:
                 if rejections is not None:
                     rejections.append((identifier, "provider or model is in cooldown"))
                 continue
-            rl = getattr(self.providers, "rate_limits", {}).get((provider, model))
+            rl = effective_rl.get((provider, model))
             if rl and rl.get("remaining_requests") == 0 and (rl.get("reset_requests_at") or 0) > now:
                 if rejections is not None:
                     rejections.append((identifier, "provider rate-limit quota exhausted"))
