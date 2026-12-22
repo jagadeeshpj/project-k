@@ -68,10 +68,12 @@ from backend.real_risk import real_risk_router
 from backend.real_broker import real_orders_router
 from backend.daily_loss import use_market
 from backend.fast_path import FastPathEngine
+from backend.hybrid_v3 import OutcomeAttributionLedger, revalidate_manual_proposal
 
 store = Store()
 market = UpstoxMarket()
 fast_path = FastPathEngine()
+outcome_ledger = OutcomeAttributionLedger()
 fast_path.attach(market)
 try:
     fast_path.sync_protected_positions(store)
@@ -413,6 +415,7 @@ def hybrid_status(request: Request):
         "combined_limits": {"ltpc": MAX_LTPC_COMBINED, "full": MAX_FULL_COMBINED},
         "fast_path": {"instruments": len(fast_path.states), "indicator_series": len(fast_path.indicators),
                       "protected_positions": len(fast_path.protection.positions)},
+        "outcomes": outcome_ledger.summary(),
     }
 
 @app.get("/api/dashboard")
@@ -672,11 +675,45 @@ def paper_order(order: OrderRequest, request: Request):
     symbol, price, instrument, observed = confirmed_order_quote(order, request)
     request_id = str(order.request_id) if order.request_id else None
     try:
+        if not fixture_mode() and order.side.upper() == "BUY" and not order.emergency_exit_confirmed:
+            with store.connect() as conn:
+                rows = dict(conn.execute("SELECT key,value FROM settings WHERE key IN ('emergency_stop','cash')").fetchall())
+                now_s = float(conn.execute("SELECT unixepoch()").fetchone()[0])
+                plan_expires = now_s + 30.0
+                if order.plan_id:
+                    pr = conn.execute("SELECT expires FROM paper_trade_plans WHERE id=?", (str(order.plan_id),)).fetchone()
+                    if pr is not None:
+                        plan_expires = float(pr[0])
+            stop_on = rows.get("emergency_stop") == "true"
+            available_cash = float(rows.get("cash") or 0.0)
+            quote_age = max(0.0, now_s - float(observed)) if isinstance(observed, (int, float)) else 0.0
+            ok_prop, prop_reasons = revalidate_manual_proposal(
+                {"side": "BUY", "qty": order.quantity, "expires_at": plan_expires},
+                live_price=float(price), quote_age_s=quote_age,
+                available_cash=available_cash, emergency_stop=stop_on,
+                now=now_s,
+            )
+            if not ok_prop:
+                raise HTTPException(422, "; ".join(prop_reasons))
+        prior_pos = None
+        if order.side.upper() == "SELL":
+            prior_pos = next((p for p in store.positions() if p["symbol"] == symbol and p["quantity"] > 0), None)
         res = execute(store, symbol, order.side.upper(), order.quantity, price, request_id,
                       require_manual_authorization=not fixture_mode(), instrument=instrument,
                       issuer=instrument.isin if instrument else None, quote_observed_at=observed,
                       trade_plan_id=str(order.plan_id) if order.plan_id else None, require_trade_plan=not fixture_mode(),
                       emergency_exit=order.emergency_exit_confirmed)
+        if prior_pos is not None:
+            try:
+                now_ts = time()
+                outcome_ledger.record(
+                    symbol=symbol, strategy="SWING",
+                    entry_ts=now_ts - 1.0, exit_ts=now_ts,
+                    entry_price=float(prior_pos["average_price"]), exit_price=float(price),
+                    qty=int(order.quantity), cost_rupees=float(res.get("fee") or 0.0) if isinstance(res, dict) else 0.0,
+                )
+            except Exception:
+                pass
         try:
             fast_path.sync_protected_positions(store)
         except Exception:

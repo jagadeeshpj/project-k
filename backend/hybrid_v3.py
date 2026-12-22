@@ -1,7 +1,7 @@
 """NEXUS PRO v3 — Hybrid AI Investment Intelligence Architecture.
 
 Layers cleanly on top of backend/fast_path.py without modifying existing safety locks:
-- Upstox remains strictly READ-ONLY; REAL_ORDERS_PERMITTED=False.
+- Upstox remains strictly READ-ONLY; REAL_ORDERS_PERMITTED stays False.
 - Zero autonomous order execution; every proposal requires manual confirmation + revalidation.
 - Risk Guardian remains 100% deterministic and LLM-independent.
 - Missing, stale, or contradictory mandatory evidence fails closed.

@@ -620,9 +620,11 @@ async function paintResearchHealth() {
   }
   const region = rhRegion;
   try {
-    const [mr, rr] = await Promise.all([
+    const [mr, rr, fpr, hyr] = await Promise.all([
       fetch("/api/metrics/research", { cache: "no-store" }),
       fetch("/api/ai-router/readiness", { cache: "no-store" }),
+      fetch("/api/fast-path", { cache: "no-store" }).catch(() => null),
+      fetch("/api/hybrid/status", { cache: "no-store" }).catch(() => null),
     ]);
     if (!mr.ok || !rr.ok) {
       region.replaceChildren(h("p", { class: "mission-note" }, "Research health metrics unavailable."));
@@ -630,6 +632,8 @@ async function paintResearchHealth() {
     }
     const m = await mr.json();
     const r = await rr.json();
+    const fp = fpr && fpr.ok ? await fpr.json() : null;
+    const hy = hyr && hyr.ok ? await hyr.json() : null;
     if (rhRegion !== region || !host.contains(region)) return;
     const blocked = Array.isArray(r.agents_blocked) ? r.agents_blocked : [];
     const noComplex = blocked.some((b) => String(b?.reason || "").toLowerCase().includes("no complex route") || b?.agent === "Critical Review" || b?.agent === "Fundamental Research");
@@ -644,6 +648,14 @@ async function paintResearchHealth() {
         `Eligible models: ${r.eligible_models ?? 0}/${r.registered_models ?? 0}`),
       h("p", { class: "mission-note" }, `Wasted AI calls today: ${wastedText} · AI spend: $0.00`),
     ];
+    if (fp || hy) {
+      const su = fp?.latency?.state_update;
+      const latTxt = su?.n ? `state p50=${su.p50_us}µs p95=${su.p95_us}µs` : "waiting ticks";
+      const alertCount = Array.isArray(fp?.protection_alerts) ? fp.protection_alerts.length : 0;
+      rows.push(h("p", { class: "mission-note", "data-testid": "home-fast-path-telemetry" },
+        `Mode: ${hy?.ai_execution_mode || "HYBRID"} · Ticks: ${fp?.tick_events ?? 0} · Closed bars: ${fp?.bar_events ?? 0} · ` +
+        `${latTxt} · Cache hit: ${fp?.cache?.hit_rate_pct ?? 0}% · Protection alerts: ${alertCount}`));
+    }
     if (noComplex) {
       rows.unshift(h("p", { class: "mission-note", "data-testid": "no-complex-route-warning" },
         "No complex route available: Fundamental Research / Critical Review cannot fall back to non-complex models without approval."));

@@ -324,6 +324,26 @@ class Engine:
         self.evidence_failures = 0
         self.news_warmup = None
         self.visible = {}
+        from backend.fast_path import VersionedEvidenceCache
+        from backend.hybrid_v3 import MaterialChangeGate, synthesize_hybrid
+        self.material_gate = MaterialChangeGate()
+        self.hybrid_cache = VersionedEvidenceCache()
+        self._synthesize_hybrid = synthesize_hybrid
+
+    def should_refresh_ai(self, symbol, *, price, rvol=0.0, news_hash="", bar_regime="", position_risk=False, evidence_expired=False):
+        return self.material_gate.should_research(
+            symbol, price=price, rvol=rvol, news_hash=news_hash, bar_regime=bar_regime,
+            position_risk=position_risk, evidence_expired=evidence_expired,
+        )
+
+    def hybrid_synthesize(self, symbol, reports, *, inference_source="cached_ai", provider=None, model=None, evidence_age_s=0.0):
+        res = self._synthesize_hybrid(
+            symbol, reports, inference_source=inference_source,
+            provider=provider, model=model, evidence_age_s=evidence_age_s,
+        )
+        self.hybrid_cache.put((symbol, "hybrid_synthesis", "live", inference_source, "v1", "v1", "default"),
+                              res, ttl_seconds=60.0, source=inference_source, data_version="v1")
+        return res
 
     @staticmethod
     def evidence_paused(store):
