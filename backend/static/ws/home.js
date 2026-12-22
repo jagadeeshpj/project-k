@@ -606,14 +606,63 @@ onView("home", () => {
 });
 poll("home:news", () => refreshNews(true), NEWS_MS, "home");
 
-// ---- Collapsed System Details: shortlist telemetry mounts here so Home stays calm ----
-let slRegion = null, slHandle = null;
+// ---- Collapsed System Details: research health + shortlist telemetry mount here so Home stays calm ----
+let slRegion = null, slHandle = null, rhRegion = null;
 const slInactive = (t) => (t?.pipeline?.window && t.pipeline.window !== "market" && t.pipeline.window !== "pre_market")
   ? "Monitoring inactive: market closed. Live market monitoring resumes at the next session." : "";
+
+async function paintResearchHealth() {
+  const host = ui?.systemDetails;
+  if (!host) return;
+  if (!rhRegion || !host.contains(rhRegion)) {
+    rhRegion = h("section", { class: "home-research-health home-system-body", "data-testid": "home-research-health", "aria-label": "AI research health and quota" });
+    host.append(rhRegion);
+  }
+  const region = rhRegion;
+  try {
+    const [mr, rr] = await Promise.all([
+      fetch("/api/metrics/research", { cache: "no-store" }),
+      fetch("/api/ai-router/readiness", { cache: "no-store" }),
+    ]);
+    if (!mr.ok || !rr.ok) {
+      region.replaceChildren(h("p", { class: "mission-note" }, "Research health metrics unavailable."));
+      return;
+    }
+    const m = await mr.json();
+    const r = await rr.json();
+    if (rhRegion !== region || !host.contains(region)) return;
+    const blocked = Array.isArray(r.agents_blocked) ? r.agents_blocked : [];
+    const noComplex = blocked.some((b) => String(b?.reason || "").toLowerCase().includes("no complex route") || b?.agent === "Critical Review" || b?.agent === "Fundamental Research");
+    const wastedEntries = Object.entries(m.wasted_calls_today || {}).sort((a, b) => (b[1]?.wasted || 0) - (a[1]?.wasted || 0));
+    const wastedText = wastedEntries.length
+      ? wastedEntries.map(([p, s]) => `${p}: ${s.wasted}/${s.total} wasted`).join(" · ")
+      : "none today";
+    const rows = [
+      h("p", { class: "mission-note" },
+        `5/5 completion rate: ${m.all_five_completion_rate_pct ?? 0}% (${m.all_five_complete ?? 0}/${m.total_decisions ?? 0}) · ` +
+        `Complete reviews remaining today (estimate): ${m.complete_reviews_remaining_today ?? 0} · ` +
+        `Eligible models: ${r.eligible_models ?? 0}/${r.registered_models ?? 0}`),
+      h("p", { class: "mission-note" }, `Wasted AI calls today: ${wastedText} · AI spend: $0.00`),
+    ];
+    if (noComplex) {
+      rows.unshift(h("p", { class: "mission-note", "data-testid": "no-complex-route-warning" },
+        "No complex route available: Fundamental Research / Critical Review cannot fall back to non-complex models without approval."));
+    } else if (blocked.length) {
+      rows.unshift(h("p", { class: "mission-note" },
+        `Blocked specialists: ${blocked.map((b) => b.agent).join(", ")}`));
+    }
+    region.replaceChildren(h("h4", {}, "AI Research Health & Quota"), ...rows);
+  } catch {
+    if (rhRegion === region && host.contains(region)) {
+      region.replaceChildren(h("p", { class: "mission-note" }, "Research health metrics unavailable."));
+    }
+  }
+}
 
 async function mountShortlist() {
   const host = ui?.systemDetails;
   if (!host) return;
+  paintResearchHealth();
   if (slRegion && host.contains(slRegion) && (slHandle || slRegion.dataset.state)) return;
   unmountShortlist();
   slRegion = h("section", { class: "mission-shortlist home-system-body", "aria-label": "Shortlist telemetry" });
