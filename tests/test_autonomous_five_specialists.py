@@ -29,6 +29,8 @@ def reply(role, decision="APPROVE", flag_reviews=None):
     body = {"decision": decision, "evidence": [KEY.get(role, "market")], "rationale": "ok", "limitations": "none", "objections": []}
     if role == "Critical Review":
         body["flag_reviews"] = flag_reviews or []
+        body["objections_checked"] = ["fixture risk check"]
+        body["unresolved_risks"] = []
     return json.dumps(body)
 
 

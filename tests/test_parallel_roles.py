@@ -92,6 +92,8 @@ class SlowProviders(Providers):
                 "rationale": "Fixture evidence evaluated.", "limitations": "Controlled test.", "objections": []}
         if agent == "Critical Review":
             body["flag_reviews"] = []
+            body["objections_checked"] = ["fixture risk check"]
+            body["unresolved_risks"] = []
         return json.dumps(body)
 
 
