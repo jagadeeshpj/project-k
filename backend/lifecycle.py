@@ -216,6 +216,7 @@ def checkpoint(store, name, state, details=None):
 
 
 def reconcile(conn):
+    from backend.paper_execution import pending_reserved_paise
     from backend.rotation import cash_reserved, ledger_issues
 
     cash = Decimal(conn.execute("SELECT value FROM settings WHERE key='cash'").fetchone()[0])
@@ -227,7 +228,7 @@ def reconcile(conn):
         OR i.quantity<>o.quantity OR i.price_paise<>o.price_paise)""").fetchone()[0]
     if inconsistent or cash < 0 or any(item["quantity"] <= 0 or item["cost_paise"] is None or item["cost_paise"] < 0 for item in data):
         unresolved += 1
-    reserved = cash_reserved(conn)
+    reserved = cash_reserved(conn) + pending_reserved_paise(conn)
     return {"cash_paise": paise(cash), "reserved_cash_paise": reserved, "positions": data,
             "unresolved": unresolved + ledger_issues(conn, paise(cash), reserved)}
 

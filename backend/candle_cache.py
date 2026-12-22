@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS candle_cache_bars (
     PRIMARY KEY(instrument_key,interval,time)
 );
 CREATE INDEX IF NOT EXISTS candle_cache_dates ON candle_cache_bars(instrument_key,interval,trade_date);
+CREATE INDEX IF NOT EXISTS candle_cache_latest ON candle_cache_bars(instrument_key,interval,trade_date DESC,close);
 CREATE TABLE IF NOT EXISTS candle_cache_ranges (
     instrument_key TEXT NOT NULL, interval TEXT NOT NULL, start TEXT NOT NULL, end TEXT NOT NULL,
     PRIMARY KEY(instrument_key,interval,start,end)
@@ -46,6 +47,52 @@ def lookup(store, key, interval, start, end):
     if cursor <= end:
         gaps.append((cursor, end))
     return bars, gaps
+
+
+def lookup_many(store, keys, interval, start, end):
+    """Batched cache lookup over one SQLite connection and two queries. Returns {key: (bars, gaps)}."""
+    import json
+
+    unique = list(dict.fromkeys(keys))
+    if not unique:
+        return {}
+    arg = json.dumps(unique)
+    start_s, end_s = start.isoformat(), end.isoformat()
+    spans_by_key = {key: [] for key in unique}
+    bars_by_key = {key: [] for key in unique}
+    with store.connect() as conn:
+        cur = conn.cursor()
+        cur.row_factory = None
+        cur.execute("BEGIN")
+        for key, left_s, right_s in cur.execute(
+            """SELECT instrument_key,start,end FROM candle_cache_ranges
+               WHERE interval=? AND end>=? AND start<=?
+                 AND instrument_key IN (SELECT value FROM json_each(?))
+               ORDER BY instrument_key,start,end""",
+            (interval, start_s, end_s, arg),
+        ):
+            spans_by_key[key].append((left_s, right_s))
+        for key, ts, o, h, l, c, v in cur.execute(
+            """SELECT instrument_key,time,open,high,low,close,volume FROM candle_cache_bars
+               WHERE interval=? AND trade_date BETWEEN ? AND ?
+                 AND instrument_key IN (SELECT value FROM json_each(?))
+               ORDER BY instrument_key,time""",
+            (interval, start_s, end_s, arg),
+        ):
+            bars_by_key[key].append({"time": ts, "open": o, "high": h, "low": l, "close": c, "volume": v})
+    out = {}
+    for key in unique:
+        cursor = start
+        gaps = []
+        for left_s, right_s in spans_by_key[key]:
+            left, right = date.fromisoformat(left_s), date.fromisoformat(right_s)
+            if left > cursor:
+                gaps.append((cursor, left - DAY))
+            cursor = max(cursor, right + DAY)
+        if cursor <= end:
+            gaps.append((cursor, end))
+        out[key] = (bars_by_key[key], gaps)
+    return out
 
 
 def save(store, key, interval, first, last, rows):

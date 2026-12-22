@@ -71,7 +71,9 @@ try {
     } finally { $dst.Dispose() }
 } finally { $src.Dispose(); Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
 
-$hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipPath).Hash.ToLower()
+$sha = [Security.Cryptography.SHA256]::Create()
+$fs = [IO.File]::OpenRead($zipPath)
+try { $hash = ([BitConverter]::ToString($sha.ComputeHash($fs)) -replace '-', '').ToLower() } finally { $fs.Dispose(); $sha.Dispose() }
 [IO.File]::WriteAllText((Join-Path $OutDir 'SHA256SUMS'), "$hash *$name.zip`n")
 [ordered]@{
     name = $name; commit = $commit; date = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')

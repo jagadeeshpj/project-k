@@ -5,7 +5,7 @@ const stamp = new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle:
 const fields = { mode: "mode", minutes: "minutes", calls: "ai_calls", shortlist: "shortlist", budget: "ai_paid_usd",
   daily: "ai_daily_usd", monthly: "ai_monthly_usd", profile: "performance_profile" };
 let view, selection = new URLSearchParams(location.search).get("research") || "", syncTime = 0, searchQuery = "", searchExchange = "BOTH", searchOffset = 0;
-let renderId = 0;
+let renderId = 0, renderCtrl = null;
 
 function set(id, value) { $(id).textContent = display(value); }
 function item(tag, label) {
@@ -25,8 +25,8 @@ function title(value) { return value?.toLowerCase().replaceAll("_", " ").replace
 function rupees(value) { return value == null ? "—" : `₹${integers.format(value)}`; }
 function usd(value) { return `$${(value / 1_000_000).toFixed(4)}`; }
 function pairs(id, list) { $(id).replaceChildren(...list.flatMap(([key, value]) => [item("span", key), item("strong", value)])); }
-async function api(path, method = "GET", data) {
-  const response = await fetch(`/api/research/${path}`, { method, cache: "no-store",
+async function api(path, method = "GET", data, signal) {
+  const response = await fetch(`/api/research/${path}`, { method, cache: "no-store", signal,
     ...(data !== undefined ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) } : {}) });
   const body = await response.json();
   if (!response.ok) {
@@ -96,8 +96,17 @@ async function findings(symbol) {
 
 async function render() {
   const id = ++renderId;
-  const response = await api("sessions" + (selection ? `?id=${encodeURIComponent(selection)}` : ""));
-  if (id !== renderId) return;
+  renderCtrl?.abort();
+  const ctrl = new AbortController();
+  renderCtrl = ctrl;
+  let response;
+  try {
+    response = await api("sessions" + (selection ? `?id=${encodeURIComponent(selection)}` : ""), "GET", undefined, ctrl.signal);
+  } catch (err) {
+    if (err?.name === "AbortError" || id !== renderId) return;
+    throw err;
+  }
+  if (id !== renderId || ctrl.signal.aborted) return;
   view = response;
   const { run, counts, current_task: task, agents } = view;
   syncTime = (view.now || Date.now() / 1000) - Date.now() / 1000;
@@ -225,7 +234,17 @@ $("exchange-archive-form").addEventListener("submit", async (event) => {
       { method: "POST", body: form.elements.report.files[0], cache: "no-store" });
     const result = await response.json();
     if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "Exchange report unavailable.");
-    set("exchange-archive-status", `${result.date} · ${integers.format(result.instruments)} listings · ${result.duplicate ? "Already imported" : "Imported"}`);
+    const v = result.validation || {}, f = result.freshness || {};
+    const notes = [`${result.date}`, `${integers.format(result.instruments)} listings`, result.duplicate ? "Already imported" : "Imported"];
+    if (v.price_breaks) notes.push(`${v.price_breaks} price break(s) detected`);
+    if (v.missing_sessions_warning) {
+      const nMiss = v.missing_sessions_count ?? v.missing_sessions?.length;
+      const src = v.calendar_source ? ` (${v.calendar_source})` : "";
+      notes.push(nMiss != null ? `${nMiss} missing trading session(s)${src}` : `gap of ${v.session_gap_days} days since ${v.previous_session}`);
+    }
+    if (f.provisional_superseded) notes.push(`${f.provisional_superseded} provisional superseded`);
+    if (f.eligible_total != null && f.eligible_covered != null) notes.push(`coverage ${integers.format(f.eligible_covered)}/${integers.format(f.eligible_total)}`);
+    set("exchange-archive-status", notes.join(" · "));
     await archiveSummary();
   } catch (error) { set("exchange-archive-status", error.message); }
   finally { submit.disabled = false; }

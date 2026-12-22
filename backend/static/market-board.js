@@ -9,7 +9,7 @@ const money = (value) => value == null ? "—" : `₹${format.format(value)}`;
 const percent = (value) => value == null ? "—" : `${format.format(value)}%`;
 const stamp = (value) => value == null ? "—" : `${dates.format(new Date(value * 1000))} IST`;
 const words = (value) => value ? value.toLowerCase().replaceAll("_", " ") : "—";
-let offset = 0, total = 0, limit = 30, timer, debounce, boardRequest, lastSymbol, companyRequest, researchRefresh, activeSector;
+let offset = 0, total = 0, limit = 30, stopBoardPoll = null, debounce, boardRequest, lastSymbol, companyRequest, researchRefresh, activeSector;
 
 function element(tag, value, css) {
   const node = document.createElement(tag);
@@ -65,7 +65,9 @@ function boardTable(rows, view, target = "board-table") {
     technical.textContent = score == null ? "—" : format.format(score);
     if (view !== "approved" && row.technical != null) technical.title = `Preliminary technical rank · observed turnover ${money(row.turnover)}`;
     const review = line.insertCell();
+    const outcome = row.outcome ? words(row.outcome).toUpperCase() : null;
     review.textContent = view === "preliminary" ? "Technical only" : row.stage || "Technical only";
+    if (outcome) review.append(element("small", outcome));
     if (row.valid_votes) review.append(element("small", `${row.support}/${row.valid_votes} supports · ${words(row.risk_state)}`));
     if (row.catalyst && view === "catalysts") review.append(element("small", row.catalyst));
     else if (row.financial_growth != null && view === "fundamental") review.append(element("small", `Revenue YoY ${percent(row.financial_growth)}`));
@@ -94,8 +96,9 @@ async function loadBoard() {
     $("board-title").textContent = command ? "Preliminary technical screen" : "Market opportunities";
     if (approved) boardTable(approved.rows, "approved", "board-approved");
     if (offset && offset >= total) { offset = Math.max(0, Math.floor((total - 1) / limit) * limit); return loadBoard(); }
-    $("board-source").textContent = coverage.source === "HISTORICAL" ? "Historical scan" : coverage.source === "SESSION"
+    const srcLabel = coverage.source === "HISTORICAL" ? "Historical scan" : coverage.source === "SESSION"
       ? "Trading scan" : coverage.source === "DISCOVERY" ? "Full-market discovery" : "No market scan";
+    $("board-source").textContent = coverage.scan_status ? `${srcLabel} · ${coverage.scan_status}` : srcLabel;
     const stats = [`${format.format(coverage.attempted)} of ${coverage.eligible == null ? "—" : format.format(coverage.eligible)} attempted`,
       `${format.format(coverage.scanned)} with data`, `${format.format(coverage.ranked)} ranked`,
       `${format.format(coverage.filtered)} filtered`, `${format.format(coverage.unavailable)} unavailable`,
@@ -208,7 +211,8 @@ $("board-previous").addEventListener("click", () => { offset = Math.max(0, offse
 $("board-next").addEventListener("click", () => { if (offset + limit < total) { offset += limit; loadBoard(); } });
 window.addEventListener("nexus:view", ({ detail }) => {
   root.dataset.marketMode = detail.fixture ? "fixture" : "upstox";
-  clearInterval(timer);
+  stopBoardPoll?.();
+  stopBoardPoll = null;
   resetPage();
   limit = detail.page === "command" ? 7 : 30;
   if (detail.page === "chart") loadCompany(detail.symbol);
@@ -217,8 +221,12 @@ window.addEventListener("nexus:view", ({ detail }) => {
     companyRequest?.abort();
     clearInterval(researchRefresh);
   }
-  if (["command", "scanner"].includes(detail.page)) { loadBoard(); timer = setInterval(loadBoard, 6000); }
-  else boardRequest?.abort();
+  if (["command", "scanner"].includes(detail.page)) {
+    loadBoard();
+    if (window.NexusStore?.registerPoller) {
+      stopBoardPoll = window.NexusStore.registerPoller("market-board", loadBoard, 8000, ["scanner", "command", "overview"]);
+    }
+  } else boardRequest?.abort();
 });
 window.addEventListener("nexus:instrument", ({ detail }) => loadCompany(detail));
 window.addEventListener("nexus:sector", ({ detail }) => {

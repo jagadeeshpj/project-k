@@ -168,6 +168,8 @@ class ShortlistScheduler:
             if e.status == 429:
                 lane.on_failure("rate_limit")
                 self.budget.pause_until(self.clock() + float(e.retry_after or 1))
+            elif e.status in (401, 403):
+                pass  # terminal auth error: credential rejection, not congestion
             else:
                 lane.on_failure("error")
             if not item["fut"].done():

@@ -6,8 +6,12 @@ const VIEWS = [["ranked", "Ranked"], ["tracking", "Tracking"], ["momentum", "Mom
 // Older/handover sub-routes with no tab of their own: funnel counts live in the coverage header above Ranked.
 const ALIAS = { funnel: "ranked", "long-term": "ranked", governance: "events" };
 const BOARD = { ranked: "preliminary", momentum: "gainers", volume: "volume" }; // /api/opportunities?view=
-const ui = { sort: { key: "rank", dir: 1 }, filter: "", rows: [], tracked: new Map(), trackFor: null, notice: null };
-let shell;
+const PAGE_SIZE = 50;
+const OUTCOME_KIND = { APPROVED: "pos", WATCHLIST: "info", REJECTED: "neg", INSUFFICIENT_DATA: "warn" };
+const SCAN_KIND = { COMPLETED: "pos", RUNNING: "info", QUEUED: "", PARTIAL: "warn", FAILED: "neg" };
+const outcomeLabel = (v) => v ? String(v).replaceAll("_", " ") : "WATCHLIST";
+const ui = { sort: { key: "rank", dir: 1 }, filter: "", pill: "all", page: 0, total: 0, rows: [], tracked: new Map(), trackFor: null, notice: null, lastCov: null };
+let shell, filterTimer = null, boardCtrl = null, covCtrl = null, lastNav = { key: "", at: 0 };
 
 const cell = (v) => (v == null || v === "" ? "—" : v);
 const post = async (path, body) => {
@@ -26,14 +30,52 @@ function build(root) {
 }
 
 // ---- coverage header: discovery coverage + opportunity board counts ----
-async function loadCoverage() {
-  const [d, board, blocked] = await Promise.all([safeRead("discovery"), safeRead("opportunities?view=preliminary&limit=1"), safeRead("opportunities?view=rejected&limit=1")]);
-  if (d.error && board.error) return shell.coverage.replaceChildren(panel("Coverage", stateMsg("unavailable", `Coverage unavailable: ${d.error}`)));
-  const c = d.data?.coverage || {}, b = board.data?.coverage || {};
+function renderCoveragePanel(discData, boardData, blockedData) {
+  const c = discData?.coverage || {}, b = boardData?.coverage || {};
+  const scanStatus = b.scan_status || c.scan_status || (c.eligible && c.scanned >= c.eligible ? "COMPLETED" : c.scanned > 0 ? "PARTIAL" : "QUEUED");
+  const dataMode = (b.source === "SESSION" || (c.fresh > 0 && c.market_phase === "OPEN"))
+    ? ["LIVE", "pos"]
+    : (b.source === "HISTORICAL" || b.scanned > 0 || c.stale > 0)
+      ? ["HISTORICAL / CACHED", "warn"]
+      : ["NO DATA", ""];
+  const eligible = b.eligible ?? c.eligible ?? 0;
+  const attempted = b.attempted ?? c.scanned ?? 0;
+  const pct = eligible > 0 ? Math.min(100, Math.round((attempted / eligible) * 100)) : 0;
   const m = [["Universe", c.universe], ["Eligible", c.eligible], ["Attempted", c.scanned], ["Fresh", c.fresh], ["Stale", c.stale],
-    ["Unavailable", c.unavailable], ["Board screened", b.scanned], ["Researched", b.reviewed], ["Qualified", b.ranked], ["Blocked / held", blocked.data?.total]];
-  shell.coverage.replaceChildren(panel("Coverage", [h("div", { class: "ws-metrics" }, m.map(([l, v]) => metric(l, v == null ? "—" : fmtNum(v, 0)))),
-    h("p", { class: "radar-note" }, c.snapshot_at ? `Discovery snapshot ${fmtTime(c.snapshot_at)} (${cell(c.market_phase)})` : "No discovery snapshot yet; counts stay at zero until a scan runs.")]));
+    ["Unavailable", c.unavailable], ["Board screened", b.scanned], ["Researched", b.reviewed], ["Qualified", b.ranked], ["Blocked / held", blockedData?.total]];
+  const covTotal = (c.fresh || 0) + (c.stale || 0) + (c.unavailable || 0);
+  const segPct = (n) => (covTotal > 0 && n > 0 ? `${(100 * n / covTotal).toFixed(1)}%` : "0%");
+  shell.coverage.replaceChildren(panel("Coverage", [
+    h("div", { class: "radar-status-row", style: "display:flex;align-items:center;gap:10px;margin-bottom:8px;flex-wrap:wrap" },
+      badge(scanStatus, SCAN_KIND[scanStatus] ?? ""),
+      badge(dataMode[0], dataMode[1]),
+      eligible > 0 ? h("span", { style: "display:inline-flex;align-items:center;gap:6px" },
+        h("progress", { max: 100, value: pct, "aria-label": `Scan progress ${pct}%` }),
+        `${pct}% (${fmtNum(attempted, 0)} / ${fmtNum(eligible, 0)})`) : null),
+    covTotal > 0 ? h("div", { class: "radar-cov-bar", role: "img", "aria-label": `Fresh ${c.fresh || 0}, Stale ${c.stale || 0}, Unavailable ${c.unavailable || 0}` },
+      h("i", { class: "fresh", style: `width:${segPct(c.fresh)}`, title: `Fresh: ${c.fresh || 0}` }),
+      h("i", { class: "stale", style: `width:${segPct(c.stale)}`, title: `Stale: ${c.stale || 0}` }),
+      h("i", { class: "miss", style: `width:${segPct(c.unavailable)}`, title: `Unavailable: ${c.unavailable || 0}` })) : null,
+    h("div", { class: "ws-metrics" }, m.map(([l, v]) => metric(l, v == null ? "—" : fmtNum(v, 0)))),
+    h("p", { class: "radar-note" }, [
+      c.snapshot_at ? `Discovery snapshot ${fmtTime(c.snapshot_at)} (${cell(c.market_phase)})` : "No discovery snapshot yet; counts stay at zero until a scan runs.",
+      b.reference ? `Historical ref: ${b.reference}` : null,
+      b.source ? `Source: ${b.source}` : null,
+    ].filter(Boolean).join(" · "))]));
+}
+
+async function loadCoverage(reuseBoard = null) {
+  covCtrl?.abort();
+  covCtrl = new AbortController();
+  const [d, board, blocked] = await Promise.all([
+    safeRead("discovery"),
+    reuseBoard ? Promise.resolve({ data: reuseBoard }) : safeRead("opportunities?view=preliminary&limit=1"),
+    safeRead("opportunities?view=rejected&limit=1"),
+  ]);
+  if (covCtrl.signal.aborted) return;
+  if (d.error && board.error) return shell.coverage.replaceChildren(panel("Coverage", stateMsg("unavailable", `Coverage unavailable: ${d.error}`)));
+  ui.lastCov = { d: d.data, board: board.data, blocked: blocked.data };
+  renderCoveragePanel(d.data, board.data, blocked.data);
 }
 
 // ---- tracking ----
@@ -75,19 +117,32 @@ const symbolButton = (sym) => h("button", { type: "button", class: "radar-sym", 
 const reasonOf = (r) => r.reason || r.conclusion || (r.risk_state ? r.risk_state.replaceAll("_", " ").toLowerCase() : null);
 const COLS = [
   { key: "rank", label: "Rank", num: true }, { key: "symbol", label: "Symbol", render: r => symbolButton(r.symbol) },
-  { key: "technical", label: "Score", num: true, render: r => r.technical == null ? "—" : fmtNum(r.technical, 1) },
-  { key: "stage", label: "State", render: r => r.stage ? badge(r.stage, r.risk_state === "BLOCKED" ? "neg" : r.risk_state === "PASSED" ? "pos" : "") : "—" },
+  { key: "technical", label: "Score", num: true, render: r => r.technical == null ? "—" : h("span", { class: "radar-score" },
+      h("span", {}, fmtNum(r.technical, 1)),
+      h("i", { class: "radar-meter", "aria-hidden": "true" }, h("b", { class: r.technical >= 75 ? "pos" : r.technical >= 60 ? "info" : "", style: `width:${Math.max(0, Math.min(100, r.technical)).toFixed(0)}%` }))) },
+  { key: "stage", label: "Outcome / State", render: r => h("span", { class: "radar-state" },
+      badge(outcomeLabel(r.outcome), OUTCOME_KIND[r.outcome] ?? ""),
+      r.stage ? h("small", { style: "margin-left:6px;opacity:0.8" }, r.stage) : null) },
   { key: "why", label: "Reason", render: r => cell(reasonOf(r)) },
   { key: "sector", label: "Sector", render: r => cell(r.sector) },
   { key: "change", label: "Change", num: true, render: r => h("span", { class: tone(r.change) }, fmtPct(r.change)) },
   { key: "observed_at", label: "Last update", render: r => fmtTime(r.observed_at) },
   { key: "act", label: "Actions", render: r => h("span", { class: "radar-actions" }, trackButton(r.symbol),
+      h("a", { href: "#guardian", onclick: () => { selectSymbol(r.symbol); window.dispatchEvent(new CustomEvent("nexus:trade-ticket", { detail: { symbol: r.symbol } })); } }, "Ticket"),
       h("a", { href: "#research-terminal", onclick: () => selectSymbol(r.symbol) }, "Research"), h("a", { href: "#decisions", onclick: () => selectSymbol(r.symbol) }, "Decisions")) },
+];
+const PILLS = [
+  ["all", "All", () => true],
+  ["approved", "Approved", (r) => r.outcome === "APPROVED"],
+  ["watchlist", "Watchlist", (r) => (r.outcome || "WATCHLIST") === "WATCHLIST"],
+  ["high", "Top \u226570", (r) => (r.technical ?? 0) >= 70],
+  ["gainers", "Gainers", (r) => (r.change ?? 0) > 0],
 ];
 function sorted() {
   const { key, dir } = ui.sort, q = ui.filter.trim().toLowerCase();
+  const pillFn = (PILLS.find(([id]) => id === ui.pill) || PILLS[0])[2];
   const val = (r) => key === "why" ? reasonOf(r) : r[key];
-  return ui.rows.filter(r => !q || [r.symbol, r.name, r.stage, reasonOf(r), r.sector].some(v => String(v ?? "").toLowerCase().includes(q)))
+  return ui.rows.filter(r => pillFn(r) && (!q || [r.symbol, r.name, r.stage, reasonOf(r), r.sector].some(v => String(v ?? "").toLowerCase().includes(q))))
     .sort((a, b) => { const x = val(a), y = val(b); if (x == null) return y == null ? 0 : 1; if (y == null) return -1; return (typeof x === "number" ? x - y : String(x).localeCompare(String(y))) * dir; });
 }
 function renderTable() {
@@ -100,13 +155,62 @@ function renderTable() {
     h("tbody", {}, rows.map(r => h("tr", { class: "radar-row", onclick: () => selectSymbol(r.symbol) }, COLS.map(c => h("td", { class: c.num ? "num" : null }, c.render ? c.render(r) : cell(r[c.key]))))))));
 }
 async function boardView(view) {
-  const r = await safeRead(`opportunities?view=${BOARD[view]}&limit=50`);
-  if (r.error) return panel("Opportunities", stateMsg("error", `Opportunity board unavailable: ${r.error}`));
-  ui.rows = r.data.rows.map((x, i) => ({ ...x, rank: i + 1 }));
-  const filter = h("input", { type: "search", placeholder: "Filter symbol, state, reason", "aria-label": "Filter opportunities", value: ui.filter, oninput: (e) => { ui.filter = e.target.value; renderTable(); } });
+  boardCtrl?.abort();
+  const ctrl = new AbortController();
+  boardCtrl = ctrl;
+  const offset = ui.page * PAGE_SIZE;
+  const q = ui.filter.trim();
+  const params = new URLSearchParams({ view: BOARD[view], limit: String(PAGE_SIZE) });
+  if (offset > 0) params.set("offset", String(offset));
+  if (q) params.set("q", q);
+  let data;
+  try {
+    const resp = await fetch(`/api/opportunities?${params}`, { signal: ctrl.signal, cache: "no-store" });
+    const body = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(typeof body.detail === "string" ? body.detail : `Request failed (${resp.status})`);
+    data = body;
+  } catch (err) {
+    if (ctrl.signal.aborted) return ui.tableEl?.closest?.(".ws-panel") || stateMsg("loading", "Loading…");
+    return panel("Opportunities", stateMsg("error", `Opportunity board unavailable: ${err.message}`));
+  }
+  if (ctrl.signal.aborted) return ui.tableEl?.closest?.(".ws-panel") || stateMsg("loading", "Loading…");
+  ui.total = data.total ?? 0;
+  ui.rows = (data.rows || []).map((x, i) => ({ ...x, rank: offset + i + 1 }));
+  if (view === "ranked" && ui.lastCov) {
+    ui.lastCov = { ...ui.lastCov, board: data };
+    renderCoveragePanel(ui.lastCov.d, data, ui.lastCov.blocked);
+  }
+  const filter = h("input", {
+    type: "search", placeholder: "Filter symbol, state, reason", "aria-label": "Filter opportunities", value: ui.filter,
+    oninput: (e) => {
+      ui.filter = e.target.value;
+      clearTimeout(filterTimer);
+      renderTable();
+      filterTimer = setTimeout(() => { ui.page = 0; renderBody(); }, 200);
+    },
+  });
+  const pillsEl = h("div", { class: "radar-pills", role: "group", "aria-label": "Quick filters" });
+  const paintPills = () => pillsEl.replaceChildren(...PILLS.map(([id, label]) =>
+    h("button", { type: "button", class: "radar-pill", "aria-pressed": String(ui.pill === id), onclick: () => { ui.pill = id; paintPills(); renderTable(); } }, label)));
+  paintPills();
+  const toolbar = h("div", { class: "radar-toolbar" }, filter, pillsEl);
   ui.tableEl = h("div");
   renderTable();
-  return panel(`Ranked opportunities (${r.data.total} total, top ${ui.rows.length})`, [filter, ui.tableEl, h("p", { class: "radar-note" }, `Source: ${cell(r.data.coverage?.source)}. Sector is shown only where the board supplies it.`)]);
+  const totalPages = Math.max(1, Math.ceil(ui.total / PAGE_SIZE));
+  const pager = h("div", { class: "panel-toolbar", style: "display:flex;align-items:center;gap:8px;margin-top:8px" },
+    h("button", { type: "button", disabled: ui.page <= 0, onclick: () => { ui.page = Math.max(0, ui.page - 1); renderBody(); } }, "Previous"),
+    h("span", {}, ui.total ? `${offset + 1}–${offset + ui.rows.length} of ${fmtNum(ui.total, 0)} (page ${ui.page + 1}/${totalPages})` : "0 matches"),
+    h("button", { type: "button", disabled: offset + PAGE_SIZE >= ui.total, onclick: () => { ui.page += 1; renderBody(); } }, "Next"));
+  const disclaimer = view === "ranked"
+    ? "Preliminary rankings are not approved trade signals. Only unanimous 5-specialist consensus plus Risk Guardian approval produces APPROVED."
+    : "";
+  return panel(`Ranked opportunities (${fmtNum(ui.total, 0)} total)`, [
+    toolbar,
+    disclaimer ? h("p", { class: "radar-note" }, disclaimer) : null,
+    ui.tableEl,
+    pager,
+    h("p", { class: "radar-note" }, `Source: ${cell(data.coverage?.source)}. Scan status: ${cell(data.coverage?.scan_status)}. Sector is shown only where the board supplies it.`),
+  ]);
 }
 
 // ---- other sub-views: real endpoint or honest unavailable ----
@@ -149,15 +253,21 @@ async function renderBody() {
   if (id === current) shell.body.replaceChildren(node);
 }
 async function refresh(full) {
-  if (full) await Promise.all([loadCoverage(), loadTracked()]);
+  const reuse = current === "ranked" && ui.lastCov?.board ? ui.lastCov.board : null;
+  if (full) await Promise.all([loadCoverage(reuse), loadTracked()]);
   await renderBody();
 }
 
 onView("radar", async (root) => {
   if (!shell || !root.contains(shell.body)) build(root);
   const sub = subview("ranked");
-  current = VIEWS.some(([v]) => v === sub) ? sub : ALIAS[sub] || "ranked";
-  if (current !== sub) history.replaceState(null, "", `#radar/${current}`); // URL and tab label say what is shown
+  const next = VIEWS.some(([v]) => v === sub) ? sub : ALIAS[sub] || "ranked";
+  if (next !== sub) history.replaceState(null, "", `#radar/${next}`); // URL and tab label say what is shown
+  const key = `${next}`;
+  if (key === lastNav.key && Date.now() - lastNav.at < 400) return;
+  lastNav = { key, at: Date.now() };
+  if (next !== current) ui.page = 0;
+  current = next;
   await refresh(true);
 });
 // ponytail: poll skips re-render while typing in the filter or the track form
