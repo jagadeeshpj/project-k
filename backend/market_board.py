@@ -399,14 +399,24 @@ def company_findings(store, symbol):
 
 
 def board_router(market, current_store):
+    from backend.fast_path import VersionedEvidenceCache
+
     router = APIRouter(prefix="/api/opportunities")
+    cache = VersionedEvidenceCache()
 
     @router.get("")
     def results(request: Request, view: BoardView = "preliminary", q: str = Query("", max_length=80),
                 exchange: Literal["BOTH", "NSE", "BSE"] = "BOTH", offset: int = Query(0, ge=0, le=100_000),
                 limit: int = Query(30, ge=1, le=50), sector: str | None = Query(None, max_length=100)):
         localhost_settings(request)
-        return board(current_store(), market, view, q.strip(), exchange, offset, limit, sector)
+        store = current_store()
+        key = (str(store.path), "opportunities", view, q.strip().upper(), exchange, offset, limit, sector or "")
+        hit = cache.get(key)
+        if hit is not None:
+            return hit.value
+        data = board(store, market, view, q.strip(), exchange, offset, limit, sector)
+        cache.put(key, data, ttl_seconds=2.0, source="market_board", data_version="v1")
+        return data
 
     @router.get("/company/{symbol}")
     def findings(symbol: str, request: Request):

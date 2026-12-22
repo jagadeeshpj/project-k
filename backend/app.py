@@ -67,9 +67,12 @@ from backend.trading_mode import trading_mode_router
 from backend.real_risk import real_risk_router
 from backend.real_broker import real_orders_router
 from backend.daily_loss import use_market
+from backend.fast_path import FastPathEngine
 
 store = Store()
 market = UpstoxMarket()
+fast_path = FastPathEngine()
+fast_path.attach(market)
 use_market(market)  # daily loss marks every held symbol from fresh LIVE quotes
 providers = Providers()
 ai_router = AIRouter(providers)
@@ -386,6 +389,11 @@ def chart_library():
 
 @app.get("/api/health")
 def health(): return {"status": "ok", "mode": "PAPER", "live_execution_enabled": False}
+
+@app.get("/api/fast-path")
+def fast_path_status(request: Request):
+    localhost_settings(request)
+    return {"last_frame_ns": market.last_frame_ns, **fast_path.snapshot()}
 
 @app.get("/api/dashboard")
 def dashboard_data():
