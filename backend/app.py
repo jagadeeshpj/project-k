@@ -399,6 +399,22 @@ def fast_path_status(request: Request):
     localhost_settings(request)
     return {"last_frame_ns": market.last_frame_ns, **fast_path.snapshot()}
 
+
+@app.get("/api/hybrid/status")
+def hybrid_status(request: Request):
+    localhost_settings(request)
+    from backend.hybrid_v3 import AIExecutionMode, MAX_FULL_COMBINED, MAX_LTPC_COMBINED
+    env_flag = os.environ.get("NEXUS_LLM_ENABLED")
+    mode = AIExecutionMode.DETERMINISTIC.value if (env_flag or "").strip().lower() in {"0", "false", "no"} else AIExecutionMode.HYBRID.value
+    return {
+        "ai_execution_mode": mode,
+        "read_only_upstox": True,
+        "real_orders_permitted": False,
+        "combined_limits": {"ltpc": MAX_LTPC_COMBINED, "full": MAX_FULL_COMBINED},
+        "fast_path": {"instruments": len(fast_path.states), "indicator_series": len(fast_path.indicators),
+                      "protected_positions": len(fast_path.protection.positions)},
+    }
+
 @app.get("/api/dashboard")
 def dashboard_data():
     quotes, source = (None, "SIMULATED") if fixture_mode() else market.quote_snapshot()
