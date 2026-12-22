@@ -148,12 +148,58 @@ def config_for(store, name):
     return ProviderConfig.model_validate_json(row[0]) if row else ProviderConfig()
 
 
+def _parse_reset_duration(raw):
+    """Parse Groq-style duration strings like '24h0m0s', '19h55m12s', '787ms', '1.5s' into seconds."""
+    if not raw:
+        return None
+    import re
+    text = str(raw).strip().lower()
+    if not text:
+        return None
+    total = 0.0
+    matched = False
+    for val, unit in re.findall(r"(\d+(?:\.\d+)?)(ms|h|m|s)", text):
+        matched = True
+        v = float(val)
+        total += v / 1000.0 if unit == "ms" else v * 3600.0 if unit == "h" else v * 60.0 if unit == "m" else v
+    return max(0.0, total) if matched else None
+
+
+def _extract_ratelimit_headers(headers):
+    """Return normalized rate-limit snapshot from x-ratelimit-* headers, or None."""
+    if not headers:
+        return None
+    low = {str(k).lower(): v for k, v in headers.items()}
+    rem_req = low.get("x-ratelimit-remaining-requests")
+    rem_tok = low.get("x-ratelimit-remaining-tokens")
+    lim_req = low.get("x-ratelimit-limit-requests")
+    lim_tok = low.get("x-ratelimit-limit-tokens")
+    if rem_req is None and rem_tok is None:
+        return None
+    now = time()
+    rst_req = _parse_reset_duration(low.get("x-ratelimit-reset-requests"))
+    rst_tok = _parse_reset_duration(low.get("x-ratelimit-reset-tokens"))
+    try:
+        return {
+            "limit_requests": int(lim_req) if lim_req is not None else None,
+            "remaining_requests": int(rem_req) if rem_req is not None else None,
+            "reset_requests_at": (now + rst_req) if rst_req is not None else None,
+            "limit_tokens": int(lim_tok) if lim_tok is not None else None,
+            "remaining_tokens": int(rem_tok) if rem_tok is not None else None,
+            "reset_tokens_at": (now + rst_tok) if rst_tok is not None else None,
+            "observed_at": now,
+        }
+    except (ValueError, TypeError):
+        return None
+
+
 class Providers:
     def __init__(self, transport=None):
         self.transport = transport
         self.semaphore = asyncio.Semaphore(5)
         self.budget_lock = Lock()
         self.health = {}
+        self.rate_limits = {}
         self.local_slots = {1: asyncio.Semaphore(1), 2: asyncio.Semaphore(2)}
         self.local_inventory = {}
 
@@ -221,6 +267,10 @@ class Providers:
             data = response.json()
             if not isinstance(data, dict):
                 raise ValueError
+            rl_snap = _extract_ratelimit_headers(response.headers)
+            if rl_snap is not None:
+                model_key = body.get("model") if isinstance(body, dict) else None
+                self.rate_limits[(name, model_key or "")] = rl_snap
             if isinstance(data.get("error"), dict) and not data.get("choices") and not data.get("content") and not data.get("message"):
                 err = data["error"]
                 raw_code = err.get("code")

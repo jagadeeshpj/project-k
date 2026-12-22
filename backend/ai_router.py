@@ -16,6 +16,8 @@ from backend.activity import SECRET, label, publish
 from backend.lifecycle import active_session, day_key, entry_cutoff, settings_of
 from backend.research_state import activity_key
 
+# Default code order preserved for contract compatibility; runtime deployments demote Gemini via RouterSettings.priority
+# (groq first, gemini behind local/compatible). Reduced cross-provider diversity is documented as a limitation.
 PRIORITY = ("gemini", "groq", "openrouter", "ollama", "openai", "anthropic", "compatible")
 FREE_CLOUD = {"gemini", "groq", "openrouter"}
 COMPLEX = {"Fundamental Research", "Critical Review"}
@@ -159,15 +161,22 @@ class AIRouter:
             self.provider_slots[provider] = slot
         return slot
 
-    async def _pace(self, provider):
+    async def _pace(self, provider, model=None):
         interval = float(self._pacing.get(provider, 0.0))
-        if interval <= 0:
+        extra_wait = 0.0
+        if model:
+            rl = getattr(self.providers, "rate_limits", {}).get((provider, model))
+            if rl and rl.get("remaining_tokens") is not None and rl["remaining_tokens"] < 1500:
+                rst = (rl.get("reset_tokens_at") or 0.0) - time()
+                if rst > 0:
+                    extra_wait = min(5.0, rst)
+        if interval <= 0 and extra_wait <= 0:
             return
         async with self._pace_locks[provider]:
             now = monotonic()
             scheduled = max(now, self._next_dispatch.get(provider, 0.0))
-            self._next_dispatch[provider] = scheduled + interval
-            wait = scheduled - now
+            self._next_dispatch[provider] = scheduled + max(interval, 0.0)
+            wait = max(scheduled - now, extra_wait)
         if wait > 0:
             await asyncio.sleep(wait)
 
@@ -241,6 +250,11 @@ class AIRouter:
             if state > now:
                 if rejections is not None:
                     rejections.append((identifier, "provider or model is in cooldown"))
+                continue
+            rl = getattr(self.providers, "rate_limits", {}).get((provider, model))
+            if rl and rl.get("remaining_requests") == 0 and (rl.get("reset_requests_at") or 0) > now:
+                if rejections is not None:
+                    rejections.append((identifier, "provider rate-limit quota exhausted"))
                 continue
             metrics = stats.get((provider, model), {})
             issued, latency, ratio = (metrics[key] for key in ("issued", "latency", "reliability")) if metrics else (0, None, None)
@@ -391,7 +405,7 @@ class AIRouter:
                 async with asyncio.timeout(min(route.config.timeout, max(1, allowance))), gate:
                     queue_ms = round((monotonic() - before) * 1000)
                     if not local:
-                        await self._pace(model.provider)
+                        await self._pace(model.provider, model_name)
                     request = self.begin(store, route, agent, work)
                     if request is None:
                         continue
@@ -486,4 +500,5 @@ class AIRouter:
             readiness.append("Restricted specialist reviews require an enabled, complex-capable local model through Ollama or a loopback-compatible endpoint.")
         return {"settings": config, "history": history, "circuits": cooldown, "usage": usage, "readiness": readiness,
                 "health": dict(self.providers.health), "assignments": dict(self.assignments),
+                "rate_limits": {f"{p}/{m}": v for (p, m), v in getattr(self.providers, "rate_limits", {}).items()},
                 "providers": {name: self.providers.usage(store, name) for name in ENDPOINTS}}

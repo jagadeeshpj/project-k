@@ -43,9 +43,9 @@ ROLES = {
                             "Compare with the same quarter a year earlier, treat flagged one-off profit as low quality, "
                             "state the period end date, and treat ownership trend as context, not a signal.",
     "Quantitative": "Evaluate volatility, volume, costs, order-flow edge and strategy eligibility.",
-    "Critical Review": "Challenge the thesis. Check contradictory, unavailable or unreliable evidence. "
-                       "For every red flag return a flag_reviews entry with its exact id, cited evidence keys, "
-                       "a specific assessment and RESOLVED or UNRESOLVED; state the age of the oldest input.",
+    "Critical Review": "Independently challenge risks and contradictions. Never emit a neutral approval; APPROVE only with "
+                       "objections_checked and empty unresolved_risks. Return flag_reviews per red flag "
+                       "(id, evidence, assessment, RESOLVED/UNRESOLVED); state oldest input age.",
 }
 REVIEW_REQUEST_SLOTS = len(ROLES) + 2
 REQUIRED_EVIDENCE = {"Momentum": "market", "News": "news", "Fundamental Research": "fundamental",
@@ -104,6 +104,8 @@ class CriticalReview(Review):
     # evaluate_gate validates each entry and treats invalid ones as unaddressed
     model_config = ConfigDict(json_schema_extra=_critical_schema_extra)
     flag_reviews: list[Any] = Field(default_factory=list)
+    objections_checked: list[str] = Field(default_factory=list, max_length=6)
+    unresolved_risks: list[str] = Field(default_factory=list, max_length=6)
 
     @field_validator("flag_reviews", mode="before")
     @classmethod
