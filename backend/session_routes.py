@@ -104,7 +104,8 @@ class SessionService:
             by_provider.update((route.profile.provider, route.config) for route in routes)
         names = list(by_provider)
         availability = await asyncio.gather(*(self.session_discovery(name, by_provider[name]) for name in names))
-        online = {name: set(item) for name, item in zip(names, availability)}
+        online = {name: {m.removeprefix("models/") if name == "gemini" else m for m in item}
+                  for name, item in zip(names, availability)}
         missing = [role for role, routes in requested.items() if not any(
             (model.removeprefix("models/") if provider == "gemini" else model) in online[provider]
             for provider, model in routes)]

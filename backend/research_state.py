@@ -65,7 +65,7 @@ class ResearchSettings(BaseModel):
     mode: Literal["auto", "live", "after_market", "weekend_holiday", "pre_market", "long_term", "individual", "historical_screen"] = "auto"
     minutes: int = Field(120, ge=5, le=720)
     symbols: list[str] = Field(default_factory=list, max_length=50)
-    ai_calls: int = Field(30, ge=0, le=500)
+    ai_calls: int = Field(30, ge=0, le=2000)
     ai_paid_usd: Decimal = Field(Decimal("0"), ge=0, le=50, decimal_places=4)
     ai_daily_usd: Decimal = Field(Decimal("0"), ge=0, le=100, decimal_places=4)
     ai_monthly_usd: Decimal = Field(Decimal("0"), ge=0, le=500, decimal_places=4)

@@ -85,6 +85,9 @@ CREATE TABLE IF NOT EXISTS trading_days (
 """
 
 
+MAX_RESEARCH_QUEUE = 500
+
+
 class SessionSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
     duration: Literal["15", "30", "60", "120", "180", "custom", "manual", "market_close"] = "120"
@@ -96,7 +99,7 @@ class SessionSettings(BaseModel):
     capital_rupees: int = Field(5000, ge=100, le=10000)
     max_daily_loss_rupees: int = Field(300, ge=1, le=2500)
     max_position_risk_rupees: int = Field(50, ge=1, le=250)
-    ai_calls: int = Field(30, ge=0, le=500)
+    ai_calls: int = Field(30, ge=0, le=2000)
     ai_paid_usd: Decimal = Field(Decimal("0"), ge=0, le=50, decimal_places=4)
     ai_daily_usd: Decimal = Field(Decimal("0"), ge=0, le=100, decimal_places=4)
     ai_monthly_usd: Decimal = Field(Decimal("0"), ge=0, le=500, decimal_places=4)
@@ -460,7 +463,7 @@ def enqueue(store, session, row, priority=10, *, now=None):
         expire_tasks(conn, now)
         count = conn.execute("SELECT COUNT(*) FROM research_tasks WHERE session_id=? AND state IN ('queued','running')",
                              (session["id"],)).fetchone()[0]
-        if count < 20:
+        if count < MAX_RESEARCH_QUEUE:
             identifier = str(uuid4())
             expires = min(entry_cutoff(current), now + 120)
             inserted = conn.execute("""INSERT OR IGNORE INTO research_tasks(id,session_id,agent,symbol,type,priority,created,expires,state,

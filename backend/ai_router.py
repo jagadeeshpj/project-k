@@ -96,15 +96,80 @@ class Route:
     retry_ready: bool
 
 
+DEFAULT_PROVIDER_CONCURRENCY = {"gemini": 1, "groq": 1, "openrouter": 1}
+DEFAULT_PROVIDER_PACING = {"gemini": 1.0, "groq": 1.0, "openrouter": 1.0}
+
+
+def _cooldown_seconds(kind, status, count, retry_after=None):
+    """Return cooldown duration in seconds for a classified provider failure."""
+    if retry_after is not None:
+        return min(86400, max(1, int(retry_after)))
+    if kind == "auth" or status in (401, 403):
+        return None  # sentinel handled as permanent block
+    if kind == "billing" or status == 402:
+        return 900
+    if kind == "rate_limit" or status == 429:
+        return round(min(600, 15 * 2 ** min(max(count - 1, 0), 6)) + uniform(0, 3))
+    if kind == "reasoning_truncated":
+        # Deterministic budget mismatch on this model: short probe once, then quarantine.
+        return 300 if count == 1 else 86400
+    if kind == "not_found" or status == 404:
+        return 300 if count == 1 else 86400
+    if kind == "invalid_request" or status == 400:
+        if count == 1:
+            return 120
+        if count == 2:
+            return 900
+        return 86400
+    if kind == "invalid_schema" or status == 422:
+        if count == 1:
+            return 60
+        if count == 2:
+            return 300
+        return 3600
+    if kind == "invalid_response":
+        if count == 1:
+            return 120
+        if count == 2:
+            return 600
+        return 86400
+    # transient / 5xx / network timeout
+    return round(min(300, 5 * 2 ** min(max(count - 1, 0), 6)) + uniform(0, 2))
+
+
 class AIRouter:
-    def __init__(self, providers):
+    def __init__(self, providers, *, provider_concurrency=None, pacing_seconds=None):
         self.providers = providers
         self.assignments = {}
         self.inflight = {}
-        self.provider_slots = defaultdict(lambda: asyncio.Semaphore(2))
+        self._concurrency = {**DEFAULT_PROVIDER_CONCURRENCY, **(provider_concurrency or {})}
+        self._pacing = {**DEFAULT_PROVIDER_PACING, **(pacing_seconds or {})}
+        self.provider_slots = {}
+        self._pace_locks = defaultdict(asyncio.Lock)
+        self._next_dispatch = {}
         self.local_slot = asyncio.Condition()
         self.local_model = None
         self.local_active = 0
+
+    def _slot_for(self, provider):
+        slot = self.provider_slots.get(provider)
+        if slot is None:
+            limit = max(1, int(self._concurrency.get(provider, 2)))
+            slot = asyncio.Semaphore(limit)
+            self.provider_slots[provider] = slot
+        return slot
+
+    async def _pace(self, provider):
+        interval = float(self._pacing.get(provider, 0.0))
+        if interval <= 0:
+            return
+        async with self._pace_locks[provider]:
+            now = monotonic()
+            scheduled = max(now, self._next_dispatch.get(provider, 0.0))
+            self._next_dispatch[provider] = scheduled + interval
+            wait = scheduled - now
+        if wait > 0:
+            await asyncio.sleep(wait)
 
     @asynccontextmanager
     async def local_gate(self, model, limit):
@@ -240,15 +305,32 @@ class AIRouter:
             if not error or result == "BUDGET_BLOCKED":
                 return
             status = error.status
-            scoped = error.scope or ("provider" if status in (401, 402, 403) or status and status >= 500
-                                     or status == 429 and profile.provider == "openrouter" else "model")
+            kind = getattr(error, "kind", None)
+            if not kind:
+                if status in (401, 403):
+                    kind = "auth"
+                elif status == 402:
+                    kind = "billing"
+                elif status == 404:
+                    kind = "not_found"
+                elif status == 429:
+                    kind = "rate_limit"
+                elif status == 422:
+                    kind = "invalid_schema"
+                elif status == 400:
+                    kind = "invalid_request"
+                elif status is not None and status >= 500:
+                    kind = "transient"
+                else:
+                    kind = "unknown"
+            scoped = error.scope or ("provider" if status in (401, 402, 403) or (status and status >= 500)
+                                     or (status == 429 and profile.provider == "openrouter") else "model")
             model = "" if scoped == "provider" else profile.model
             prior = conn.execute("SELECT failures FROM ai_router_circuits WHERE provider=? AND model=?",
                                  (profile.provider, model)).fetchone()
             count = 1 + (prior[0] if prior else 0)
-            until = 2147483647 if status in (401, 403) else now + min(86400, error.retry_after or round(min(600, 5 * 2 ** min(count, 7)) + uniform(0, 3)))
-            if status in (400, 404, 422, 402) and not error.retry_after:
-                until = now + 900
+            cooldown = _cooldown_seconds(kind, status, count, error.retry_after)
+            until = 2147483647 if cooldown is None else now + cooldown
             conn.execute("INSERT OR REPLACE INTO ai_router_circuits VALUES(?,?,?,?,?)",
                          (profile.provider, model, count, until, str(error)))
 
@@ -299,7 +381,7 @@ class AIRouter:
             model = route.profile
             model_name = model.model.removeprefix("models/") if model.provider == "gemini" else model.model
             local = local_inference(model.provider, route.config)
-            gate = self.local_gate(f"{model.provider}/{model.model}", route.config.concurrency) if local else self.provider_slots[model.provider]
+            gate = self.local_gate(f"{model.provider}/{model.model}", route.config.concurrency) if local else self._slot_for(model.provider)
             before = monotonic()
             request = None
             queue_ms = None
@@ -308,6 +390,8 @@ class AIRouter:
             try:
                 async with asyncio.timeout(min(route.config.timeout, max(1, allowance))), gate:
                     queue_ms = round((monotonic() - before) * 1000)
+                    if not local:
+                        await self._pace(model.provider)
                     request = self.begin(store, route, agent, work)
                     if request is None:
                         continue
@@ -334,7 +418,8 @@ class AIRouter:
                         result = check(raw)
                         parse_ms = round((monotonic() - parse_started) * 1000)
                     except (ValidationError, ValueError, ProviderError):
-                        raise ProviderError("Model output failed the required evidence or JSON schema", 422) from None
+                        raise ProviderError("Model output failed the required evidence or JSON schema", 422,
+                                            scope="model", kind="invalid_schema") from None
             except (ProviderError, TimeoutError) as error:
                 retry_ms += round((monotonic() - before) * 1000)
                 last_problem = error if isinstance(error, ProviderError) else ProviderError(

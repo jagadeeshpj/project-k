@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+from time import monotonic
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
@@ -53,8 +54,25 @@ def local_resources(path):
             "memory_load": memory.load if measured else None, "gpu_adapters": gpus}
 
 
+READINESS_CACHE_TTL_SECONDS = 15.0
+
+
+def _percentile(values, pct):
+    if not values:
+        return None
+    ordered = sorted(values)
+    idx = min(len(ordered) - 1, int(len(ordered) * pct))
+    return round(ordered[idx])
+
+
 def engine_router(engine, providers, current_store, ai_router):
     router = APIRouter(prefix="/api")
+    readiness_cache = {"key": None, "expires": 0.0, "payload": None, "hits": 0, "misses": 0}
+
+    def invalidate_readiness():
+        readiness_cache["key"] = None
+        readiness_cache["expires"] = 0.0
+        readiness_cache["payload"] = None
 
     @router.get("/engine")
     def engine_status(request: Request):
@@ -177,11 +195,33 @@ def engine_router(engine, providers, current_store, ai_router):
         config = settings_for(store)
         policy = engine_config(store)
         session = active_session(store)
+        with store.connect() as conn:
+            circuit_sig = tuple(
+                (r[0], r[1], r[2], r[3] > int(__import__("time").time()))
+                for r in conn.execute("SELECT provider, model, failures, blocked_until FROM ai_router_circuits ORDER BY provider, model")
+            )
+        prov_cfgs = tuple((name, config_for(store, name).model_dump_json()) for name in ENDPOINTS)
+        creds = tuple((name, providers.secret(name).path.is_file()) for name in ENDPOINTS if name not in {"ollama", "compatible"})
+        cache_key = (
+            str(store.path),
+            config.model_dump_json(),
+            policy.model_dump_json(),
+            prov_cfgs,
+            circuit_sig,
+            session["id"] if session else None,
+            creds,
+        )
+        now_m = monotonic()
+        if readiness_cache["key"] == cache_key and now_m < readiness_cache["expires"] and readiness_cache["payload"] is not None:
+            readiness_cache["hits"] += 1
+            return JSONResponse(readiness_cache["payload"], headers={"Cache-Control": "no-store"})
+        readiness_cache["misses"] += 1
+
         installed = set()
         reachable = False
         try:
             async with asyncio.timeout(1.5):
-                models = await providers.installed_models(config_for(store, "ollama"), refresh=True)
+                models = await providers.installed_models(config_for(store, "ollama"), refresh=False)
                 installed = {row["name"] for row in models}
                 reachable = True
         except (TimeoutError, ProviderError):
@@ -231,10 +271,133 @@ def engine_router(engine, providers, current_store, ai_router):
         suggestion = ("Register a free Gemini or Groq profile for permitted cloud evidence. Enable Ollama and register a local model for restricted evidence."
                       if not config.profiles else "Check the listed specialist routes in AI Router." if blocked else
                       "All specialists have a configured route. Each run still checks evidence and provider responses.")
-        return JSONResponse({"eligible_models": len(eligible), "registered_models": len(config.profiles),
-                             "can_run_full_research": bool(eligible) and not blocked, "agents_blocked": blocked,
-                             "suggestion": suggestion, "local_inference_available": local, "ollama_reachable": reachable},
-                            headers={"Cache-Control": "no-store"})
+        payload = {"eligible_models": len(eligible), "registered_models": len(config.profiles),
+                   "can_run_full_research": bool(eligible) and not blocked, "agents_blocked": blocked,
+                   "suggestion": suggestion, "local_inference_available": local, "ollama_reachable": reachable}
+        readiness_cache["key"] = cache_key
+        readiness_cache["expires"] = now_m + READINESS_CACHE_TTL_SECONDS
+        readiness_cache["payload"] = payload
+        return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
+    @router.get("/metrics/research")
+    def research_metrics(request: Request):
+        localhost_settings(request)
+        store = current_store()
+        with store.connect() as conn:
+            rows = conn.execute("SELECT action, reports, created_at FROM decisions").fetchall()
+            news_sources_rows = []
+            news_matching = {"total_items": 0, "matched_items": 0, "unmatched_items": 0,
+                             "match_rate_pct": 0.0, "fresh_72h_items": 0, "stale_72h_items": 0,
+                             "missing_or_null_dates": 0, "future_dated_items": 0}
+            try:
+                news_sources_rows = [
+                    {"source": r[0], "enabled": bool(r[1]), "status": r[2], "last_ok_at": r[3], "newest_item_at": r[4]}
+                    for r in conn.execute("SELECT source, enabled, status, last_ok_at, newest_item_at FROM news_feed_state ORDER BY source")
+                ]
+            except Exception:
+                pass
+            try:
+                now_ts = int(__import__("time").time())
+                cut_72 = now_ts - 72 * 3600
+                tot_i = conn.execute("SELECT COUNT(*) FROM news_items").fetchone()[0]
+                mat_i = conn.execute("SELECT COUNT(DISTINCT item_id) FROM news_item_issuers").fetchone()[0]
+                null_d = conn.execute("SELECT COUNT(*) FROM news_items WHERE published_at IS NULL").fetchone()[0]
+                fut_d = conn.execute("SELECT COUNT(*) FROM news_items WHERE published_at > ?", (now_ts + 300,)).fetchone()[0]
+                fresh_i = conn.execute("SELECT COUNT(*) FROM news_items WHERE published_at >= ? AND published_at <= ?", (cut_72, now_ts + 300)).fetchone()[0]
+                stale_i = conn.execute("SELECT COUNT(*) FROM news_items WHERE published_at < ?", (cut_72,)).fetchone()[0]
+                news_matching = {
+                    "total_items": tot_i,
+                    "matched_items": mat_i,
+                    "unmatched_items": max(0, tot_i - mat_i),
+                    "match_rate_pct": round(mat_i / max(1, tot_i) * 100, 1),
+                    "fresh_72h_items": fresh_i,
+                    "stale_72h_items": stale_i,
+                    "missing_or_null_dates": null_d,
+                    "future_dated_items": fut_d,
+                }
+            except Exception:
+                pass
+        actions = {}
+        role_stats = {}
+        all_five_complete = 0
+        total_decisions = len(rows)
+        e2e_parallel_ms = []
+        e2e_total_ms = []
+        v222_split = "2026-12-22T06:12:00"
+        split_stats = {"pre_v222": {"total": 0, "all_five_complete": 0, "news_incomplete": 0},
+                       "post_v222": {"total": 0, "all_five_complete": 0, "news_incomplete": 0}}
+        for action, raw_reports, created_at in rows:
+            bucket = split_stats["post_v222"] if str(created_at or "") >= v222_split else split_stats["pre_v222"]
+            bucket["total"] += 1
+            actions[action] = actions.get(action, 0) + 1
+            try:
+                reps = json.loads(raw_reports) if isinstance(raw_reports, str) else raw_reports
+            except (ValueError, TypeError):
+                continue
+            if not isinstance(reps, list):
+                continue
+            complete_roles = 0
+            durations = []
+            for rep in reps:
+                if not isinstance(rep, dict):
+                    continue
+                ag = str(rep.get("agent") or "Unknown")
+                st = role_stats.setdefault(ag, {"total": 0, "complete": 0, "incomplete": 0, "durations": []})
+                st["total"] += 1
+                if rep.get("verdict") == "INCOMPLETE":
+                    st["incomplete"] += 1
+                    if ag == "News":
+                        bucket["news_incomplete"] += 1
+                else:
+                    st["complete"] += 1
+                    complete_roles += 1
+                dur = rep.get("duration_ms")
+                if isinstance(dur, (int, float)) and dur >= 0:
+                    st["durations"].append(dur)
+                    durations.append(dur)
+            if complete_roles >= 5:
+                all_five_complete += 1
+                bucket["all_five_complete"] += 1
+            if durations:
+                e2e_parallel_ms.append(max(durations))
+                e2e_total_ms.append(sum(durations))
+        specialists = {}
+        for ag, st in sorted(role_stats.items()):
+            durs = st["durations"]
+            specialists[ag] = {
+                "total": st["total"],
+                "complete": st["complete"],
+                "incomplete": st["incomplete"],
+                "completion_rate_pct": round(st["complete"] / max(1, st["total"]) * 100, 1),
+                "latency_avg_ms": round(sum(durs) / len(durs)) if durs else None,
+                "latency_p50_ms": _percentile(durs, 0.5),
+                "latency_p95_ms": _percentile(durs, 0.95),
+            }
+        rc_hits = readiness_cache["hits"]
+        rc_misses = readiness_cache["misses"]
+        return {
+            "total_decisions": total_decisions,
+            "all_five_complete": all_five_complete,
+            "all_five_completion_rate_pct": round(all_five_complete / max(1, total_decisions) * 100, 1),
+            "v222_split_utc": v222_split,
+            "decisions_by_era": split_stats,
+            "actions": actions,
+            "decision_latency_ms": {
+                "parallel_wall_avg_ms": round(sum(e2e_parallel_ms) / len(e2e_parallel_ms)) if e2e_parallel_ms else None,
+                "parallel_wall_p50_ms": _percentile(e2e_parallel_ms, 0.5),
+                "parallel_wall_p95_ms": _percentile(e2e_parallel_ms, 0.95),
+                "sum_specialist_avg_ms": round(sum(e2e_total_ms) / len(e2e_total_ms)) if e2e_total_ms else None,
+            },
+            "specialists": specialists,
+            "news_sources": news_sources_rows,
+            "news_matching": news_matching,
+            "readiness_cache": {
+                "hits": rc_hits,
+                "misses": rc_misses,
+                "hit_rate_pct": round(rc_hits / max(1, rc_hits + rc_misses) * 100, 1),
+                "ttl_seconds": READINESS_CACHE_TTL_SECONDS,
+            },
+        }
 
     @router.put("/ai-router")
     def save_router(config: RouterSettings, request: Request):
@@ -244,6 +407,7 @@ def engine_router(engine, providers, current_store, ai_router):
             conn.execute("INSERT OR REPLACE INTO settings VALUES('ai_router',?)", (config.model_dump_json(),))
             store.audit("ai_routing_settings_applied", {"mode": config.mode, "paid": config.paid_authorized,
                                                        "models": len(config.profiles)}, conn)
+        invalidate_readiness()
         return config
 
     @router.post("/ai-router/reset")
@@ -253,6 +417,7 @@ def engine_router(engine, providers, current_store, ai_router):
         with store.connect() as conn:
             conn.execute("DELETE FROM ai_router_circuits")
             store.audit("ai_router_circuits_reset", {}, conn)
+        invalidate_readiness()
         return {"reset": True}
 
     @router.post("/ai-router/test")

@@ -3,9 +3,17 @@ import re
 from dataclasses import dataclass, field
 
 _SUFFIX = {"limited", "ltd", "private", "pvt", "inc", "corp", "corporation", "company", "co"}
+_DESCRIPTIVE_SUFFIX = {
+    "industries", "industry", "services", "technologies", "technology", "systems",
+    "solutions", "enterprises", "holdings", "ventures", "products", "chemicals",
+    "chemical", "pharma", "pharmaceuticals", "steel", "power", "finance", "capital",
+    "motors", "infra", "infrastructure", "projects", "india", "ocean", "global",
+}
+_BSE_TITLE_CODE = re.compile(r"\((\d{6})\)")
 # Single-word names/tickers that are ordinary English; never match on these alone.
 STOPLIST = frozenset("""india indian bank banks power global national united first new star life general gold steel energy
-industries finance capital motors eternal apollo bharat world group sun page man time select max""".split())
+industries finance capital motors eternal apollo bharat world group sun page man time select max key take
+value core care best safe next fast open real plus more""".split())
 _TICKER_TOKENS = re.compile(r"[A-Z0-9](?:[A-Z0-9&\-]*[A-Z0-9])?")
 
 
@@ -18,6 +26,21 @@ def _stem(name: str) -> tuple[str, ...]:
     while len(tokens) > 1 and tokens[-1] in _SUFFIX:
         tokens.pop()
     return tuple(tokens)
+
+
+def _stem_variants(name: str) -> list[tuple[str, ...]]:
+    full = _stem(name)
+    if not full:
+        return []
+    variants = [full]
+    trimmed = list(full)
+    while len(trimmed) > 2 and trimmed[-1] in _DESCRIPTIVE_SUFFIX:
+        trimmed.pop()
+        if len(trimmed) >= 2:
+            v = tuple(trimmed)
+            if v not in variants:
+                variants.append(v)
+    return variants
 
 
 @dataclass
@@ -47,12 +70,12 @@ def build_index(listings: dict) -> MatchIndex:
         ticker = str(row.get("trading_symbol") or symbol.removeprefix("BSE:")).upper()
         if ticker.lower() not in STOPLIST:
             idx.tickers.setdefault(ticker, set()).add(isin)
-        stem = _stem(str(row.get("name") or ""))
-        if stem and not (len(stem) == 1 and (stem[0] in STOPLIST or len(stem[0]) < 3)):
-            entry = (stem, isin)
-            bucket = idx.stems.setdefault(stem[0], [])
-            if entry not in bucket:
-                bucket.append(entry)
+        for stem in _stem_variants(str(row.get("name") or "")):
+            if stem and not (len(stem) == 1 and (stem[0] in STOPLIST or len(stem[0]) < 3)):
+                entry = (stem, isin)
+                bucket = idx.stems.setdefault(stem[0], [])
+                if entry not in bucket:
+                    bucket.append(entry)
     return idx
 
 
@@ -74,4 +97,8 @@ def match(index: MatchIndex, title: str, extra: dict) -> list[tuple[str, str]]:
     code = (extra or {}).get("scrip_code")
     if code is not None and str(code) in index.bse:
         found.add(index.bse[str(code)])
+    else:
+        for m in _BSE_TITLE_CODE.findall(title):
+            if m in index.bse:
+                found.add(index.bse[m])
     return [(index.issuers[i][0], i) for i in sorted(found, key=lambda i: index.issuers[i][0])]

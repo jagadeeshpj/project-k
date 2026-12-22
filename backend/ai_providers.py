@@ -44,11 +44,62 @@ class ProviderConfig(BaseModel):
 
 
 class ProviderError(Exception):
-    def __init__(self, message, status=None, retry_after=None, *, scope=None):
+    def __init__(self, message, status=None, retry_after=None, *, scope=None, kind=None, code=None):
         super().__init__(message)
         self.status = status
         self.retry_after = retry_after
         self.scope = scope
+        self.kind = kind
+        self.code = code
+
+
+def _sanitize_error_text(value, limit=160):
+    if not value:
+        return ""
+    text = str(value).replace("\n", " ").replace("\r", " ").strip()
+    import re
+    text = re.sub(r"(?i)(bearer\s+|sk-|gsk_|AIza)[A-Za-z0-9_\-\.]{6,}", "[REDACTED]", text)
+    return text[:limit]
+
+
+def _extract_error_detail(response):
+    """Return (code, sanitized_message) from an OpenAI-compatible error JSON body."""
+    try:
+        payload = response.json()
+    except (ValueError, TypeError):
+        return None, ""
+    if not isinstance(payload, dict):
+        return None, ""
+    err = payload.get("error")
+    if isinstance(err, dict):
+        code = err.get("code") or err.get("type")
+        msg = _sanitize_error_text(err.get("message"))
+        return (str(code)[:64] if code else None), msg
+    if isinstance(err, str):
+        return None, _sanitize_error_text(err)
+    return None, ""
+
+
+def _classify_provider_error(status, code=None, message=""):
+    code_l = (code or "").lower()
+    msg_l = (message or "").lower()
+    if status in (401, 403):
+        return "auth"
+    if status == 402:
+        return "billing"
+    if status == 404:
+        return "not_found"
+    if status == 429:
+        return "rate_limit"
+    if status == 422:
+        return "invalid_schema"
+    if status == 400:
+        if "json_validate_failed" in code_l or "failed to validate json" in msg_l or "json_validate" in msg_l:
+            return "invalid_schema"
+        return "invalid_request"
+    if status is not None and status >= 500:
+        return "transient"
+    return "unknown"
 
 
 def retry_seconds(value):
@@ -143,6 +194,7 @@ class Providers:
                 message = {401: "Provider rejected its saved credential", 403: "Provider denied access to the requested API",
                            404: "Provider could not find this model or endpoint", 429: "Provider rate limit reached"}
                 scope = None
+                err_code, err_detail = _extract_error_detail(response)
                 retry = retry_seconds(response.headers.get("Retry-After"))
                 if name == "gemini" and status in (400, 429):
                     try:
@@ -160,15 +212,29 @@ class Providers:
                                 retry = max(1, int(float(candidate)))
                     except (ValueError, TypeError, AttributeError, OverflowError):
                         pass
-                raise ProviderError(message.get(status, f"Provider returned HTTP {status}"), status, retry, scope=scope)
+                kind = _classify_provider_error(status, err_code, err_detail)
+                text = message.get(status, f"Provider returned HTTP {status}")
+                if status == 400 and (err_code or err_detail):
+                    suffix_parts = [p for p in (err_code, err_detail) if p]
+                    text = f"{text}: {' - '.join(suffix_parts)}"
+                raise ProviderError(text, status, retry, scope=scope, kind=kind, code=err_code)
             data = response.json()
             if not isinstance(data, dict):
                 raise ValueError
+            if isinstance(data.get("error"), dict) and not data.get("choices") and not data.get("content") and not data.get("message"):
+                err = data["error"]
+                raw_code = err.get("code")
+                err_status = raw_code if isinstance(raw_code, int) and 400 <= raw_code < 600 else 502
+                err_msg = _sanitize_error_text(err.get("message")) or "Provider returned an error envelope"
+                err_kind = _classify_provider_error(err_status, str(raw_code) if raw_code else None, err_msg)
+                raise ProviderError(err_msg, err_status, scope="model" if err_status != 429 else None, kind=err_kind,
+                                    code=str(raw_code)[:64] if raw_code else None)
             self.health[name] = {"status": "OK", "last_success": datetime.now(UTC).isoformat(),
                                  "latency_ms": round((perf_counter() - before) * 1000), "last_error": None}
             return data
         except (httpx2.HTTPError, TimeoutError, ValueError, ProviderError) as error:
-            safe = error if isinstance(error, ProviderError) else ProviderError("Provider unavailable or invalid response", scope="provider")
+            safe = error if isinstance(error, ProviderError) else ProviderError(
+                "Provider unavailable or invalid response", scope="provider", kind="transient")
             prior = self.health.get(name, {})
             self.health[name] = {**prior, "status": "ERROR", "last_error": str(safe)}
             raise safe from None
@@ -363,7 +429,23 @@ class Providers:
             options["on_dispatch"] = record_dispatch
         try:
             data = await self.request(name, config, path, body, **options)
-        except (ProviderError, asyncio.CancelledError):
+        except ProviderError as error:
+            used_groq_schema = (
+                name == "groq"
+                and isinstance(body.get("response_format"), dict)
+                and body["response_format"].get("type") == "json_schema"
+            )
+            if used_groq_schema and error.kind == "invalid_schema":
+                fallback_body = {**body, "response_format": {"type": "json_object"}}
+                try:
+                    data = await self.request(name, config, path, fallback_body, **options)
+                except (ProviderError, asyncio.CancelledError):
+                    self.finish_request(store, request_id, "FAILED_OR_INTERRUPTED", before, research=research)
+                    raise
+            else:
+                self.finish_request(store, request_id, "FAILED_OR_INTERRUPTED", before, research=research)
+                raise
+        except asyncio.CancelledError:
             self.finish_request(store, request_id, "FAILED_OR_INTERRUPTED", before, research=research)
             raise
         try:
@@ -375,13 +457,35 @@ class Providers:
                 answer = "".join(item["text"] for item in data["content"] if item.get("type") == "text")
                 inbound, outbound = usage.get("input_tokens"), usage.get("output_tokens")
             else:
-                answer = data["choices"][0]["message"]["content"]
+                choice = data["choices"][0]
+                message = choice["message"]
+                raw_content = message.get("content")
+                if isinstance(raw_content, list):
+                    answer = "".join(
+                        part.get("text", "") for part in raw_content
+                        if isinstance(part, dict) and part.get("type") in (None, "text") and isinstance(part.get("text"), str)
+                    )
+                else:
+                    answer = raw_content
                 inbound, outbound = usage.get("prompt_tokens"), usage.get("completion_tokens")
+                if (answer is None or (isinstance(answer, str) and not answer.strip())):
+                    finish_reason = choice.get("finish_reason")
+                    comp_details = usage.get("completion_tokens_details") or {}
+                    reasoning_tokens = comp_details.get("reasoning_tokens") if isinstance(comp_details, dict) else 0
+                    has_reasoning = bool(message.get("reasoning") or message.get("reasoning_content") or (reasoning_tokens and reasoning_tokens > 0))
+                    if finish_reason == "length" and has_reasoning:
+                        self.finish_request(store, request_id, "INVALID_RESPONSE", before, research=research)
+                        raise ProviderError(
+                            "Reasoning output exhausted max_tokens before producing content",
+                            422, scope="model", kind="reasoning_truncated",
+                        )
             if not isinstance(answer, str):
                 raise ValueError
+        except ProviderError:
+            raise
         except (KeyError, ValueError, IndexError, TypeError, AttributeError):
             self.finish_request(store, request_id, "INVALID_RESPONSE", before, research=research)
-            raise ProviderError("Invalid provider response shape") from None
+            raise ProviderError("Invalid provider response shape", 502, scope="model", kind="invalid_response") from None
         if isinstance(inbound, int) and isinstance(outbound, int) and min(inbound, outbound) >= 0:
             cost = (config.input_usd_per_million * inbound + config.output_usd_per_million * outbound) / 1_000_000
             with store.connect() as conn:

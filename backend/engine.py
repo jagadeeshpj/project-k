@@ -150,7 +150,7 @@ def local_evidence_required(config, role, *, independent=False):
     if independent and config.research_cloud_backup:
         return False
     return not config.allow_cloud_market_evidence or (
-        role in {"News", "Critical Review"} and not (independent and config.allow_cloud_research_review)
+        role in {"News", "Critical Review"} and not config.allow_cloud_research_review
     )
 
 
@@ -441,6 +441,12 @@ class Engine:
                 backup = bool(research_id and policy.research_cloud_backup)
                 local_required = local_evidence_required(policy, role, independent=bool(research_id))
                 projection = research_backup_bundle(bundle) if backup else cloud_bundle(bundle) if not local_required else None
+                heads = (allowed.get("news", {}).get("headlines") or {}).get("items") or []
+                if projection is not None and role == "News" and not local_required and heads:
+                    # D1/Security: cloud sees publisher domain, date, class and category only, never titles
+                    projection["evidence"].setdefault("news", {"documents": []})["headlines"] = [
+                        {"publisher_domain": urlsplit(str(h.get("link") or "")).hostname or "", "date": datetime.fromtimestamp(h["published_at"], UTC).date().isoformat() if h.get("published_at") else "",
+                         "item_class": h.get("item_class"), "category": h.get("category")} for h in heads]
                 scope = {"research_id": research_id} if research_id else {"session_id": session_id}
                 reason = None
                 if not policy.allow_cloud_market_evidence and not backup:
@@ -451,12 +457,6 @@ class Engine:
                     reason = "Required evidence is available only in the local projection."
                 elif role == "News":
                     projection["evidence"]["news"]["limitations"] = "Publisher and publication dates only. Use HOLD or REJECT when news content is unavailable."
-                heads = (allowed.get("news", {}).get("headlines") or {}).get("items") or []
-                if projection and role == "News" and heads:
-                    # D1/Security: cloud sees publisher domain, date, class and category only, never titles
-                    projection["evidence"].setdefault("news", {"documents": []})["headlines"] = [
-                        {"publisher_domain": urlsplit(str(h.get("link") or "")).hostname or "", "date": datetime.fromtimestamp(h["published_at"], UTC).date().isoformat() if h.get("published_at") else "",
-                         "item_class": h.get("item_class"), "category": h.get("category")} for h in heads]
                 if projection and role == "Critical Review" and bundle.get("contradictions"):
                     projection["unresolved_disagreement"] = True
 
@@ -474,7 +474,7 @@ class Engine:
                                                        external=projection, external_validator=validate_projected if projection else None,
                                                        prefer_local=backup, output_schema=review_schema(available, base=base),
                                                        external_output_schema=review_schema(projection["evidence"], may_approve, base) if projection else None,
-                                                       max_tokens=(260 if session_id else 320) + (min(240, 60 * flag_count) if critical else 0),
+                                                       max_tokens=((420 if critical else 260) if session_id else 320) + (min(240, 60 * flag_count) if critical else 0),
                                                        **scope)
             else:
                 async with asyncio.timeout(timeout):
