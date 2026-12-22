@@ -292,22 +292,191 @@ class PriorityCandidateQueue:
         return len(self._latest)
 
 
+class BarAggregator:
+    """Strictly separates forming candles from closed bars (emits only on bucket rollover)."""
+
+    __slots__ = ("interval_seconds", "_open_bars")
+
+    def __init__(self, interval_seconds: int = 60) -> None:
+        self.interval_seconds = max(1, int(interval_seconds))
+        self._open_bars: dict[str, list] = {}  # symbol -> [bucket, open, high, low, close, start_vol, last_vol]
+
+    def update_tick(self, symbol: str, price: float, trade_time: float, volume: float | None = None) -> tuple | None:
+        """Update forming bar; returns closed (high, low, close, bar_vol) ONLY when a new bucket starts."""
+        if not (math.isfinite(price) and price > 0 and trade_time > 0):
+            return None
+        bucket = int(trade_time // self.interval_seconds)
+        vol = float(volume) if isinstance(volume, (int, float)) and volume >= 0 else 0.0
+        cur = self._open_bars.get(symbol)
+        if cur is None:
+            self._open_bars[symbol] = [bucket, price, price, price, price, vol, vol]
+            return None
+        if bucket < cur[0]:
+            return None
+        if bucket == cur[0]:
+            if price > cur[2]:
+                cur[2] = price
+            if price < cur[3]:
+                cur[3] = price
+            cur[4] = price
+            if vol > cur[6]:
+                cur[6] = vol
+            return None
+        # Bucket rolled over -> previous bar is now CLOSED
+        closed = (cur[2], cur[3], cur[4], max(0.0, cur[6] - cur[5]))
+        self._open_bars[symbol] = [bucket, price, price, price, price, cur[6], max(cur[6], vol)]
+        return closed
+
+
+@dataclass(slots=True)
+class ProtectedPosition:
+    symbol: str
+    qty: int
+    entry_price: float
+    stop_loss: float
+    target: float | None = None
+    trailing_pct: float | None = None
+    high_water: float = 0.0
+    max_loss_rupees: float | None = None
+    max_spread_pct: float = 1.5
+    stale_seconds: float = 15.0
+
+
+class PositionProtectionMonitor:
+    """High-priority advisory protection monitor driven directly by live ticks (0 ms research wait).
+
+    Never places or executes orders; emits deterministic protection alerts preserving manual confirmation.
+    """
+
+    def __init__(self) -> None:
+        self.positions: dict[str, ProtectedPosition] = {}
+
+    def register(self, pos: ProtectedPosition) -> None:
+        if pos.high_water <= 0:
+            pos.high_water = pos.entry_price
+        self.positions[pos.symbol] = pos
+
+    def remove(self, symbol: str) -> None:
+        self.positions.pop(symbol, None)
+
+    def check_tick(self, symbol: str, price: float, trade_time: float, *,
+                   now: float | None = None, bid: float | None = None, ask: float | None = None) -> list[str]:
+        pos = self.positions.get(symbol)
+        if pos is None:
+            return []
+        ts = time() if now is None else now
+        alerts = []
+        if trade_time <= 0 or ts - trade_time > pos.stale_seconds:
+            alerts.append("STALE_FEED")
+        if price > pos.high_water:
+            pos.high_water = price
+        effective_stop = pos.stop_loss
+        if pos.trailing_pct is not None and pos.trailing_pct > 0:
+            trail = pos.high_water * (1.0 - pos.trailing_pct / 100.0)
+            if trail > effective_stop:
+                effective_stop = trail
+        if price <= effective_stop:
+            alerts.append("STOP_LOSS_HIT")
+        if pos.target is not None and price >= pos.target:
+            alerts.append("TARGET_HIT")
+        if pos.max_loss_rupees is not None and (pos.entry_price - price) * pos.qty >= pos.max_loss_rupees:
+            alerts.append("MAX_LOSS_BREACHED")
+        if bid and ask and bid > 0 and ask >= bid:
+            spread_pct = (ask - bid) / bid * 100.0
+            if spread_pct > pos.max_spread_pct:
+                alerts.append("ABNORMAL_SPREAD")
+        return alerts
+
+
+def deterministic_five_review(symbol: str, evidence: dict, cache: VersionedEvidenceCache | None = None,
+                              *, data_version: str = "v1") -> dict:
+    """Zero-LLM deterministic 5-module evaluator (Momentum, News, Fundamental Research, Quantitative, Critical Review).
+
+    Fails closed (INCOMPLETE / HOLD) on missing or stale evidence. Never bypasses Risk Guardian or consensus.
+    """
+    required = {
+        "Momentum": "market",
+        "News": "news",
+        "Fundamental Research": "fundamental",
+        "Quantitative": "market",
+        "Critical Review": "market",
+    }
+    reports = {}
+    missing = []
+    for role, req_key in required.items():
+        def _eval(r=role, rk=req_key):
+            block = evidence.get(rk)
+            if not block or (isinstance(block, dict) and block.get("data_state") in {"MISSING", "STALE"}):
+                return {"agent": r, "decision": "INCOMPLETE", "reason": f"Missing or stale {rk} evidence", "objections_checked": [], "unresolved_risks": [f"missing_{rk}"]}
+            if r == "Momentum":
+                ret = float(block.get("return_pct") or 0.0)
+                rvol = float(block.get("relative_volume") or 0.0)
+                dec = "APPROVE" if ret > 0 and rvol >= 1.2 else "HOLD"
+                return {"agent": r, "decision": dec, "reason": f"ret={ret}, rvol={rvol}"}
+            if r == "News":
+                if block.get("material_adverse"):
+                    return {"agent": r, "decision": "REJECT", "reason": "Material adverse news"}
+                if block.get("has_verified_article"):
+                    return {"agent": r, "decision": "APPROVE", "reason": "Verified positive/clear news"}
+                return {"agent": r, "decision": "INCOMPLETE", "reason": "No verified instrument articles"}
+            if r == "Fundamental Research":
+                if block.get("data_state") == "FRESH":
+                    return {"agent": r, "decision": "APPROVE", "reason": "Fresh fundamentals verified"}
+                return {"agent": r, "decision": "HOLD", "reason": "Fundamentals incomplete"}
+            if r == "Quantitative":
+                vol = float(block.get("volatility_pct") or 0.0)
+                dec = "APPROVE" if 0.0 < vol <= 6.0 else "HOLD"
+                return {"agent": r, "decision": dec, "reason": f"vol={vol}"}
+            # Critical Review: stricter-only structured checks
+            checked = ["freshness_check", "evidence_completeness_check"]
+            unresolved = [k for k in ("market", "news", "fundamental") if not evidence.get(k) or (isinstance(evidence.get(k), dict) and evidence[k].get("data_state") in {"MISSING", "STALE"})]
+            dec = "APPROVE" if not unresolved else "HOLD"
+            return {"agent": r, "decision": dec, "reason": "Deterministic risk check", "objections_checked": checked, "unresolved_risks": unresolved}
+
+        if cache is not None:
+            ck = (symbol, f"det_{role}", "fast", "deterministic", data_version, "v1", "default")
+            hit = cache.get(ck)
+            if hit is not None:
+                rep = hit.value
+            else:
+                rep = _eval()
+                cache.put(ck, rep, ttl_seconds=10.0, source="deterministic", data_version=data_version)
+        else:
+            rep = _eval()
+        reports[role] = rep
+        if rep["decision"] == "INCOMPLETE":
+            missing.append(role)
+
+    approved = (
+        len(reports) == 5
+        and not missing
+        and all(rep["decision"] == "APPROVE" for rep in reports.values())
+        and bool(reports["Critical Review"].get("objections_checked"))
+        and not reports["Critical Review"].get("unresolved_risks")
+    )
+    action = "BUY_ELIGIBLE" if approved else ("INCOMPLETE" if missing else "HOLD")
+    return {"symbol": symbol, "action": action, "reports": reports, "missing": missing}
+
+
 class FastPathEngine:
     """Zero-blocking orchestrator wired to UpstoxMarket.tick_listeners.
 
     Strictly separates:
     - on_tick(symbol, snap): updates InstrumentState + pushes changed candidates to PriorityCandidateQueue
-      and invalidates ONLY live_quote cache entries. Never updates closed-bar indicators.
+      and invalidates ONLY live_quote cache entries. Only invokes on_closed_bar() when BarAggregator rolls over.
     - on_closed_bar(symbol, high, low, close, volume): updates IncrementalIndicators in O(1)
       and invalidates bar_indicators cache entries. Never treats an incomplete candle as closed.
     """
 
-    def __init__(self, *, queue_maxlen: int = 500, tracer_maxlen: int = 2048) -> None:
+    def __init__(self, *, queue_maxlen: int = 500, tracer_maxlen: int = 2048, bar_seconds: int = 60) -> None:
         self.states: dict[str, InstrumentState] = {}
         self.indicators: dict[str, IncrementalIndicators] = {}
         self.cache = VersionedEvidenceCache()
         self.candidates = PriorityCandidateQueue(maxlen=queue_maxlen)
         self.tracer = MonotonicTracer(maxlen=tracer_maxlen)
+        self.bars = BarAggregator(interval_seconds=bar_seconds)
+        self.protection = PositionProtectionMonitor()
+        self.protection_alerts: deque = deque(maxlen=256)
         self.tick_events = 0
         self.bar_events = 0
 
@@ -341,6 +510,18 @@ class FastPathEngine:
         if status == "UPDATED":
             self.tick_events += 1
             self.cache.invalidate_instrument(symbol, "live_quote")
+            closed = self.bars.update_tick(symbol, price, trade_time, snap.get("volume"))
+            if closed is not None:
+                self.on_closed_bar(symbol, *closed)
+            if symbol in self.protection.positions:
+                depth = snap.get("depth") or ()
+                bid = depth[0][0] if depth else None
+                ask = depth[0][2] if depth else None
+                tp = self.tracer.start()
+                alerts = self.protection.check_tick(symbol, price, trade_time, now=received_at, bid=bid, ask=ask)
+                self.tracer.stop("protection", tp)
+                if alerts:
+                    self.protection_alerts.append((received_at, symbol, alerts))
             t1 = self.tracer.start()
             priority = abs(st.change_pct or 0.0)
             self.candidates.push(key, priority, trade_time, {"symbol": symbol, "price": price, "paise": st.ltp_paise})

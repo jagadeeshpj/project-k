@@ -148,3 +148,68 @@ def test_fast_path_engine_separates_tick_from_closed_bar_and_caches_evidence():
     assert calls["n"] == 1
     fp.detach(m)
 
+
+def test_bar_aggregator_emits_only_on_closed_bar():
+    from backend.fast_path import FastPathEngine
+
+    fp = FastPathEngine(bar_seconds=60)
+    # Two ticks in minute 1 -> bar is still forming, bar_events stays 0
+    fp.on_tick("INFY", {"instrument_key": "NSE_EQ|INE009A01021", "price": 100.0, "trade_time": 60.0, "received_at": 60.0, "volume": 100})
+    fp.on_tick("INFY", {"instrument_key": "NSE_EQ|INE009A01021", "price": 102.0, "trade_time": 110.0, "received_at": 110.0, "volume": 250})
+    assert fp.bar_events == 0
+    # Tick in minute 2 -> minute 1 bar closes and triggers IncrementalIndicators
+    fp.on_tick("INFY", {"instrument_key": "NSE_EQ|INE009A01021", "price": 101.0, "trade_time": 120.0, "received_at": 120.0, "volume": 300})
+    assert fp.bar_events == 1
+    assert fp.indicators["INFY"].count == 1
+    assert fp.indicators["INFY"].last_close == 102.0
+
+
+def test_position_protection_triggers_stop_trailing_spread_and_stale():
+    from backend.fast_path import FastPathEngine, ProtectedPosition
+
+    fp = FastPathEngine()
+    fp.protection.register(ProtectedPosition(
+        symbol="INFY", qty=10, entry_price=100.0, stop_loss=95.0, trailing_pct=5.0,
+        max_loss_rupees=40.0, max_spread_pct=1.0, stale_seconds=10.0,
+    ))
+    # New high sets trailing stop at 110 * 0.95 = 104.5
+    fp.on_tick("INFY", {"instrument_key": "NSE_EQ|INE009A01021", "price": 110.0, "trade_time": 200.0, "received_at": 200.0,
+                        "depth": ((109.9, 10, 110.1, 10),)})
+    assert not fp.protection_alerts
+    # Drop to 94.0 with wide spread and stale trade_time triggers all 4 alerts
+    fp.on_tick("INFY", {"instrument_key": "NSE_EQ|INE009A01021", "price": 94.0, "trade_time": 201.0, "received_at": 220.0,
+                        "depth": ((93.0, 10, 96.0, 10),)})
+    assert fp.protection_alerts
+    alerts = set(fp.protection_alerts[-1][2])
+    assert {"STOP_LOSS_HIT", "MAX_LOSS_BREACHED", "ABNORMAL_SPREAD", "STALE_FEED"} <= alerts
+
+
+def test_deterministic_five_review_passes_all_or_fails_closed():
+    from backend.fast_path import VersionedEvidenceCache, deterministic_five_review
+
+    cache = VersionedEvidenceCache()
+    # Missing news -> INCOMPLETE (fail closed!)
+    inc = deterministic_five_review("INFY", {
+        "market": {"data_state": "FRESH", "return_pct": 2.0, "relative_volume": 1.8, "volatility_pct": 2.1},
+        "fundamental": {"data_state": "FRESH"},
+    }, cache=cache, data_version="v1")
+    assert inc["action"] == "INCOMPLETE" and "News" in inc["missing"]
+
+    # All 5 fresh & valid -> BUY_ELIGIBLE with Critical Review checks populated
+    ok = deterministic_five_review("INFY", {
+        "market": {"data_state": "FRESH", "return_pct": 2.0, "relative_volume": 1.8, "volatility_pct": 2.1},
+        "news": {"data_state": "FRESH", "has_verified_article": True, "material_adverse": False},
+        "fundamental": {"data_state": "FRESH"},
+    }, cache=cache, data_version="v2")
+    assert ok["action"] == "BUY_ELIGIBLE"
+    assert ok["reports"]["Critical Review"]["objections_checked"]
+    assert ok["reports"]["Critical Review"]["unresolved_risks"] == []
+    # Adverse news -> HOLD (not BUY_ELIGIBLE)
+    adv = deterministic_five_review("INFY", {
+        "market": {"data_state": "FRESH", "return_pct": 2.0, "relative_volume": 1.8, "volatility_pct": 2.1},
+        "news": {"data_state": "FRESH", "has_verified_article": True, "material_adverse": True},
+        "fundamental": {"data_state": "FRESH"},
+    }, cache=cache, data_version="v3")
+    assert adv["action"] == "HOLD" and adv["reports"]["News"]["decision"] == "REJECT"
+
+

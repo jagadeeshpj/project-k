@@ -399,10 +399,27 @@ def company_findings(store, symbol):
 
 
 def board_router(market, current_store):
-    from backend.fast_path import VersionedEvidenceCache
+    from threading import Lock, Thread
+    from time import monotonic
 
     router = APIRouter(prefix="/api/opportunities")
-    cache = VersionedEvidenceCache()
+    swr_lock = Lock()
+    swr_cache: dict[tuple, tuple[float, float, dict]] = {}  # key -> (soft_exp, hard_exp, value)
+    in_flight: set[tuple] = set()
+    soft_ttl = 2.0
+    hard_ttl = 60.0
+
+    def _refresh(key, store, view, q_s, exchange, offset, limit, sector):
+        try:
+            fresh = board(store, market, view, q_s, exchange, offset, limit, sector)
+            now = monotonic()
+            with swr_lock:
+                swr_cache[key] = (now + soft_ttl, now + hard_ttl, fresh)
+        except Exception:
+            pass
+        finally:
+            with swr_lock:
+                in_flight.discard(key)
 
     @router.get("")
     def results(request: Request, view: BoardView = "preliminary", q: str = Query("", max_length=80),
@@ -410,12 +427,25 @@ def board_router(market, current_store):
                 limit: int = Query(30, ge=1, le=50), sector: str | None = Query(None, max_length=100)):
         localhost_settings(request)
         store = current_store()
-        key = (str(store.path), "opportunities", view, q.strip().upper(), exchange, offset, limit, sector or "")
-        hit = cache.get(key)
-        if hit is not None:
-            return hit.value
-        data = board(store, market, view, q.strip(), exchange, offset, limit, sector)
-        cache.put(key, data, ttl_seconds=2.0, source="market_board", data_version="v1")
+        q_s = q.strip()
+        key = (str(store.path), view, q_s.upper(), exchange, offset, limit, sector or "")
+        now = monotonic()
+        spawn = False
+        with swr_lock:
+            entry = swr_cache.get(key)
+            if entry is not None and now < entry[1]:
+                soft_exp, _hard_exp, val = entry
+                if now >= soft_exp and key not in in_flight:
+                    in_flight.add(key)
+                    spawn = True
+                if spawn:
+                    Thread(target=_refresh, args=(key, store, view, q_s, exchange, offset, limit, sector),
+                           daemon=True).start()
+                return val
+        data = board(store, market, view, q_s, exchange, offset, limit, sector)
+        now = monotonic()
+        with swr_lock:
+            swr_cache[key] = (now + soft_ttl, now + hard_ttl, data)
         return data
 
     @router.get("/company/{symbol}")
