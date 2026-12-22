@@ -329,6 +329,14 @@ class Engine:
         self.material_gate = MaterialChangeGate()
         self.hybrid_cache = VersionedEvidenceCache()
         self._synthesize_hybrid = synthesize_hybrid
+        from backend.split_key_router import SplitKeyRoleRouter
+        self.split_key_router = SplitKeyRoleRouter()
+
+    def main_brain_route(self, store=None):
+        return self.split_key_router.select_route("MAIN_BRAIN", store)
+
+    def specialist_route(self, role: str, store=None):
+        return self.split_key_router.select_route(role, store)
 
     def should_refresh_ai(self, symbol, *, price, rvol=0.0, news_hash="", bar_regime="", position_risk=False, evidence_expired=False):
         return self.material_gate.should_research(

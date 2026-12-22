@@ -212,9 +212,14 @@ def engine_router(engine, providers, current_store, ai_router):
             creds,
         )
         now_m = monotonic()
+        from backend.split_key_router import SplitKeyRoleRouter
+        split_status = SplitKeyRoleRouter().status(store)
         if readiness_cache["key"] == cache_key and now_m < readiness_cache["expires"] and readiness_cache["payload"] is not None:
             readiness_cache["hits"] += 1
-            return JSONResponse(readiness_cache["payload"], headers={"Cache-Control": "no-store"})
+            cached = {**readiness_cache["payload"], "paid_budget_locked": split_status["paid_budget_locked"],
+                      "shared_key_warning": split_status["shared_key_warning"],
+                      "split_key_routing": split_status}
+            return JSONResponse(cached, headers={"Cache-Control": "no-store"})
         readiness_cache["misses"] += 1
 
         installed = set()
@@ -275,7 +280,10 @@ def engine_router(engine, providers, current_store, ai_router):
                       "All specialists have a configured route. Each run still checks evidence and provider responses.")
         payload = {"eligible_models": len(eligible), "registered_models": len(config.profiles),
                    "can_run_full_research": bool(eligible) and not blocked, "agents_blocked": blocked,
-                   "suggestion": suggestion, "local_inference_available": local, "ollama_reachable": reachable}
+                   "suggestion": suggestion, "local_inference_available": local, "ollama_reachable": reachable,
+                   "paid_budget_locked": split_status["paid_budget_locked"],
+                   "shared_key_warning": split_status["shared_key_warning"],
+                   "split_key_routing": split_status}
         readiness_cache["key"] = cache_key
         readiness_cache["expires"] = now_m + READINESS_CACHE_TTL_SECONDS
         readiness_cache["payload"] = payload

@@ -656,6 +656,19 @@ async function paintResearchHealth() {
         `Mode: ${hy?.ai_execution_mode || "HYBRID"} · Ticks: ${fp?.tick_events ?? 0} · Closed bars: ${fp?.bar_events ?? 0} · ` +
         `${latTxt} · Cache hit: ${fp?.cache?.hit_rate_pct ?? 0}% · Protection alerts: ${alertCount}`));
     }
+    const sk = hy?.split_key_routing || r?.split_key_routing;
+    if (sk) {
+      const mbLabel = sk.main_brain_tier === "paid_tier_1" ? "Paid Tier 1"
+        : sk.main_brain_tier === "free" ? "Free Tier" : "Deterministic";
+      const spLabel = sk.specialists_tier === "free_tier" ? "Free Tier"
+        : sk.specialists_tier === "paid_allowed" ? "Paid Allowed" : "Deterministic";
+      const lockTxt = sk.paid_budget_locked ? " · BUDGET LOCKED" : "";
+      const sharedTxt = sk.shared_key_warning ? " · SHARED KEY WARNING" : "";
+      rows.push(h("p", { class: "mission-note", "data-testid": "home-split-key-routing" },
+        `Main Brain: ${mbLabel} · Specialists: ${spLabel} · ` +
+        `Paid spend: ₹${Number(sk.paid_daily_inr || 0).toFixed(2)}/₹${sk.paid_daily_cap_inr ?? 45} daily · ` +
+        `₹${Number(sk.paid_monthly_inr || 0).toFixed(2)}/₹${sk.paid_monthly_cap_inr ?? 800} monthly${lockTxt}${sharedTxt}`));
+    }
     if (noComplex) {
       rows.unshift(h("p", { class: "mission-note", "data-testid": "no-complex-route-warning" },
         "No complex route available: Fundamental Research / Critical Review cannot fall back to non-complex models without approval."));

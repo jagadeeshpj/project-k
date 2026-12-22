@@ -406,8 +406,10 @@ def fast_path_status(request: Request):
 def hybrid_status(request: Request):
     localhost_settings(request)
     from backend.hybrid_v3 import AIExecutionMode, MAX_FULL_COMBINED, MAX_LTPC_COMBINED
+    from backend.split_key_router import SplitKeyRoleRouter
     env_flag = os.environ.get("NEXUS_LLM_ENABLED")
     mode = AIExecutionMode.DETERMINISTIC.value if (env_flag or "").strip().lower() in {"0", "false", "no"} else AIExecutionMode.HYBRID.value
+    split_status = SplitKeyRoleRouter().status(store)
     return {
         "ai_execution_mode": mode,
         "read_only_upstox": True,
@@ -416,6 +418,9 @@ def hybrid_status(request: Request):
         "fast_path": {"instruments": len(fast_path.states), "indicator_series": len(fast_path.indicators),
                       "protected_positions": len(fast_path.protection.positions)},
         "outcomes": outcome_ledger.summary(),
+        "paid_budget_locked": split_status["paid_budget_locked"],
+        "shared_key_warning": split_status["shared_key_warning"],
+        "split_key_routing": split_status,
     }
 
 @app.get("/api/dashboard")
