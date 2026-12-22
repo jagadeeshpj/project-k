@@ -20,9 +20,9 @@ try {
   const log = collectConsole(page);
   let newsCalls = 0;
   page.on("request", r => { if (r.url().includes("/api/news/activity")) newsCalls++; });
-  // Mission
-  await page.goto(url + "/#mission");
-  const news = page.locator("#ws-mission .news-box");
+  // Home (consolidates Mission Control)
+  await page.goto(url + "/#home");
+  const news = page.locator("#ws-home .news-box");
   await news.locator(".news-list li").first().waitFor();
   const mt = await news.innerText();
   assert.match(mt, /Confirmed critical 1/);
@@ -33,12 +33,12 @@ try {
   await assertNoOverflow(page);
   await page.setViewportSize(VIEWPORTS["1920x1080"]); await assertNoOverflow(page);
   await page.setViewportSize(VIEWPORTS["1366x768"]);
-  // Decision detail: news influence
+  // Decision detail: news influence (XSS-safe text rendering, no unsafe hrefs)
   await page.goto(url + "/#decisions");
-  const ws = page.locator("#ws-decisions");
-  await ws.locator(".dc-table tbody tr").first().locator("button").click();
-  await ws.getByText("News influence").first().waitFor();
-  const box = ws.locator(".dc-sec", { has: page.getByRole("heading", { name: "News influence" }) });
+  const ws = page.locator("#ws-activity");
+  await ws.locator("tbody tr.act-row").first().locator("button.act-link").click();
+  await ws.getByText("Five Specialist Reviews").first().waitFor();
+  const box = ws.locator(".act-sec", { has: page.getByRole("heading", { name: "News influence" }) });
   await box.getByText("Items given to the News specialist").waitFor();
   await box.locator("li").first().waitFor();
   const dt = await box.innerText();
@@ -50,9 +50,9 @@ try {
   assert.equal(await ws.locator("a[href^='javascript:']").count(), 0, "unsafe link not rendered");
   await ws.locator(".gp-news").waitFor();
   assert.match(await ws.locator(".gp-news").innerText(), /CONFIRMED CRITICAL/);
-  // Holds sub-view
+  // Holds & Blocks filter
   await page.goto(url + "/#decisions/holds");
-  await ws.getByText("News risks (confirmed").waitFor();
+  await ws.getByText("News Risks (Confirmed").waitFor();
   await ws.locator(".gp-news tbody tr").first().waitFor();
   const ht = await ws.innerText();
   for (const t of ["CONFIRMED CRITICAL", "SERIOUS, UNVERIFIED", "sources unreachable", "daily review", "exchange filing", "credible media"]) assert.ok(ht.includes(t), `holds show ${t}`);

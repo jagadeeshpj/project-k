@@ -16,10 +16,17 @@ try {
   const url = await startServer({ port: 8775, db });
   // Seed fresh investor-gate PASS verdicts exactly as tests/gate_helpers.seed_pass does, then buy through the real API.
   const symbols = ["INFY", "HDFCBANK", "ICICIBANK"];
-  execFileSync(py, ["-I", "-c", `import sys;sys.path[:0]=[r'${root}',r'${root}/tests']
-from backend.core import Store
+  execFileSync(py, ["-I", "-c", `import sys,time;sys.path[:0]=[r'${root}',r'${root}/tests']
+from backend.core import INSTRUMENTS, Store
+from backend.daily_loss import ist_day
 from gate_helpers import seed_pass
+now=int(time.time())
+day=ist_day(now)
 s=Store(r'${db}')
+with s.connect() as c:
+    for x in ${JSON.stringify(symbols)}:
+        p=float(INSTRUMENTS[x]["price"])
+        c.execute("INSERT OR REPLACE INTO candle_cache_bars(instrument_key,interval,time,trade_date,open,high,low,close,volume) VALUES(?,?,?,?,?,?,?,?,?)",(x,"1d",now,day,p,p,p,p,100000))
 [seed_pass(s,x) for x in ${JSON.stringify(symbols)}]`], { cwd: root });
   for (const symbol of symbols) {
     const r = await fetch(url + "/api/orders", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ symbol, side: "BUY", quantity: 1 }) });
@@ -32,46 +39,43 @@ s=Store(r'${db}')
   browser = await chromium.launch({ channel: "msedge" });
   const page = await browser.newPage({ viewport: VIEWPORTS["1366x768"] });
   const log = collectConsole(page);
-  await page.goto(url + "/#guardian");
-  const ws = page.locator("#ws-guardian");
-  // paper
+  await page.goto(url + "/#portfolio/positions");
+  const ws = page.locator("#ws-portfolio");
+  // paper positions
   await ws.locator("table.ws-table tbody tr").nth(2).waitFor();
   assert.equal(await ws.locator("table.ws-table tbody tr").count(), 3);
   const text = await ws.innerText();
   for (const s of symbols) assert.ok(text.includes(s), `${s} row`);
-  assert.ok(text.includes("PAPER MODE") && text.includes("Concentration by sector"));
-  assert.ok(await ws.locator('a[href="#terminal"]').count() >= 3, "terminal links");
-  await ws.locator(".g-sym", { hasText: "INFY" }).click();
-  await ws.locator(".g-gate").waitFor();
-  assert.ok((await ws.locator(".g-detail").innerText()).includes("INFY"));
+  assert.ok(text.includes("PAPER MODE"));
+  await ws.locator(".pf-sym", { hasText: "INFY" }).click();
+  await ws.locator(".gp").waitFor();
+  assert.ok((await ws.innerText()).includes("INFY"));
   for (const size of ["1366x768", "1920x1080"]) { await page.setViewportSize(VIEWPORTS[size]); await assertNoOverflow(page); await shot(page, "accel", "l5", "paper", size); }
-  // real
+  // overview (sector concentration + risk limits + collapsed read-only broker snapshot)
   await page.setViewportSize(VIEWPORTS["1366x768"]);
-  await ws.locator('.ws-tabs a[href="#guardian/real"]').click();
-  await ws.locator("text=Long-term compounder").waitFor();
-  assert.ok((await ws.innerText()).includes("read-only") || (await ws.innerText()).includes("Read-only"));
-  assert.equal(await ws.locator("button:not(.g-sym)").count(), 0, "real view has no action buttons");
+  await page.goto(url + "/#portfolio/real");
+  await ws.locator("#pf-broker-details[open]").waitFor();
+  await ws.locator("text=No recorded real holdings.").or(ws.locator("text=TCS")).first().waitFor();
+  assert.ok((await ws.innerText()).includes("READ-ONLY"));
+  assert.ok((await ws.innerText()).includes("Concentration by sector"));
+  assert.ok((await ws.innerText()).includes("Per-trade buy cap"));
+  assert.ok((await ws.innerText()).includes("Gross exposure"));
   for (const size of ["1366x768", "1920x1080"]) { await page.setViewportSize(VIEWPORTS[size]); await assertNoOverflow(page); await shot(page, "accel", "l5", "real", size); }
-  // rotation: backend refusal text is shown verbatim
+  // rotation: backend refusal text is shown verbatim inside collapsed Rotation Intelligence
   await page.setViewportSize(VIEWPORTS["1366x768"]);
-  await ws.locator('.ws-tabs a[href="#guardian/rotation"]').click();
-  await ws.locator("#g-rot-rep").waitFor();
-  await ws.locator("#g-rot-rep").fill("TCS");
-  await ws.locator("#g-rot-ok").check();
-  await ws.locator('button[type="submit"]').click();
-  await ws.locator(".g-result.refused").waitFor();
-  const refusal = await ws.locator(".g-result.refused").innerText();
+  await page.goto(url + "/#portfolio/rotation");
+  await ws.locator("#pf-rotation-details[open]").waitFor();
+  await ws.locator('#pf-rotation-details input[type="text"]').waitFor();
+  await ws.locator('#pf-rotation-details input[type="text"]').fill("TCS");
+  await ws.locator('#pf-rotation-details input[type="checkbox"]').check();
+  await ws.locator('#pf-rotation-details button[type="submit"]').click();
+  await ws.locator(".pf-result.refused").waitFor();
+  const refusal = await ws.locator(".pf-result.refused").innerText();
   assert.ok(refusal.includes("Rotation requires an authorized real-data paper session"), refusal);
   for (const size of ["1366x768", "1920x1080"]) { await page.setViewportSize(VIEWPORTS[size]); await assertNoOverflow(page); await shot(page, "accel", "l5", "rotation", size); }
-  // risk
-  await page.setViewportSize(VIEWPORTS["1366x768"]);
-  await ws.locator('.ws-tabs a[href="#guardian/risk"]').click();
-  await ws.locator("text=Per-trade buy cap").waitFor();
-  assert.ok((await ws.innerText()).includes("Gross exposure"));
-  for (const size of ["1366x768", "1920x1080"]) { await page.setViewportSize(VIEWPORTS[size]); await assertNoOverflow(page); await shot(page, "accel", "l5", "risk", size); }
   // polling stops when hidden
   await page.evaluate(() => { location.hash = "#mission"; });
-  await page.waitForFunction(() => window.NexusStore?.getWorkspace() === "mission");
+  await page.waitForFunction(() => window.NexusStore?.getWorkspace() === "home");
   let calls = 0;
   page.on("request", (q) => { if (q.url().includes("/api/guardian/")) calls++; });
   await page.waitForTimeout(1500);

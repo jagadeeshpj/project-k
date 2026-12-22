@@ -1,0 +1,41 @@
+/* Order Flow Intelligence workspace (#order-flow). Tokens only. */
+#ws-order-flow .of-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--gap); }
+#ws-order-flow .of-head h1 { margin: 0; font-size: 16px; font-family: var(--font-fig); letter-spacing: .03em; }
+#ws-order-flow .of-disclaimer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 7px 10px; border: 1px dashed var(--warn); background: var(--warn-tint); border-radius: var(--radius-sm); font-size: 12px; color: var(--text); }
+#ws-order-flow .of-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--gap); }
+#ws-order-flow .of-toolbar select, #ws-order-flow .of-toolbar input { background: var(--panel); color: var(--text); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); padding: 0 8px; font: 500 12px var(--font-ui); }
+#ws-order-flow .of-btn { background: var(--raised); color: var(--text); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); padding: 0 12px; font: 600 12px var(--font-ui); cursor: pointer; min-height: var(--control-h); }
+#ws-order-flow .of-btn:hover:not(:disabled) { background: var(--hover); border-color: var(--accent); }
+#ws-order-flow .of-btn.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+#ws-order-flow .of-btn.active { background: var(--accent-tint); color: var(--accent); border-color: var(--accent); }
+#ws-order-flow .of-pills { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+#ws-order-flow .of-stack { display: grid; gap: var(--gap); min-width: 0; }
+#ws-order-flow .of-split { display: grid; gap: var(--gap); grid-template-columns: minmax(0, 1fr); align-items: start; }
+@media (min-width: 1720px) { #ws-order-flow .of-split { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+#ws-order-flow .of-meter-wrap { display: inline-flex; flex-direction: column; align-items: flex-end; gap: 2px; min-width: 50px; }
+#ws-order-flow .of-meter { display: block; width: 50px; height: 4px; border-radius: 99px; background: var(--raised); overflow: hidden; }
+#ws-order-flow .of-meter b { display: block; height: 100%; background: var(--control); }
+#ws-order-flow .of-meter b.pos { background: var(--pos); }
+#ws-order-flow .of-meter b.neg { background: var(--neg); }
+#ws-order-flow .of-meter b.info { background: var(--accent); }
+#ws-order-flow .of-pos { color: var(--pos); }
+#ws-order-flow .of-neg { color: var(--neg); }
+#ws-order-flow .of-muted { color: var(--muted); font-size: 11px; }
+#ws-order-flow .of-link { background: none; border: 0; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; padding: 0; text-decoration: none; }
+#ws-order-flow .of-link:hover { text-decoration: underline; }
+#ws-order-flow .of-acts { display: inline-flex; gap: 8px; align-items: center; white-space: nowrap; }
+#ws-order-flow .of-alerts { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+#ws-order-flow .of-alert { display: grid; gap: 3px; padding: 8px 10px; border: 1px solid var(--line); border-inline-start: 3px solid var(--accent); border-radius: var(--radius-sm); background: var(--bg); font-size: 12px; }
+#ws-order-flow .of-alert.bull { border-inline-start-color: var(--pos); }
+#ws-order-flow .of-alert.bear { border-inline-start-color: var(--neg); }
+#ws-order-flow .of-alert.acked { opacity: .62; }
+#ws-order-flow .of-alert-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+#ws-order-flow .of-chart-box { width: 100%; overflow-x: auto; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 8px; }
+#ws-order-flow svg.of-svg { display: block; width: 100%; height: auto; max-height: 360px; font-family: var(--font-mono); }
+#ws-order-flow .of-bt-form { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); align-items: end; }
+#ws-order-flow .of-bt-field { display: grid; gap: 3px; font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+#ws-order-flow .of-bt-field input, #ws-order-flow .of-bt-field select { width: 100%; box-sizing: border-box; background: var(--panel); color: var(--text); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); padding: 0 8px; font: 500 12px var(--font-mono); text-transform: none; }
+#ws-order-flow .ws-table td { overflow-wrap: anywhere; }
+#ws-order-flow .of-note { margin: 6px 0 0; color: var(--muted); font-size: 11px; }
+#ws-order-flow .of-legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 11px; color: var(--muted); margin-top: 6px; }
+#ws-order-flow .of-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; vertical-align: middle; margin-inline-end: 4px; }

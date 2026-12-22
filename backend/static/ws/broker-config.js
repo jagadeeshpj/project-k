@@ -56,10 +56,10 @@ export function mountBrokerConfig(host) {
       msg.replaceChildren(stateMsg("ok", ok));
     } catch (e) { msg.replaceChildren(stateMsg("error", e.message || "Request failed")); }
   }
-  host.replaceChildren(h("section", { "aria-labelledby": "bc-h" }, h("h3", { id: "bc-h" }, "Broker order permission"),
-    h("p", {}, "Separate from the read-only market-data token. Saving this does not enable real trading."), list, form, msg));
+  host.replaceChildren(h("section", { "aria-labelledby": "bc-h", class: "mode-locked" },
+    h("h3", { id: "bc-h" }, "Broker order execution — locked"),
+    h("p", {}, "Write-only broker order token UI is intentionally hidden while real trading is permanently locked (live_execution_enabled=false). All backend safety locks remain enforced.")));
   const algoHost = h("div", { class: "mode-broker" });
   host.append(algoHost);
   import("/assets/ws/algo-data.js").then((m) => m.mountAlgoData(algoHost)).catch(() => algoHost.replaceChildren(stateMsg("error", "Algo data settings unavailable")));
-  call("GET", "").then(render).catch((e) => msg.replaceChildren(stateMsg("error", `Broker settings unavailable: ${e.message}`)));
 }

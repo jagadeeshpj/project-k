@@ -8,6 +8,7 @@ from datetime import date
 from pathlib import Path
 from time import monotonic, time
 from traceback import extract_tb
+from typing import Literal
 from uuid import UUID
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.concurrency import run_in_threadpool
@@ -290,7 +291,12 @@ app = FastAPI(title="NEXUS PRO", version="2.2.0", description="Paper-trading onl
 app.add_middleware(LocalGuard)
 app.add_middleware(PerfTiming)
 buddy = Buddy(market, research)
-app.include_router(upstox_router(market, lambda: store))
+def _on_upstox_reconnected():
+    discovery.next_batch = 0
+    shortlist.wake("upstox_reconnected", force=True)
+
+
+app.include_router(upstox_router(market, lambda: store, on_reconnected=_on_upstox_reconnected))
 app.include_router(algo_data_router(lambda: store))
 app.include_router(engine_router(engine, providers, lambda: store, ai_router))
 app.include_router(intelligence_router(intelligence, lambda: store))
@@ -298,7 +304,7 @@ app.include_router(session_router(sessions, lambda: store, fixture_mode))
 app.include_router(activity_router(lambda: store, engine, market, research))
 app.include_router(strategy_router(lambda: store, market))
 app.include_router(research_router(research, lambda: store))
-app.include_router(archive_router(lambda: store))
+app.include_router(archive_router(lambda: store, on_imported=lambda _res: shortlist.wake("archive_imported", force=True)))
 app.include_router(discovery_router(lambda: store, market))
 app.include_router(buddy_router(buddy, lambda: store))
 app.include_router(investment_router(market, lambda: store))
@@ -316,6 +322,13 @@ app.include_router(trend_router(lambda: store, market))
 app.include_router(investor_router(market, lambda: store, fixture_mode))
 app.include_router(forecast_router(lambda: store, market, fixture_mode))
 app.include_router(decision_router(lambda: store))
+from backend.paper_execution import paper_orders_router
+app.include_router(paper_orders_router(lambda: store, market, fixture_mode))
+from backend.order_flow_service import OrderFlowService
+from backend.order_flow_routes import order_flow_router
+order_flow_service = OrderFlowService(lambda: store, market, fixture_mode)
+engine.order_flow = order_flow_service
+app.include_router(order_flow_router(order_flow_service))
 app.include_router(guardian_router(lambda: store, market))
 app.include_router(tracking_router(lambda: store))
 app.include_router(trading_mode_router(lambda: store))

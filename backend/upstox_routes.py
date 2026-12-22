@@ -3,6 +3,7 @@
 from datetime import date
 import json
 import re
+from time import time
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -11,7 +12,7 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from typing import Literal
 
-from backend.upstox import INDEX_KEYS, MarketError, MarketSettings, load_settings, market_day, store_settings
+from backend.upstox import INDEX_KEYS, MarketError, MarketSettings, jwt_expiry_claims, load_settings, market_day, store_settings
 
 KEY = re.compile(r"[A-Z0-9_]{2,20}\|[a-zA-Z0-9 ._&-]{1,60}\Z")
 FUNDAMENTALS = {"profile", "balance-sheet", "cash-flow", "income-statement",
@@ -100,8 +101,16 @@ def algo_data_router(current_store):
     return router
 
 
-def upstox_router(market, current_store):
+def upstox_router(market, current_store, *, on_reconnected=None):
     router = APIRouter(prefix="/api/upstox")
+
+    def notify_reconnected():
+        if on_reconnected is None:
+            return
+        try:
+            on_reconnected()
+        except Exception:  # noqa: BLE001 - reconnect notification is advisory
+            pass
 
     def settings():
         return load_settings(current_store())
@@ -145,6 +154,10 @@ def upstox_router(market, current_store):
         old = await run_in_threadpool(settings)
         if not secret and (old.auth_type != value.auth_type or not market.secrets.path.is_file()):
             raise HTTPException(422, "Enter a credential for the selected authentication type")
+        if secret:
+            claims = jwt_expiry_claims(secret)
+            if claims.get("exp") and claims["exp"] <= time():
+                raise HTTPException(422, "The pasted Upstox token has already expired. Generate a fresh token and try again.")
         try:
             if secret:
                 await run_in_threadpool(market.secrets.save, secret)
@@ -152,6 +165,7 @@ def upstox_router(market, current_store):
         except OSError:
             raise HTTPException(503, "Windows could not save the credential securely") from None
         await market.change_connection(value)
+        notify_reconnected()
         return JSONResponse(current_status(value), headers={"Cache-Control": "no-store"})
 
     @router.post("/test")
@@ -169,6 +183,8 @@ def upstox_router(market, current_store):
             await run_in_threadpool(market.token, value)
         await run_in_threadpool(store_settings, current_store(), value)
         await market.change_connection(value)
+        if value.enabled:
+            notify_reconnected()
         return current_status(value)
 
     @router.get("/instruments")

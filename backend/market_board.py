@@ -1,6 +1,7 @@
 """Read models for the existing market scanner, research findings and paper decisions."""
 
 from datetime import datetime
+from functools import lru_cache
 import json
 from time import time
 from typing import Literal
@@ -34,11 +35,80 @@ FILTER = {
 }
 
 
-def sql_rating(body, regime):
+@lru_cache(maxsize=16384)
+def _cached_sql_rating(body: str, regime: str | None):
     try:
         return rank_quote(json.loads(body), regime) if body else None
     except (KeyError, TypeError, ValueError):
         return None
+
+
+@lru_cache(maxsize=16384)
+def _cached_historical_rating(body: str, long_term: bool):
+    return historical_rating(body, long_term)
+
+
+def sql_rating(body, regime):
+    if not body or not isinstance(body, str):
+        return None
+    return _cached_sql_rating(body, regime)
+
+
+def memo_historical_rating(body, long_term):
+    if not body or not isinstance(body, str):
+        return None
+    return _cached_historical_rating(body, bool(long_term))
+
+
+_MISSING_KEYWORDS = ("unavailable", "missing", "stale", "no candle", "no verified", "no bar", "no quote", "fewer than")
+
+
+def _row_outcome(row: dict) -> str:
+    """Four explicit outcomes: APPROVED, WATCHLIST, REJECTED, INSUFFICIENT_DATA.
+    Preliminary rankings NEVER return APPROVED."""
+    if (row.get("risk_state") == "PASSED" and row.get("valid_votes") == 5
+            and row.get("support") == 5 and row.get("freshness") == "LIVE"):
+        return "APPROVED"
+    freshness = row.get("freshness")
+    review_state = row.get("review_state")
+    reason_low = (row.get("reason") or "").lower()
+    if (freshness in ("UNAVAILABLE", "STALE", "LAST_OBSERVED")
+            or review_state in ("INCOMPLETE", "UNAVAILABLE")
+            or (row.get("technical") is None and any(k in reason_low for k in _MISSING_KEYWORDS))):
+        return "INSUFFICIENT_DATA"
+    if (row.get("risk_state") == "BLOCKED"
+            or review_state in ("REJECTED", "HELD", "FAILED")
+            or (not row.get("qualified", True) and row.get("reason"))):
+        return "REJECTED"
+    return "WATCHLIST"
+
+
+def _scan_status(cov: dict, run=None, session=None) -> str:
+    """Explicit scan status: QUEUED, RUNNING, COMPLETED, PARTIAL, FAILED."""
+    eligible = cov.get("eligible") or 0
+    attempted = cov.get("attempted") or 0
+    unavailable = cov.get("unavailable") or 0
+    if run is not None:
+        rstate = run["state"] if isinstance(run, dict) or hasattr(run, "__getitem__") else None
+        if rstate in ("FAILED", "BLOCKED"):
+            return "FAILED"
+        if rstate == "QUEUED":
+            return "QUEUED"
+        if rstate in ("RUNNING", "PAUSED"):
+            return "RUNNING"
+        if rstate == "COMPLETED":
+            return "COMPLETED" if eligible and attempted >= eligible and unavailable == 0 else "PARTIAL"
+        return "PARTIAL"
+    if session is not None:
+        if session["state"] == "ACTIVE":
+            return "RUNNING"
+        return "PARTIAL" if eligible and attempted < eligible else "COMPLETED"
+    source = cov.get("source")
+    if source == "DISCOVERY":
+        if attempted == 0:
+            return "QUEUED"
+        return "PARTIAL" if eligible and attempted < eligible else "COMPLETED"
+    return "QUEUED"
 
 
 HISTORICAL = """SELECT s.symbol,s.name,s.reason,s.at AS observed_at,CASE WHEN s.state='RANKED' THEN historical_rating(s.metrics,?) END AS technical,
@@ -51,6 +121,18 @@ HISTORICAL = """SELECT s.symbol,s.name,s.reason,s.at AS observed_at,CASE WHEN s.
     (SELECT COUNT(*) FROM json_each(f.reports) WHERE value->>'state'='APPROVE' AND COALESCE(json_array_length(value->'objections'),0)=0) AS support,
     (SELECT COUNT(*) FROM json_each(f.evidence) WHERE type NOT IN ('null') AND (type<>'array' OR json_array_length(value)>0)) AS evidence_count,
     s.state='RANKED' AS qualified, 'HISTORICAL' AS freshness, NULL AS composite_score
+    FROM historical_screen s LEFT JOIN historical_findings f USING(run_id,symbol)
+    WHERE s.run_id=? AND s.state<>'QUEUED'"""
+
+HISTORICAL_COUNT = """SELECT s.symbol,s.name,
+    json_extract(s.metrics,'$.daily_change_pct') AS change,
+    json_extract(s.metrics,'$.relative_volume') AS relative_volume,
+    json_extract(f.evidence,'$.fundamental.reported_financials.rows[0].revenue_yoy_pct') AS financial_growth,
+    f.state AS review_state, f.completed,
+    CASE WHEN f.state='HELD' OR f.reopen_state='RECHECK_BLOCKED' THEN 'BLOCKED' ELSE 'REVIEW_REQUIRED' END AS risk_state,
+    (SELECT COUNT(*) FROM json_each(f.reports) WHERE value->>'state' IN ('APPROVE','HOLD','REJECT')) AS valid_votes,
+    (SELECT COUNT(*) FROM json_each(f.reports) WHERE value->>'state'='APPROVE' AND COALESCE(json_array_length(value->'objections'),0)=0) AS support,
+    s.state='RANKED' AS qualified, 'HISTORICAL' AS freshness
     FROM historical_screen s LEFT JOIN historical_findings f USING(run_id,symbol)
     WHERE s.run_id=? AND s.state<>'QUEUED'"""
 
@@ -69,6 +151,24 @@ LIVE = """SELECT m.symbol,m.symbol AS name,m.reason, CAST(m.quote->>'trade_time'
     (m.reason IS NULL AND m.quote->>'trade_time'>=?) AS qualified,
     CASE WHEN m.quote->>'trade_time'>=? AND (CASE WHEN substr(m.symbol,1,4)='BSE:' THEN ? ELSE ? END) THEN 'LIVE'
          WHEN m.quote IS NOT NULL THEN 'LAST_OBSERVED' ELSE 'UNAVAILABLE' END AS freshness,d.score AS composite_score
+    FROM market_observations m LEFT JOIN opportunity_records p ON p.id=(SELECT p2.id FROM opportunity_records p2
+      WHERE p2.session_id=m.session_id AND p2.symbol=m.symbol ORDER BY p2.discovered DESC,p2.rowid DESC LIMIT 1)
+    LEFT JOIN research_decisions link ON link.candidate=p.id LEFT JOIN decisions d ON d.id=link.decision_id
+    WHERE m.session_id=?"""
+
+LIVE_COUNT = """SELECT m.symbol,m.symbol AS name,
+    m.quote->>'change_pct' AS change,
+    m.quote->>'relative_volume' AS relative_volume,NULL AS financial_growth,
+    p.state AS review_state,p.completed,
+    CASE WHEN p.state='VALIDATED' AND p.expires>? AND p.execution_check_at>=? THEN 'PASSED'
+         WHEN p.state='FILLED' THEN 'FILLED' WHEN p.state='REJECTED' THEN 'BLOCKED' ELSE 'REVIEW_REQUIRED' END AS risk_state,
+    (SELECT COUNT(DISTINCT value->>'agent') FROM json_each(d.reports)
+        WHERE value->>'source'<>'Unavailable' AND value->>'verdict' IN ('BUY','HOLD','REJECT')) AS valid_votes,
+    (SELECT COUNT(DISTINCT value->>'agent') FROM json_each(d.reports)
+        WHERE value->>'source'<>'Unavailable' AND value->>'verdict'='BUY' AND COALESCE(json_array_length(value->'objections'),0)=0) AS support,
+    (m.reason IS NULL AND m.quote->>'trade_time'>=?) AS qualified,
+    CASE WHEN m.quote->>'trade_time'>=? AND (CASE WHEN substr(m.symbol,1,4)='BSE:' THEN ? ELSE ? END) THEN 'LIVE'
+         WHEN m.quote IS NOT NULL THEN 'LAST_OBSERVED' ELSE 'UNAVAILABLE' END AS freshness
     FROM market_observations m LEFT JOIN opportunity_records p ON p.id=(SELECT p2.id FROM opportunity_records p2
       WHERE p2.session_id=m.session_id AND p2.symbol=m.symbol ORDER BY p2.discovered DESC,p2.rowid DESC LIMIT 1)
     LEFT JOIN research_decisions link ON link.candidate=p.id LEFT JOIN decisions d ON d.id=link.decision_id
@@ -138,11 +238,13 @@ def independent_rankings(conn, market, catalog, view, query, exchange, offset, l
             continue
         if view == "volume" and not quote.get("volume"):
             continue
-        result.append({"symbol": saved["symbol"], "name": name, "exchange": venue, "observed_at": quote["trade_time"],
-                       "price": quote["price"], "change": change, "volume": quote.get("volume"), "turnover": quote.get("turnover"),
-                       "technical": rank_quote(quote, None) if not saved["reason"] else None, "reason": saved["reason"],
-                       "freshness": "REST_OBSERVED" if fresh else "LAST_OBSERVED", "risk_state": "REVIEW_REQUIRED",
-                       "stage": "Deterministic market screening"})
+        row = {"symbol": saved["symbol"], "name": name, "exchange": venue, "observed_at": quote["trade_time"],
+               "price": quote["price"], "change": change, "volume": quote.get("volume"), "turnover": quote.get("turnover"),
+               "technical": rank_quote(quote, None) if not saved["reason"] else None, "reason": saved["reason"],
+               "freshness": "REST_OBSERVED" if fresh else "LAST_OBSERVED", "risk_state": "REVIEW_REQUIRED",
+               "stage": "Deterministic market screening", "qualified": fresh and not saved["reason"]}
+        row["outcome"] = _row_outcome(row)
+        result.append(row)
     def ordering(item):
         if view in {"gainers", "losers"}:
             return (-item["change"] if view == "gainers" else item["change"], item["symbol"])
@@ -154,6 +256,7 @@ def independent_rankings(conn, market, catalog, view, query, exchange, offset, l
              "unavailable": details["unavailable"], "ranked": details["candidates"], "filtered": 0, "reviewed": 0,
              "ai_complete": 0, "ai_pending": 0, "reference": day, "source": "DISCOVERY",
              "subscriptions": details["subscribed"], "catalog": details["universe"], "positions": details["positions"]}
+    stats["scan_status"] = _scan_status(stats)
     return {"rows": result[offset:offset+limit], "total": len(result), "coverage": stats} if result else None
 
 
@@ -179,6 +282,7 @@ def board(store, market, view, query, exchange, offset, limit, sector=None):
             if actual:
                 return actual
         data = coverage(conn, run, session)
+        data["scan_status"] = _scan_status(data, run=run, session=session)
         companies = len({item.get("isin") or item["instrument_key"].partition("|")[2] for item in catalog.values()})
         data.update({"subscriptions": subscriptions, "catalog": len(catalog), "companies": companies,
                      "positions": conn.execute("SELECT COUNT(*) FROM positions").fetchone()[0]})
@@ -194,30 +298,42 @@ def board(store, market, view, query, exchange, offset, limit, sector=None):
             monitored = [row for row in market.scanner() if (exchange == "BOTH" or row["exchange"] == exchange)
                          and (not sector or classify(row["symbol"]) == sector)
                          and query.casefold() in (row["symbol"] + " " + row["name"]).casefold()]
-            return {"rows": [{**row, "freshness": row["source"], "observed_at": row["trade_time"], "change": row["change_pct"]}
-                             for row in monitored[offset:offset+limit]], "total": len(monitored), "coverage": data}
+            out_rows = []
+            for row in monitored[offset:offset+limit]:
+                item = {**row, "freshness": row["source"], "observed_at": row["trade_time"], "change": row["change_pct"]}
+                item["outcome"] = _row_outcome(item)
+                out_rows.append(item)
+            return {"rows": out_rows, "total": len(monitored), "coverage": data}
         review_session = session or (last_session if view in {"reviewed", "reviewing", "rejected"} else None)
         if not review_session and not run:
             return {"rows": [], "total": 0, "coverage": data}
 
         parameters = []
+        count_parameters = []
         populations = []
+        count_populations = []
         if review_session:
             conn.create_function("screen_rating", 2, sql_rating, deterministic=True)
+            bse_open = bool(live_session and stages.get("BSE_EQ") == "NORMAL_OPEN")
+            nse_open = bool(live_session and stages.get("NSE_EQ") == "NORMAL_OPEN")
             populations.append(LIVE)
             parameters.extend((now-60, scan_view(conn, review_session["id"]).get("market_regime"), now, now-5, now-60, now-60,
-                               bool(live_session and stages.get("BSE_EQ") == "NORMAL_OPEN"),
-                               bool(live_session and stages.get("NSE_EQ") == "NORMAL_OPEN"), review_session["id"]))
+                               bse_open, nse_open, review_session["id"]))
+            count_populations.append(LIVE_COUNT)
+            count_parameters.extend((now, now-5, now-60, now-60, bse_open, nse_open, review_session["id"]))
         if run and (not session or view in {"reviewed", "reviewing", "rejected", "fundamental"}):
-            conn.create_function("historical_rating", 2, historical_rating, deterministic=True)
+            conn.create_function("historical_rating", 2, memo_historical_rating, deterministic=True)
+            is_long = json.loads(run["settings"])["mode"] == "long_term"
             populations.append(HISTORICAL)
-            parameters.extend((json.loads(run["settings"])["mode"] == "long_term", run["id"]))
+            parameters.extend((is_long, run["id"]))
+            count_populations.append(HISTORICAL_COUNT)
+            count_parameters.append(run["id"])
         condition = FILTER[view]
         if view == "preliminary" and session:
             condition += " AND freshness='LIVE'"
         if sector:
             condition += " AND classify_sector(c.symbol)=?"
-        statement = "WITH candidates AS (" + " UNION ALL ".join(populations) + """), filtered AS (
+        tail = """), filtered AS (
             SELECT c.*, CASE WHEN substr(c.symbol,1,4)='BSE:' THEN 'BSE' ELSE 'NSE' END AS exchange,
               i.title AS catalyst, i.materiality, i.published_at AS catalyst_at
             FROM candidates c LEFT JOIN intel_events i ON i.id=(SELECT e.id FROM intel_events e
@@ -229,13 +345,18 @@ def board(store, market, view, query, exchange, offset, limit, sector=None):
               ORDER BY e.materiality DESC,e.published_at DESC LIMIT 1)
             WHERE (?='BOTH' OR exchange=?) AND instr(lower(c.symbol||' '||c.name),lower(?))>0
             AND (""" + condition + "))"
-        parameters.extend((view, now-7*86400, now, exchange, exchange, query))
+        filter_params = [view, now-7*86400, now, exchange, exchange, query]
         if sector:
-            parameters.append(sector)
-        total = conn.execute(statement + " SELECT COUNT(*) FROM filtered", parameters).fetchone()[0]
-        sort = ORDER.get(view, "technical DESC, turnover DESC, relative_volume DESC, change DESC, observed_at DESC")
-        rows = [dict(row) for row in conn.execute(statement + " SELECT * FROM filtered ORDER BY " + sort + ", symbol LIMIT ? OFFSET ?",
-                                                  (*parameters, limit, offset))]
+            filter_params.append(sector)
+        count_stmt = "WITH candidates AS (" + " UNION ALL ".join(count_populations) + tail
+        total = conn.execute(count_stmt + " SELECT COUNT(*) FROM filtered", (*count_parameters, *filter_params)).fetchone()[0]
+        if total == 0:
+            rows = []
+        else:
+            statement = "WITH candidates AS (" + " UNION ALL ".join(populations) + tail
+            sort = ORDER.get(view, "technical DESC, turnover DESC, relative_volume DESC, change DESC, observed_at DESC")
+            rows = [dict(row) for row in conn.execute(statement + " SELECT * FROM filtered ORDER BY " + sort + ", symbol LIMIT ? OFFSET ?",
+                                                      (*parameters, *filter_params, limit, offset))]
     for row in rows:
         row["name"] = catalog.get(row["symbol"], {}).get("name", row["name"])
         if row["risk_state"] == "PASSED" and row["valid_votes"] == 5 and row["support"] == 5 and row["freshness"] == "LIVE":
@@ -246,6 +367,7 @@ def board(store, market, view, query, exchange, offset, limit, sector=None):
             row["stage"] = "Research in progress"
         else:
             row["stage"] = "Technical only"
+        row["outcome"] = _row_outcome(row)
         if row["freshness"] == "HISTORICAL" and row["observed_at"]:
             row["session_date"] = datetime.fromtimestamp(row["observed_at"], IST).date().isoformat()
     return {"rows": rows, "total": total, "coverage": data}

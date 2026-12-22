@@ -156,6 +156,37 @@ def market_day() -> date:
     return datetime.now(IST).date()
 
 
+_UDAPI_CODE = re.compile(r"^UDAPI[0-9]{1,12}\Z")
+
+
+def jwt_expiry_claims(token: str | None) -> dict:
+    """Extract only safe integer iat/exp claims from a 3-part JWT; never returns secrets or user claims."""
+    try:
+        segments = (token or "").split(".")
+        if len(segments) != 3 or not all(segments) or len(segments[1]) > 4096:
+            return {}
+        body = json.loads(base64.urlsafe_b64decode(segments[1] + "=" * (-len(segments[1]) % 4)))
+        if not isinstance(body, dict):
+            return {}
+        return {name: body[name] for name in ("iat", "exp") if type(body.get(name)) is int and 0 < body[name] < 4_102_444_800}
+    except (ValueError, TypeError, AttributeError, binascii.Error):
+        return {}
+
+
+def _sanitized_error_code(raw: bytes) -> str | None:
+    try:
+        payload = json.loads(raw[:4096])
+        if isinstance(payload, dict):
+            for item in payload.get("errors") or ():
+                if isinstance(item, dict):
+                    code = str(item.get("errorCode") or "").strip().upper()
+                    if _UDAPI_CODE.fullmatch(code):
+                        return code
+    except (ValueError, TypeError, UnicodeError):
+        pass
+    return None
+
+
 def request_bytes(url, params=None, token=None, limit=16_000_000, *, transport=None):
     if os.environ.get("NEXUS_MARKET_MODE") == "fixture":  # fixture mode never performs network I/O
         raise MarketError("Upstox is unavailable in fixture mode")
@@ -177,8 +208,16 @@ def request_bytes(url, params=None, token=None, limit=16_000_000, *, transport=N
                         retry = int(header) if header.isdecimal() else int(parsedate_to_datetime(header).timestamp() - time())
                     except (ValueError, TypeError, OverflowError):
                         pass
-                    raise MarketError(messages.get(status, f"Upstox returned HTTP {status}"),
-                                      status if status in (400, 401, 403, 429) else 502, retry)
+                    err_body = bytearray()
+                    for chunk in response.iter_bytes():
+                        err_body.extend(chunk)
+                        if len(err_body) >= 4096:
+                            break
+                    code = _sanitized_error_code(bytes(err_body))
+                    msg = messages.get(status, f"Upstox returned HTTP {status}")
+                    if code:
+                        msg = f"{msg} ({code})"
+                    raise MarketError(msg, status if status in (400, 401, 403, 429) else 502, retry)
                 result = bytearray()
                 for chunk in response.iter_bytes():
                     result.extend(chunk)
@@ -241,6 +280,7 @@ class UpstoxMarket:
         self.cash_calendar = None
         self.algo = None  # optional read-only second data route, attached lazily by the data layer
         self.next_calendar_refresh = 0
+        self.tick_listeners = []
 
     def reserve_read(self, priority=False):
         now = monotonic()
@@ -313,11 +353,7 @@ class UpstoxMarket:
                 cached = self.credential_metadata
             if cached and cached[0] == mtime:
                 return cached[1]
-            segments = (self.secrets.load() or "").split(".")
-            claims = {}
-            if len(segments) == 3 and all(segments) and len(segments[1]) <= 4096:
-                body = json.loads(base64.urlsafe_b64decode(segments[1] + "=" * (-len(segments[1]) % 4)))
-                claims = {name: body[name] for name in ("iat", "exp") if type(body.get(name)) is int and 0 < body[name] < 4_102_444_800}
+            claims = jwt_expiry_claims(self.secrets.load())
             with self.lock:
                 self.credential_metadata = (mtime, claims)
             return claims
@@ -335,6 +371,9 @@ class UpstoxMarket:
             raise MarketError("Windows could not unlock the saved credential") from None
         if not value:
             raise MarketError("Save a market-data credential in Upstox settings first")
+        claims = jwt_expiry_claims(value)
+        if claims.get("exp") and claims["exp"] <= time():
+            raise MarketError("The saved credential has expired (JWT exp elapsed)", 401)
         return value
 
     def get(self, settings, path, params=None, *, allow_disconnected=False, priority=False):
@@ -717,6 +756,7 @@ class UpstoxMarket:
     def accept_frame(self, frame, reverse):
         message = FeedResponse.FromString(frame)
         received = time()
+        emitted = []
         with self.lock:
             self.last_frame_at = received
             for segment, status in message.market_info.segment_status.items():
@@ -745,13 +785,23 @@ class UpstoxMarket:
                     self.duplicates += 1
                     old.update(received_at=received, fetched_at=received, provider_at=provider_at or old.get("provider_at"))
                     continue
-                self.quotes[symbol] = {"price": data.ltp, "change_pct": change, "volume_ratio": None,
-                                       "trade_time": last_trade, "exchange_ltt": last_trade, "received_at": received,
-                                       "fetched_at": received, "provider_at": provider_at, "depth": depth, "volume": volume,
-                                       "segment": key.split("|")[0],
-                                       "instrument_key": key}
+                snap = {"price": data.ltp, "change_pct": change, "volume_ratio": None,
+                        "trade_time": last_trade, "exchange_ltt": last_trade, "received_at": received,
+                        "fetched_at": received, "provider_at": provider_at, "depth": depth, "volume": volume,
+                        "segment": key.split("|")[0],
+                        "instrument_key": key}
+                self.quotes[symbol] = snap
                 self.tick_count += 1
                 self.last_tick = received
+                if self.tick_listeners:
+                    emitted.append((symbol, snap))
+        if emitted:
+            for listener in tuple(self.tick_listeners):
+                for symbol, snap in emitted:
+                    try:
+                        listener(symbol, snap)
+                    except Exception:  # noqa: BLE001
+                        pass
 
     def quote_snapshot(self, symbols=None):
         now = time()

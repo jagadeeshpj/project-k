@@ -49,7 +49,7 @@ def guard_network():
 def mock_handler(request):
     import httpx2
     path = request.url.path
-    if path.endswith("/models"):
+    if path.endswith(("/models", "/tags")):
         return httpx2.Response(200, json={"data": [{"id": "mock-model"}], "models": [{"name": "mock-model", "size": 1}]})
     reply = {"choices": [{"message": {"role": "assistant", "content": "MOCK_AI_REPLY"}}],
              "message": {"content": "MOCK_AI_REPLY"}, "content": [{"type": "text", "text": "MOCK_AI_REPLY"}],
@@ -58,15 +58,19 @@ def mock_handler(request):
 
 
 def seed_news(backend_app, folder):
+    import re
+    from email.utils import formatdate
     from time import time
     from backend import news_routes, news_sources, news_worker
     by_url = {spec.candidate_url: folder / f"{key}.xml" for key, spec in news_sources.SOURCES.items()}
+    fresh_pubdate = formatdate(time() - 3600, usegmt=True)
 
     def download(url):  # same shape as intelligence_sources.download: url -> bytes
         path = by_url.get(url)
         if path is None or not path.exists():
             raise OSError("no news fixture for this url")
-        return path.read_bytes()
+        raw = path.read_text(encoding="utf-8")
+        return re.sub(r"<pubDate>[^<]+</pubDate>", f"<pubDate>{fresh_pubdate}</pubDate>", raw).encode("utf-8")
     backend_app.intelligence.fetch = download
     news_routes.download = download  # POST /api/news/sources/{key}/verify
     store = backend_app.store

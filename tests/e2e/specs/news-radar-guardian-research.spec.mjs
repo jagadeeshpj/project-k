@@ -41,9 +41,9 @@ c.commit(); c.close()`], { cwd: root });
   const log = collectConsole(page);
   const sizes = async (name) => { for (const s of ["1366x768", "1920x1080"]) { await page.setViewportSize(VIEWPORTS[s]); await assertNoOverflow(page); await shot(page, "news", "t10", name, s); } await page.setViewportSize(VIEWPORTS["1366x768"]); };
 
-  // Radar: candidates + stories, untrusted text stays text, track from a story
+  // Discover: candidates + stories, untrusted text stays text, track from a story
   await page.goto(url + "/#radar/news");
-  const radar = page.locator("#ws-radar");
+  const radar = page.locator("#ws-discover");
   await radar.getByText("TCS wins large deal").first().waitFor();
   assert.ok((await radar.innerText()).includes("<img src=x onerror"), "markup shown as text");
   assert.equal(await radar.locator("img").count(), 0);
@@ -55,20 +55,20 @@ c.commit(); c.close()`], { cwd: root });
   const t = tr.items.find((i) => i.symbol === "TCS");
   assert.ok(t && t.reason.startsWith("news-triggered:") && t.reason.includes("TCS wins large deal"), "tracked from story");
 
-  // Guardian: badge + drill-down, no clear/acknowledge action
-  await page.goto(url + "/#guardian");
-  const g = page.locator("#ws-guardian");
+  // Portfolio: badge + drill-down, no clear/acknowledge action
+  await page.goto(url + "/#portfolio/positions");
+  const g = page.locator("#ws-portfolio");
   await g.getByText("Confirmed critical").first().waitFor();
-  await g.locator(".g-sym", { hasText: "INFY" }).click();
-  await g.locator(".g-detail").getByText("official resolution notice").waitFor();
+  await g.locator(".pf-sym", { hasText: "INFY" }).click();
+  await g.getByText("official resolution notice").waitFor();
   assert.equal(await g.getByRole("button", { name: /clear|acknowledge|dismiss/i }).count(), 0, "no clear action");
   await sizes("guardian");
 
-  // Research Terminal: News view
-  await page.goto(url + "/#research-terminal");
+  // AI Research: News & Events tab
+  await page.goto(url + "/#ai-research");
   await page.fill("#rt-symbol", "INFY"); await page.press("#rt-symbol", "Enter");
-  await page.goto(url + "/#research-terminal/news");
-  const rt = page.locator("#ws-research-terminal");
+  await page.goto(url + "/#ai-research/news-events");
+  const rt = page.locator("#ws-ai-research");
   await rt.getByText("fraud probe report").waitFor();
   const txt = await rt.innerText();
   assert.ok(txt.includes("Also reported by") && txt.includes("fraud keyword") && txt.includes("Confirmed critical"));
@@ -77,7 +77,7 @@ c.commit(); c.close()`], { cwd: root });
   assert.equal(await rt.getByRole("button", { name: /clear|acknowledge|dismiss/i }).count(), 0);
   await sizes("research-news");
 
-  assert.deepEqual(log.errors, [], "console errors");
+  assert.deepEqual(log.errors, [], "console errors: " + JSON.stringify(log.failedRequests));
   console.log("news-radar-guardian-research: ok");
 } finally {
   await browser?.close();

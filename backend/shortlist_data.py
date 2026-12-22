@@ -81,25 +81,66 @@ def reusable_quotes(conn, keys: list[str], *, now: int, max_age_s: int) -> dict[
     return out
 
 
-async def _run_all(scheduler, jobs: dict, *, rounds: int = 4):
-    """jobs: signature -> (priority, async fn). Only 429s are retried (the scheduler pauses the budget between rounds);
+def _is_auth_error(err) -> bool:
+    return isinstance(err, MarketError) and err.status in (401, 403)
+
+
+async def _run_all(scheduler, jobs: dict, *, rounds: int = 4, on_progress=None):
+    """jobs: signature -> (priority, async fn). Retries 429s (budget pause) and transient 502/503/504 up to 2 attempts
+    with bounded exponential backoff; aborts remaining queued batches immediately on terminal 401/403 auth errors;
     a batch that already succeeded is never resubmitted. Returns (results, errors)."""
     results, errors, pending = {}, {}, dict(jobs)
-    for _ in range(rounds):
+    transient_tries: dict[str, int] = {}
+    for round_idx in range(rounds):
         futs = {sig: scheduler.submit(sig, pr, "upstox_read", fn, uses_read=True) for sig, (pr, fn) in pending.items()}
+        auth_err: list[MarketError | None] = [None]
+        sigs = list(futs)
+
+        def _on_done(fut):
+            if fut.cancelled():
+                return
+            exc = fut.exception()
+            if _is_auth_error(exc):
+                if auth_err[0] is None:
+                    auth_err[0] = exc
+                for other_sig in sigs:
+                    scheduler.cancel(other_sig, "AUTH_FAILED")
+            elif exc is None and on_progress is not None:
+                on_progress()
+
+        for fut in futs.values():
+            fut.add_done_callback(_on_done)
         done = await asyncio.gather(*futs.values(), return_exceptions=True)
         pending = {}
+        backoff_s = 0.0
         for sig, r in zip(futs, done):  # errors persist across rounds; a later success clears its own entry
-            if isinstance(r, MarketError) and r.status == 429:
+            if isinstance(r, asyncio.CancelledError) and auth_err[0] is not None:
+                errors[sig] = auth_err[0]
+            elif _is_auth_error(r):
+                if auth_err[0] is None:
+                    auth_err[0] = r
+                errors[sig] = r
+            elif isinstance(r, MarketError) and r.status == 429:
                 pending[sig] = jobs[sig]
                 errors[sig] = r
+            elif isinstance(r, MarketError) and r.status in (502, 503, 504) and transient_tries.get(sig, 0) < 1:
+                transient_tries[sig] = transient_tries.get(sig, 0) + 1
+                pending[sig] = jobs[sig]
+                errors[sig] = r
+                backoff_s = max(backoff_s, min(1.5, 0.2 * (2 ** round_idx)))
             elif isinstance(r, BaseException):
                 errors[sig] = r
             else:
                 results[sig] = r
                 errors.pop(sig, None)
+        if auth_err[0] is not None:
+            for sig in pending:
+                errors[sig] = auth_err[0]
+            break
         if not pending:
             break
+        if backoff_s > 0:
+            await asyncio.sleep(backoff_s)
     return results, errors
 
 
@@ -112,13 +153,13 @@ class PartialQuoteError(Exception):
     """Some quote batches failed. `records` = every successful + cache-reused quote (as bulk_quotes returns);
     `failed` = instrument_key -> reason for keys in a failed batch."""
 
-    def __init__(self, records: dict, failed: dict[str, str]):
-        self.records, self.failed = records, failed
+    def __init__(self, records: dict, failed: dict[str, str], *, auth_failed: bool = False):
+        self.records, self.failed, self.auth_failed = records, failed, auth_failed
         super().__init__(f"{len(failed)} quote keys failed ({len(records)} kept): {next(iter(failed.values()), '')}")
 
 
 async def bulk_quotes(market, settings, scheduler, keys: list[str], *, priority: Priority, now: int, max_age_s: int,
-                      store) -> dict[str, dict]:
+                      store, on_progress=None) -> dict[str, dict]:
     """Reusable normalized quotes + raw full-quote records for the rest (batches of <=500, caller order kept so
     priority keys go first). Unrecovered batches raise PartialQuoteError carrying everything that did succeed."""
     out = await run_in_threadpool(_reuse, store, keys, now, max_age_s)
@@ -143,7 +184,7 @@ async def bulk_quotes(market, settings, scheduler, keys: list[str], *, priority:
             raise next((e for e in errors if e.status == 429), errors[0])  # a 429 anywhere keeps _run_all's retry
         sig = "quotes:" + sha1(",".join(sorted(batch)).encode()).hexdigest()
         jobs[sig], batches[sig] = (priority, fetch), batch
-    results, errors = await _run_all(scheduler, jobs)
+    results, errors = await _run_all(scheduler, jobs, on_progress=on_progress)
     wanted = set(todo)
     for data in results.values():
         for record in data.values():
@@ -151,7 +192,8 @@ async def bulk_quotes(market, settings, scheduler, keys: list[str], *, priority:
             if token in wanted:
                 out[token] = record
     if errors:
-        raise PartialQuoteError(out, {k: str(e) for sig, e in errors.items() for k in batches[sig]})
+        raise PartialQuoteError(out, {k: str(e) for sig, e in errors.items() for k in batches[sig]},
+                                auth_failed=any(_is_auth_error(e) for e in errors.values()))
     return out
 
 
@@ -376,19 +418,32 @@ async def recover_missing(store, market, settings, scheduler, *, keys: list[str]
                           sessions: list[str], priority_keys: list[str], fetch, now: int,
                           sources: dict[str, BhavcopySource] = DEFAULT_SOURCES, small_gap: int = 5) -> dict:
     """U3 hybrid startup recovery. `priority_keys` = open positions first, then shortlisted (subset of `keys`).
-    1 detect  2 bhavcopy (validated + imported)  3 Upstox candles for priority keys and small gaps  4 prompt the rest."""
+    1 detect  2 bhavcopy (validated + imported)  3 Upstox candles for priority keys and small isolated gaps
+    (excluding exchange-wide unimported bhavcopy dates for non-priority symbols)  4 prompt the rest."""
     missing = await run_in_threadpool(_detect, store, keys, sessions)
     wanted = _wanted_dates(missing, priority_keys)
     bhav = await recover_bhavcopy(store, wanted, fetch=fetch, sources=sources, now=now) if wanted else {}
-    missing = await run_in_threadpool(_detect, store, keys, sessions)
-    first = set(priority_keys)
-    plan = {k: d for k, d in missing.items() if d and (k in first or len(d) <= small_gap)}
-    candles = await backfill(market, settings, scheduler, store, plan, first=first, symbols=symbols)
     missing = await run_in_threadpool(_detect, store, keys, sessions)
 
     def prompts():
         with store.connect() as conn:
             return bhavcopy_prompt(conn, missing)
+
+    pre_prompts = await run_in_threadpool(prompts)
+    bulk_unimported = {(p["exchange"], p["session_date"]) for p in pre_prompts}
+    first = set(priority_keys)
+    plan = {}
+    for k, dates in missing.items():
+        if not dates:
+            continue
+        if k in first:
+            plan[k] = dates
+        elif len(dates) <= small_gap:
+            isolated = [d for d in dates if (_venue(k), d) not in bulk_unimported]
+            if isolated:
+                plan[k] = isolated
+    candles = await backfill(market, settings, scheduler, store, plan, first=first, symbols=symbols)
+    missing = await run_in_threadpool(_detect, store, keys, sessions)
     return {"bhavcopy": bhav, "candles": candles, "manual_import": await run_in_threadpool(prompts),
             "still_missing": {k: d for k, d in missing.items() if d}}
 

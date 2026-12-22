@@ -4,6 +4,7 @@ from hashlib import sha256
 from heapq import nsmallest
 import json
 import re
+import threading
 from time import time
 from typing import Literal
 
@@ -67,6 +68,9 @@ def roster(conn, catalog, policy):
             and (policy.watchlist_id is None or item["instrument_key"] in allowed)}
 
 
+_ISIN_RE = re.compile(r"IN[A-Z0-9]{10}")
+
+
 def primary_listings(catalog, exchange="BOTH"):
     """Choose one eligible venue per ISIN while retaining all listings for discovery."""
     by_issuer = {}
@@ -75,7 +79,7 @@ def primary_listings(catalog, exchange="BOTH"):
         venue, _, isin = key.partition("|")
         if not item.get("autonomous_eligible", True) or exchange != "BOTH" and venue != exchange + "_EQ":
             continue
-        issuer = isin if re.fullmatch(r"IN[A-Z0-9]{10}", isin) else key
+        issuer = isin if _ISIN_RE.fullmatch(isin) else key
         current = by_issuer.get(issuer)
         if not current or (venue != "NSE_EQ", key, symbol) < current:
             by_issuer[issuer] = (venue != "NSE_EQ", key, symbol)
@@ -127,51 +131,130 @@ def synchronize(conn, catalog, day):
           int(item.get("autonomous_eligible", True)), day, day) for symbol, item in catalog.items()])
 
 
+_COV_LOCK = threading.Lock()
+_CATALOG_CACHE: dict = {}  # key -> (totals_companies, selected, eligible, execution)
+_VISITS_CACHE: dict = {}   # key -> list[(key, reason, traded, volume, fetched)]
+_RESULT_CACHE: dict = {}   # key -> coverage dict
+_RESULT_CACHE_MAX = 16
+
+
+def _db_identity(conn) -> str:
+    try:
+        row = conn.execute("PRAGMA database_list").fetchone()
+        return row[2] if row and row[2] else ""
+    except Exception:
+        return ""
+
+
 def coverage(conn, market, now=None):
     now = int(time()) if now is None else int(now)
     today = day_key(now)
+    db_id = _db_identity(conn)
     record = conn.execute("SELECT * FROM discovery_checkpoints WHERE day=?", (today,)).fetchone()
-    totals = conn.execute("""SELECT COUNT(*),COUNT(DISTINCT substr(instrument_key,instr(instrument_key,'|')+1))
-                            FROM discovery_catalog WHERE active=1""").fetchone()
     policy = policy_for(conn)
-    known = {row["symbol"]: dict(row) for row in conn.execute("SELECT symbol,instrument_key,eligible AS autonomous_eligible FROM discovery_catalog WHERE active=1")}
+    policy_json = policy.model_dump_json()
+    cur = conn.cursor()
+    cur.row_factory = None
+    cat_row = cur.execute(
+        "SELECT COUNT(*), MAX(last_seen) FROM discovery_catalog WHERE active=1"
+    ).fetchone()
+    cat_count, cat_last_seen = (cat_row[0] or 0, cat_row[1] or "") if cat_row else (0, "")
     with market.lock:
-        known.update(market.catalog)
-        subscribed = len([name for name in market.subscribed if name in known])
+        m_catalog_ref = market.catalog
+        m_catalog_len = len(m_catalog_ref)
+        m_days = tuple(sorted(getattr(market, "catalog_days", {}).items()))
+        m_subscribed_set = market.subscribed
         priority = dict(getattr(market, "stream_reasons", {}))
         changes = list(getattr(market, "subscription_changes", []))
         venue_status = [market.segments.get(venue + "_EQ") for venue in ("NSE", "BSE")
                         if policy.exchange in (venue, "BOTH")]
-    selected = roster(conn, known, policy)
-    execution = primary_listings(selected, policy.exchange)
+    cat_key = (db_id, id(market), id(m_catalog_ref), m_catalog_len, m_days, cat_count, cat_last_seen, policy_json) if db_id else None
+    cached_cat = None
+    if cat_key is not None:
+        with _COV_LOCK:
+            cached_cat = _CATALOG_CACHE.get(cat_key)
+    if cached_cat is not None:
+        companies, known_keys, selected, eligible, execution = cached_cat
+    else:
+        totals_companies = cur.execute(
+            "SELECT COUNT(DISTINCT substr(instrument_key,instr(instrument_key,'|')+1)) FROM discovery_catalog WHERE active=1"
+        ).fetchone()[0]
+        known = {sym: {"symbol": sym, "instrument_key": key, "autonomous_eligible": elig}
+                 for sym, key, elig in cur.execute("SELECT symbol,instrument_key,eligible FROM discovery_catalog WHERE active=1")}
+        with market.lock:
+            known.update(market.catalog)
+        known_keys = frozenset(known)
+        selected = roster(conn, known, policy)
+        execution = primary_listings(selected, policy.exchange)
+        eligible = {item["instrument_key"] for item in selected.values()}
+        companies = totals_companies or None
+        if cat_key is not None:
+            with _COV_LOCK:
+                if len(_CATALOG_CACHE) >= 8:
+                    _CATALOG_CACHE.clear()
+                _CATALOG_CACHE[cat_key] = (companies, known_keys, selected, eligible, execution)
+    subscribed = sum(1 for name in m_subscribed_set if name in known_keys)
+    checkpoint = record or conn.execute("SELECT * FROM discovery_checkpoints WHERE updated>0 ORDER BY day DESC LIMIT 1").fetchone()
+    snapshot_day = checkpoint["day"] if checkpoint else today
+    cp_ordinal = checkpoint["ordinal"] if checkpoint else 0
+    cp_updated = checkpoint["updated"] if checkpoint else 0
+    v_meta = cur.execute(
+        "SELECT COUNT(*), MAX(observed) FROM discovery_visits WHERE day=?", (snapshot_day,)
+    ).fetchone()
+    v_count, v_max_obs = (v_meta[0] or 0, v_meta[1] or 0) if v_meta else (0, 0)
+    visits_key = (db_id, snapshot_day, cp_ordinal, cp_updated, v_count, v_max_obs) if db_id else None
+    watchlists_count = conn.execute("SELECT COUNT(*) FROM watchlists").fetchone()[0]
+    positions_count = conn.execute("SELECT COUNT(*) FROM positions").fetchone()[0]
+    session = conn.execute("SELECT state FROM trading_sessions WHERE state IN ('ACTIVE','PAUSED','WIND_DOWN','ENDING') ORDER BY started DESC LIMIT 1").fetchone()
+    session_phase = session[0] if session else "SESSION_IDLE"
+    result_key = (visits_key, cat_key, now, subscribed, tuple(venue_status), positions_count, watchlists_count, session_phase) if (visits_key and cat_key) else None
+    if result_key is not None:
+        with _COV_LOCK:
+            hit = _RESULT_CACHE.get(result_key)
+        if hit is not None:
+            return {
+                **hit,
+                "batch": json.loads(record["batch"]) if record else [],
+                "subscription_reasons": priority,
+                "subscription_changes": changes,
+            }
+    visit_rows = None
+    if visits_key is not None:
+        with _COV_LOCK:
+            visit_rows = _VISITS_CACHE.get(visits_key)
+    if visit_rows is None:
+        visit_rows = cur.execute(
+            """SELECT instrument_key, reason, quote->>'trade_time', quote->>'volume',
+                      CASE WHEN quote IS NOT NULL THEN COALESCE(quote->>'fetched_at',observed) END
+               FROM discovery_visits WHERE day=?""", (snapshot_day,)
+        ).fetchall()
+        if visits_key is not None:
+            with _COV_LOCK:
+                if len(_VISITS_CACHE) >= 4:
+                    _VISITS_CACHE.clear()
+                _VISITS_CACHE[visits_key] = visit_rows
     counts = dict.fromkeys(("ACTIVE", "ILLIQUID_NO_RECENT_TRADE", "FEED_STALE", "UNAVAILABLE"), 0)
     candidates = 0
     unavailable_reasons = {}
-    eligible = {item["instrument_key"] for item in selected.values()}
-    checkpoint = record or conn.execute("SELECT * FROM discovery_checkpoints WHERE updated>0 ORDER BY day DESC LIMIT 1").fetchone()
-    snapshot_day = checkpoint["day"] if checkpoint else today
-    for row in conn.execute("""SELECT instrument_key, reason, quote->>'trade_time' AS traded, quote->>'volume' AS volume,
-                    CASE WHEN quote IS NOT NULL THEN COALESCE(quote->>'fetched_at',observed) END AS fetched
-                    FROM discovery_visits WHERE day=?""", (snapshot_day,)):
-        if row["instrument_key"] not in eligible:
+    for key, reason, traded, volume, fetched in visit_rows:
+        if key not in eligible:
             continue
-        state = quote_state(row["fetched"], row["traded"], row["volume"], now, row["reason"])
+        state = quote_state(fetched, traded, volume, now, reason)
         counts[state] += 1
-        candidates += int(state == "ACTIVE" and row["reason"] is None and row["instrument_key"] in execution)
-        if state == "UNAVAILABLE":
-            reason = UNAVAILABLE_REASONS.get(row["reason"], "NO_VALID_SNAPSHOT")
-            unavailable_reasons[reason] = unavailable_reasons.get(reason, 0) + 1
+        if state == "ACTIVE" and reason is None and key in execution:
+            candidates += 1
+        elif state == "UNAVAILABLE":
+            rcode = UNAVAILABLE_REASONS.get(reason, "NO_VALID_SNAPSHOT")
+            unavailable_reasons[rcode] = unavailable_reasons.get(rcode, 0) + 1
     visited = sum(counts.values())
     limit = len(eligible)
     remaining = max(0, limit - visited)
     pace = visited / record["observed_seconds"] if record and record["observed_seconds"] and visited else None
     completed = conn.execute("SELECT MAX(completed_at) FROM discovery_checkpoints").fetchone()[0]
-    session = conn.execute("SELECT state FROM trading_sessions WHERE state IN ('ACTIVE','PAUSED','WIND_DOWN','ENDING') ORDER BY started DESC LIMIT 1").fetchone()
     market_phase = "MARKET_OPEN" if "NORMAL_OPEN" in venue_status else "MARKET_CLOSED" if all(venue_status) else "MARKET_STATUS_UNKNOWN"
-    session_phase = session[0] if session else "SESSION_IDLE"
     fresh, illiquid, feed_stale, unavailable = counts.values()
-    universe = max(totals[0] or len(known), limit)  # eligible is drawn from `known` (DB catalogue plus live market catalogue), so the universe can never be smaller
-    return {"day": today, "universe": universe, "companies": totals[1] or None,
+    universe = max(cat_count or len(known_keys), limit)  # eligible is drawn from `known` (DB catalogue plus live market catalogue), so the universe can never be smaller
+    out = {"day": today, "universe": universe, "companies": companies,
             "eligible": limit, "subscribed": subscribed, "scanned": visited, "unscanned": remaining,
             "coverage_pct": round(100 * visited / limit, 2) if limit else None, "fresh": fresh, "stale": illiquid + feed_stale,
             "unavailable": unavailable, "candidates": candidates, "batch": json.loads(record["batch"]) if record else [],
@@ -184,9 +267,15 @@ def coverage(conn, market, now=None):
             "snapshot_day": snapshot_day,
             "last_full_at": completed, "next_rotation": record["next_at"] if record else None,
             "estimated_seconds": round(remaining / pace) if pace else None,
-            "watchlists": conn.execute("SELECT COUNT(*) FROM watchlists").fetchone()[0],
-            "positions": conn.execute("SELECT COUNT(*) FROM positions").fetchone()[0], "subscription_reasons": priority,
+            "watchlists": watchlists_count,
+            "positions": positions_count, "subscription_reasons": priority,
             "subscription_changes": changes}
+    if result_key is not None:
+        with _COV_LOCK:
+            if len(_RESULT_CACHE) >= _RESULT_CACHE_MAX:
+                _RESULT_CACHE.clear()
+            _RESULT_CACHE[result_key] = out
+    return out
 
 
 def discovery_router(current_store, market):

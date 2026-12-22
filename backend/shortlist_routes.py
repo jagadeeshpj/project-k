@@ -2,6 +2,7 @@
 import json
 import sqlite3
 import time
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
 
@@ -115,9 +116,23 @@ def shortlist_router(pipeline, current_store, market, research_service) -> APIRo
                     "horizons": {}}
         limit = max(1, min(limit, 500))
         pick = [horizon] if horizon else list(snap.horizons)
+        sdates = getattr(snap, "session_dates", None) or {}
+        exc_map = getattr(snap, "excluded", None) or {}
+        stale_map = getattr(snap, "stale_examples", None) or {}
+        ref_map = getattr(snap, "reference", None) or {}
         return {"available": True, "generation": snap.generation, "built_at": snap.built_at, "listings": snap.listings,
-                "horizons": {h: {"scored": snap.scored.get(h, 0), "rows": [
-                    {"symbol": c.symbol, "instrument_key": c.instrument_key, "isin": c.isin, "score": c.score,
+                "reference": dict(ref_map),
+                "horizons": {h: {"scored": snap.scored.get(h, 0),
+                                 "excluded": dict(exc_map.get(h) or {}),
+                                 "stale_examples": [dict(x) for x in stale_map.get(h) or ()],
+                                 "rows": [
+                    {"symbol": c.symbol, "instrument_key": c.instrument_key,
+                     "exchange": "NSE" if c.instrument_key.startswith("NSE_") else "BSE",
+                     "isin": c.isin, "score": c.score,
+                     "session_date": sdates.get(c.instrument_key),
+                     "freshness": ("LIVE" if (h == "intraday" and c.reason != "PRE-OPEN ESTIMATE"
+                                              and "estimate" not in (c.factors or {})) else "HISTORICAL"),
+                     "factors": {k: round(v, 2) for k, v in (c.factors or {}).items() if isinstance(v, (int, float))},
                      "reason": c.reason} for c in snap.horizons.get(h, ())
                     if exchange == "BOTH" or c.instrument_key.startswith(f"{exchange}_")][:limit]} for h in pick}}
 
@@ -155,13 +170,29 @@ def shortlist_router(pipeline, current_store, market, research_service) -> APIRo
         sp = st.get("speed") or {}
         enough = (sp.get("samples") or 0) >= 3  # measured speed only once there are 3 samples
         speed = {k: sp.get(k) if enough else None for k in ("instruments_per_s", "reviews_per_h", "eta_s")}
+        pipe = dict(st.get("pipeline") or {})
+        if "scan_status" not in pipe:
+            stage = pipe.get("stage") or ""
+            s1 = st.get("stage1") or {}
+            if stage in ("FAILED", "ERROR", "INTERRUPTED"):
+                pipe["scan_status"] = "FAILED"
+            elif stage in ("RUNNING", "STAGE1"):
+                pipe["scan_status"] = "RUNNING"
+            elif s1.get("universe") and (s1.get("scanned") or 0) >= s1["universe"] and not (s1.get("remaining") or 0):
+                pipe["scan_status"] = "PARTIAL" if st.get("delays") else "COMPLETED"
+            elif (s1.get("scanned") or 0) > 0:
+                pipe["scan_status"] = "PARTIAL"
+            else:
+                pipe["scan_status"] = "QUEUED"
         ms = market.status(load_market_settings(store))
         upstox = {"websocket": ms.get("websocket"), "rate_limit_count": ms.get("rate_limit_count"),
                   "retry_after_seconds": ms.get("retry_after_seconds"),
+                  **{k: ms.get(k) for k in ("token_status", "auth_type", "market_data", "last_rest_quote_at",
+                                            "last_tick", "api_latency_ms", "segments") if k in ms},
                   **{f"reads_{b['window_seconds']}s": f"{b['used']}/{b['limit']}" for b in ms.get("read_budget") or []}}
         nxt = st.get("next") or {}
         return {
-            "pipeline": st.get("pipeline") or {}, "stage1": st.get("stage1") or {}, "data": st.get("data") or {},
+            "pipeline": pipe, "stage1": st.get("stage1") or {}, "data": st.get("data") or {},
             "shortlist": by_h,
             "tracked": {"count": len(reasons), "items": [{"symbol": s, "reasons": r} for s, r in sorted(reasons.items())]},
             "ai": {"current": current_ai},

@@ -3,10 +3,16 @@
  * scroll-position registry, and visibility/route-aware polling lifecycle manager.
  */
 export const WORKSPACES = {
+  home: { label: "Home", section: "COMMAND OVERVIEW", tabs: [] },
+  discover: { label: "Discover", section: "OPPORTUNITY DISCOVERY", tabs: [] },
+  "ai-research": { label: "AI Research", section: "STOCK INTELLIGENCE", tabs: [] },
+  portfolio: { label: "Portfolio", section: "PORTFOLIO & PAPER TRADING", tabs: [] },
+  activity: { label: "Activity", section: "DECISIONS, ALERTS & AUDIT", tabs: [] },
   mission: { label: "Mission Control", section: "AI OPERATIONS", tabs: [] },
   radar: { label: "Opportunity Radar", section: "DISCOVERY & TRACKING", tabs: [] },
   decisions: { label: "Decision Centre", section: "DECISIONS & EVIDENCE", tabs: [] },
   guardian: { label: "Portfolio Guardian", section: "POSITIONS & ROTATION", tabs: [] },
+  "order-flow": { label: "Order Flow Intelligence", section: "ORDER FLOW & BLOCKS", tabs: [] },
   "research-terminal": { label: "Research Terminal", section: "COMPANY RESEARCH", tabs: [] },
   lab: { label: "Performance Lab", section: "ANALYTICS & VALIDATION", tabs: [] },
   overview: {
@@ -42,36 +48,31 @@ export const WORKSPACES = {
       { id: "intelligence", label: "Corporate Intelligence" },
     ],
   },
-  portfolio: {
-    label: "Portfolio & Analytics",
-    section: "PORTFOLIO & BACKTESTING",
-    tabs: [
-      { id: "blotter", label: "Paper Portfolio & Blotter" },
-      { id: "performance", label: "Performance & Stress" },
-      { id: "holdings", label: "My Holdings" },
-      { id: "backtest", label: "Backtest Laboratory" },
-    ],
-  },
   settings: {
     label: "Settings",
     section: "SYSTEM & CONFIGURATION",
     tabs: [
-      { id: "upstox", label: "Upstox & Market Data" },
-      { id: "ai", label: "AI Providers & Engine" },
-      { id: "risk", label: "Risk & Costs" },
+      { id: "market-data", label: "Market Data" },
+      { id: "ai-providers", label: "AI Providers" },
+      { id: "trading-risk", label: "Trading & Risk" },
       { id: "notifications", label: "Notifications" },
-      { id: "system", label: "System, Recovery & Preferences" },
+      { id: "system-recovery", label: "System & Recovery" },
     ],
   },
 };
 
 export const LEGACY_ROUTE_MAP = {
-  mission: { workspace: "mission", tab: null, view: "mission" },
-  radar: { workspace: "radar", tab: null, view: "radar" },
-  decisions: { workspace: "decisions", tab: null, view: "decisions" },
-  guardian: { workspace: "guardian", tab: null, view: "guardian" },
-  "research-terminal": { workspace: "research-terminal", tab: null, view: "research-terminal" },
-  lab: { workspace: "lab", tab: null, view: "lab" },
+  home: { workspace: "home", tab: null, view: "home" },
+  mission: { workspace: "home", tab: null, view: "home" },
+  discover: { workspace: "discover", tab: null, view: "discover" },
+  "ai-research": { workspace: "ai-research", tab: null, view: "ai-research" },
+  activity: { workspace: "activity", tab: null, view: "activity" },
+  radar: { workspace: "discover", tab: null, view: "discover" },
+  decisions: { workspace: "activity", tab: null, view: "activity" },
+  guardian: { workspace: "portfolio", tab: null, view: "portfolio" },
+  "order-flow": { workspace: "order-flow", tab: null, view: "order-flow" },
+  "research-terminal": { workspace: "ai-research", tab: null, view: "ai-research" },
+  lab: { workspace: "portfolio", tab: null, view: "portfolio" },
   overview: { workspace: "overview", tab: null, view: "overview" },
   command: { workspace: "overview", tab: null, view: "overview" },
   terminal: { workspace: "terminal", tab: "chart", view: "chart" },
@@ -82,48 +83,48 @@ export const LEGACY_ROUTE_MAP = {
   live: { workspace: "ai-center", tab: "live", view: "live" },
   monitor: { workspace: "ai-center", tab: "live", view: "monitor" },
   agents: { workspace: "ai-center", tab: "agents", view: "agents" },
-  "ai-router": { workspace: "ai-center", tab: "router", view: "ai-router" },
-  usage: { workspace: "ai-center", tab: "router", view: "usage" },
+  "ai-router": { workspace: "settings", tab: "ai-providers", view: "ai-router" },
+  usage: { workspace: "settings", tab: "ai-providers", view: "usage" },
   "research-studio": { workspace: "research-studio", tab: "market-research", view: "market-research" },
   "market-research": { workspace: "research-studio", tab: "market-research", view: "market-research" },
   buddy: { workspace: "research-studio", tab: "buddy", view: "buddy" },
   investment: { workspace: "research-studio", tab: "investment", view: "investment" },
   intelligence: { workspace: "research-studio", tab: "intelligence", view: "intelligence" },
-  portfolio: { workspace: "portfolio", tab: "blotter", view: "portfolio" },
-  performance: { workspace: "portfolio", tab: "performance", view: "performance" },
+  portfolio: { workspace: "portfolio", tab: null, view: "portfolio" },
+  performance: { workspace: "portfolio", tab: null, view: "portfolio" },
   holdings: { workspace: "portfolio", tab: "holdings", view: "holdings" },
   research: { workspace: "portfolio", tab: "backtest", view: "research" },
-  settings: { workspace: "settings", tab: "system", view: "settings" },
-  upstox: { workspace: "settings", tab: "upstox", view: "upstox" },
-  providers: { workspace: "settings", tab: "ai", view: "providers" },
-  engine: { workspace: "settings", tab: "ai", view: "engine" },
-  "intelligence-settings": { workspace: "settings", tab: "ai", view: "intelligence-settings" },
-  risk: { workspace: "settings", tab: "risk", view: "risk" },
+  settings: { workspace: "settings", tab: "system-recovery", view: "settings" },
+  upstox: { workspace: "settings", tab: "market-data", view: "upstox" },
+  providers: { workspace: "settings", tab: "ai-providers", view: "providers" },
+  engine: { workspace: "settings", tab: "system-recovery", view: "engine" },
+  "intelligence-settings": { workspace: "settings", tab: "system-recovery", view: "intelligence-settings" },
+  risk: { workspace: "settings", tab: "trading-risk", view: "risk" },
   notifications: { workspace: "settings", tab: "notifications", view: "notifications" },
-  system: { workspace: "settings", tab: "system", view: "system" },
-  recovery: { workspace: "settings", tab: "system", view: "recovery" },
+  system: { workspace: "settings", tab: "system-recovery", view: "system" },
+  recovery: { workspace: "settings", tab: "system-recovery", view: "recovery" },
 };
 
-// "#settings/<section>" -> the existing settings tab/view that holds that section.
+// "#settings/<section>" -> the 5 organized Settings groups.
 const SETTINGS_SUB = {
-  general: { workspace: "settings", tab: "system", view: "settings" },
-  appearance: { workspace: "settings", tab: "system", view: "settings" },
-  "market-data": LEGACY_ROUTE_MAP.upstox,
-  "trading-risk": LEGACY_ROUTE_MAP.risk,
-  research: LEGACY_ROUTE_MAP.engine,
-  "ai-providers": LEGACY_ROUTE_MAP.providers,
-  notifications: LEGACY_ROUTE_MAP.notifications,
-  storage: LEGACY_ROUTE_MAP.recovery,
-  security: { workspace: "settings", tab: "system", view: "settings" },
-  diagnostics: LEGACY_ROUTE_MAP.system,
+  general: { workspace: "settings", tab: "system-recovery", view: "settings" },
+  appearance: { workspace: "settings", tab: "system-recovery", view: "settings" },
+  "market-data": { workspace: "settings", tab: "market-data", view: "upstox" },
+  "trading-risk": { workspace: "settings", tab: "trading-risk", view: "risk" },
+  research: { workspace: "settings", tab: "system-recovery", view: "engine" },
+  "ai-providers": { workspace: "settings", tab: "ai-providers", view: "providers" },
+  notifications: { workspace: "settings", tab: "notifications", view: "notifications" },
+  storage: { workspace: "settings", tab: "system-recovery", view: "recovery" },
+  security: { workspace: "settings", tab: "system-recovery", view: "settings" },
+  diagnostics: { workspace: "settings", tab: "system-recovery", view: "system" },
+  "system-recovery": { workspace: "settings", tab: "system-recovery", view: "settings" },
 };
 
 const activeTabs = {
   terminal: "chart",
   "ai-center": "live",
   "research-studio": "market-research",
-  portfolio: "blotter",
-  settings: "upstox",
+  settings: "market-data",
 };
 
 const SAVED_EXCHANGE = (() => {
@@ -134,9 +135,9 @@ const SAVED_EXCHANGE = (() => {
 })();
 
 const state = {
-  workspace: "mission",
+  workspace: "home",
   tab: null,
-  page: "mission",
+  page: "home",
   symbol: "",
   exchange: SAVED_EXCHANGE,
   connected: false,
@@ -226,14 +227,14 @@ export const NexusStore = {
     let route = (rawHash || "").replace(/^#/, "").split("?")[0];
     // "#radar/ipos": base selects the workspace, the sub-view is read by the workspace module (ws/ui.js subview()).
     let [base, sub = null] = route.split("/");
-    // "#buddy-drawer" is an overlay (ws/buddy-drawer.js), not a view: keep Mission Control underneath, no unknown-route toast.
-    if (route === "buddy-drawer") return { ...LEGACY_ROUTE_MAP.mission, tab: null, route, sub: null };
+    // "#buddy-drawer" is an overlay (ws/buddy-drawer.js), not a view: keep Home underneath, no unknown-route toast.
+    if (route === "buddy-drawer") return { ...LEGACY_ROUTE_MAP.home, tab: null, route, sub: null };
     let unknown = null;
     let mapped = LEGACY_ROUTE_MAP[base] && (sub == null || !LEGACY_ROUTE_MAP[base].tab) ? LEGACY_ROUTE_MAP[base] : LEGACY_ROUTE_MAP[route];
     if (base === "settings" && sub && SETTINGS_SUB[sub]) mapped = SETTINGS_SUB[sub];
     if (!mapped) {
-      // Empty or unknown hash lands on Mission Control; shell.js toasts the unknown case and fixes the URL.
-      unknown = route; route = "mission"; sub = null; mapped = LEGACY_ROUTE_MAP.mission;
+      // Empty or unknown hash lands on Home; shell.js toasts the unknown case and fixes the URL.
+      unknown = route; route = "home"; sub = null; mapped = LEGACY_ROUTE_MAP.home;
     }
     const tab = mapped.tab || activeTabs[mapped.workspace] || null;
     if (tab) activeTabs[mapped.workspace] = tab;
@@ -245,6 +246,11 @@ export const NexusStore = {
    */
   activeViews(workspace, tab, view) {
     if (workspace === "missing") return new Set(["missing"]);
+    if (workspace === "home") return new Set(["home"]);
+    if (workspace === "discover") return new Set(["discover"]);
+    if (workspace === "ai-research") return new Set(["ai-research"]);
+    if (workspace === "portfolio" && !tab) return new Set(["portfolio"]);
+    if (workspace === "activity") return new Set(["activity"]);
     if (view === "monitor") return new Set(["monitor"]);
     if (workspace === "overview") return new Set(["overview"]);
     if (workspace === "terminal") {
@@ -270,11 +276,11 @@ export const NexusStore = {
       return new Set(["portfolio"]);
     }
     if (workspace === "settings") {
-      if (tab === "upstox") return new Set(["upstox"]);
-      if (tab === "ai") return new Set(["providers", "engine", "intelligence-settings"]);
-      if (tab === "risk") return new Set(["risk"]);
+      if (tab === "market-data" || tab === "upstox") return new Set(["upstox"]);
+      if (tab === "ai-providers" || tab === "ai") return new Set(["providers", "ai-router", "usage"]);
+      if (tab === "trading-risk" || tab === "risk") return new Set(["risk"]);
       if (tab === "notifications") return new Set(["notifications"]);
-      return new Set(["settings", "recovery", "system"]);
+      return new Set(["settings", "recovery", "system", "engine", "intelligence-settings"]);
     }
     return new Set([view]);
   },

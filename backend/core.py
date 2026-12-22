@@ -122,6 +122,8 @@ class Store:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys=ON")
         conn.execute("PRAGMA synchronous=FULL")
+        conn.execute("PRAGMA cache_size=-32000")
+        conn.execute("PRAGMA temp_store=MEMORY")
         return conn
 
     def init(self):
@@ -246,12 +248,16 @@ class Store:
                     if column not in present:
                         c.execute(f"ALTER TABLE audit_log ADD COLUMN {column} TEXT")
                 prev = ""
-                for row in c.execute("SELECT id,event_id,created_at,event,actor,detail FROM audit_log ORDER BY id").fetchall():
-                    chained = (row["id"], row["event_id"] or str(uuid4()), row["created_at"], row["event"],
-                               row["actor"] or "legacy", row["detail"], prev)
-                    prev = audit_hash(*chained)
-                    c.execute("UPDATE audit_log SET event_id=?,actor=?,prev_hash=?,hash=? WHERE id=?",
-                              (chained[1], chained[4], chained[6], prev, row["id"]))
+                for row in c.execute("SELECT id,event_id,created_at,event,actor,detail,prev_hash,hash FROM audit_log ORDER BY id").fetchall():
+                    eid = row["event_id"] or str(uuid4())
+                    act = row["actor"] or "legacy"
+                    chained = (row["id"], eid, row["created_at"], row["event"], act, row["detail"], prev)
+                    expected = audit_hash(*chained)
+                    if not (row["event_id"] is not None and row["actor"] is not None
+                            and row["prev_hash"] == prev and row["hash"] == expected):
+                        c.execute("UPDATE audit_log SET event_id=?,actor=?,prev_hash=?,hash=? WHERE id=?",
+                                  (eid, act, prev, expected, row["id"]))
+                    prev = expected
                 for statement in AUDIT_TRIGGERS:
                     c.execute(statement)
                 c.execute("PRAGMA user_version=17")
@@ -259,6 +265,15 @@ class Store:
                 ("cash", str(STARTING_CAPITAL)), ("emergency_stop", "false"), ("mode", "PAPER"),
                 ("shutdown_prepared", "false"),
             ])
+            for index_sql in (
+                "CREATE INDEX IF NOT EXISTS market_observations_retrieved ON market_observations(retrieved)",
+                "CREATE INDEX IF NOT EXISTS candle_cache_latest ON candle_cache_bars(instrument_key,interval,trade_date DESC,close)",
+                "CREATE INDEX IF NOT EXISTS exchange_archive_latest ON exchange_archive_bars(instrument_key,session_date DESC,close)",
+                "CREATE INDEX IF NOT EXISTS discovery_catalog_active ON discovery_catalog(active,eligible,instrument_key)",
+                "CREATE INDEX IF NOT EXISTS historical_screen_key ON historical_screen(run_id,instrument_key,state)",
+                "CREATE INDEX IF NOT EXISTS opportunity_records_sym ON opportunity_records(session_id,symbol,discovered DESC)",
+            ):
+                c.execute(index_sql)
 
     def setting(self, key: str) -> str:
         with self.connect() as c:
@@ -765,7 +780,8 @@ def snapshot(store: Store, quotes: dict | None = None) -> dict:
                   ORDER BY o.id DESC LIMIT 50""")]
         totals = connection.execute("""SELECT COALESCE(SUM(realized_paise),0),COALESCE(SUM(fee_paise),0)
                                     FROM orders WHERE status='FILLED'""").fetchone()
-        reserved = cash_reserved(connection)
+        from backend.paper_execution import pending_reserved_paise
+        reserved = cash_reserved(connection) + pending_reserved_paise(connection)
     for order in orders:
         order["charges"] = json.loads(order["charges"]) if order["charges"] else {"legacy": order["fee_paise"]}
         order["sizing"] = json.loads(order["sizing"]) if order["sizing"] else None

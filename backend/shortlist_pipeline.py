@@ -45,6 +45,7 @@ INTRADAY_QUOTE_AGE_S = 60
 NEWS_LATE_WINDOW_S = 48 * 3600  # late official items older than this are not re-scanned
 NEWS_FLOOR = 65  # same floor intelligence uses: official filings (70) and risk topics (80) clear it, plain media (40) does not
 STALL_AFTER_S = 900  # no stage progress for this long: the supervisor ends the cycle as INTERRUPTED
+QUOTE_STAGE_TIMEOUT_S = 120.0  # bounded wall-clock timeout per quote wave so failures never block Stage 1
 CANCEL_GRACE_S = 10  # a cancelled cycle gets this long to unwind; the supervisor never waits on it forever
 NEWS_WAITING_FOR = ["stage3_dossier", "stage4_research", "stage5_consolidation"]
 
@@ -231,19 +232,23 @@ class _Cycle:
     dossiers: int = 0
     session_share: bool = False
     failed_quotes: dict = field(default_factory=dict)
+    auth_failed: str | None = None
+    catalog_stats: dict = field(default_factory=dict)
+    effective_reference: dict = field(default_factory=dict)
 
 
 class ShortlistPipeline:
     def __init__(self, market, research_service, *, clock=time, sources_factory=default_sources,
                  dispatcher_factory=ResearchDispatcher, scheduler_factory=None, universe=default_universe,
                  market_settings=None, bhavcopy_fetch=None, news_block=None, poll_s: float | None = None,
-                 stall_after_s: float = STALL_AFTER_S):
+                 stall_after_s: float = STALL_AFTER_S, quote_timeout_s: float = QUOTE_STAGE_TIMEOUT_S):
         from backend.upstox import load_settings as upstox_settings
         self.market, self.research, self.clock = market, research_service, clock
         self.sources_factory, self.dispatcher_factory, self.universe = sources_factory, dispatcher_factory, universe
         self.market_settings = market_settings or upstox_settings
         self.bhavcopy_fetch = bhavcopy_fetch or (lambda url: None)  # no source is verified by default (U3)
         self.news_block, self.poll_s, self.stall_after_s = news_block, poll_s, stall_after_s
+        self.quote_timeout_s = quote_timeout_s
         self._progress_m = self._progress_at = None  # monotonic / wall time of the last stage progress
         self.scheduler = (scheduler_factory or default_scheduler)()
         self.events: deque = deque(maxlen=2000)
@@ -252,6 +257,8 @@ class ShortlistPipeline:
         self._last_wake = None
         self._sched_task = None
         self._dispatch_lock = asyncio.Lock()
+        self._cycle_lock = asyncio.Lock()
+        self._active_ctx = None
         self._pressure = None
         self._dispatcher = None
         self._news_seen = None
@@ -262,9 +269,9 @@ class ShortlistPipeline:
                         "resources": {}, "resident": {}}
 
     # ------------------------------------------------------------ control and telemetry
-    def wake(self, reason: str) -> bool:
+    def wake(self, reason: str, *, force: bool = False) -> bool:
         now = self.clock.monotonic()
-        if self._last_wake is not None and now - self._last_wake < WAKE_EVERY_S:
+        if not force and self._last_wake is not None and now - self._last_wake < WAKE_EVERY_S:
             return False
         self._last_wake = now
         self.events.append(("wake", reason))
@@ -275,7 +282,20 @@ class ShortlistPipeline:
         """In-memory telemetry in the shape shortlist_routes (T13) reads. Speed is measured (None until sampled);
         `blocked` lists per-symbol blocks only, Emergency Stop is pipeline.emergency_stop."""
         st = self._status
-        return {"pipeline": {k: st[k] for k in ("stage", "window", "modes", "cycle_id", "trigger", "emergency_stop")},
+        stage = st["stage"]
+        if stage in ("FAILED", "ERROR", "INTERRUPTED"):
+            scan_status = "FAILED"
+        elif stage in ("RUNNING", "STAGE1"):
+            scan_status = "RUNNING"
+        elif st["universe"] and st["scanned"] >= st["universe"] and st["remaining"] == 0:
+            scan_status = "PARTIAL" if (st["delays"] or st["data"].get("quotes_failed")) else "COMPLETED"
+        elif st["scanned"] > 0:
+            scan_status = "PARTIAL"
+        else:
+            scan_status = "QUEUED"
+        pipe = {k: st[k] for k in ("stage", "window", "modes", "cycle_id", "trigger", "emergency_stop")}
+        pipe["scan_status"] = scan_status
+        return {"pipeline": pipe,
                 "stage1": {"universe": st["universe"], "scanned": st["scanned"], "remaining": st["remaining"]},
                 "speed": {"instruments_per_s": st["speed"], "reviews_per_h": None, "eta_s": st["eta_s"],
                           "samples": st["samples"]},
@@ -354,25 +374,105 @@ class ShortlistPipeline:
             estop = False
         return settings, estop
 
+    def _force_close_interrupted(self, store, ctx) -> None:
+        with store.connect() as conn:
+            conn.execute("UPDATE shortlist_cycles SET ended=?, state='INTERRUPTED' WHERE id=? AND state='RUNNING'",
+                         (int(self.clock.time()), ctx.id))
+            conn.commit()
+
+    def _build_data_summary(self, store, ctx) -> dict:
+        """Honest full-universe freshness breakdown distinguishing historical cached bars from live quotes."""
+        keys = list(self._by_key)
+        feats = ctx.features
+        if not feats and keys:
+            with store.connect() as conn:
+                feats = sf.load_features(conn, keys)
+        ref_imported = bool(ctx.reference)
+        ref_by_venue = dict(ctx.effective_reference or ctx.reference)
+        if not ref_by_venue:
+            latest_all = max((getattr(row, "session_date", None) or "" for row in feats.values()), default="")
+            if latest_all:
+                ref_by_venue = {"NSE": latest_all, "BSE": latest_all}
+        fallback_ref = max(ref_by_venue.values(), default="")
+        bars_fresh = bars_stale = bars_missing = 0
+        latest_session = None
+        for k in keys:
+            row = feats.get(k)
+            d = getattr(row, "session_date", None) if row is not None else None
+            if not d or not (getattr(row, "bars", 0) or 0):
+                bars_missing += 1
+                continue
+            if latest_session is None or d > latest_session:
+                latest_session = d
+            vref = ref_by_venue.get(k.partition("_")[0]) or fallback_ref
+            if vref and d >= vref:
+                bars_fresh += 1
+            else:
+                bars_stale += 1
+        now = self._now()
+        live_fresh = 0
+        for q in ctx.quotes.values():
+            tt = q.get("trade_time") if isinstance(q, dict) else None
+            if tt and now - tt <= INTRADAY_QUOTE_AGE_S:
+                live_fresh += 1
+        live_stale = len(ctx.quotes) - live_fresh
+        q_source = "LIVE_QUOTES" if live_fresh > 0 else ("AUTH_FAILED" if ctx.auth_failed else "UNAVAILABLE")
+        out = {
+            "reference": dict(ctx.reference),
+            "universe": dict(ctx.catalog_stats),
+            "bars": {
+                "source": "HISTORICAL_CACHE",
+                "reference_imported": ref_imported,
+                "latest_session": latest_session,
+                "total": len(keys),
+                "processed": len(feats),
+                "fresh": bars_fresh,
+                "stale": bars_stale,
+                "missing": bars_missing,
+                "unavailable": bars_missing,
+            },
+            "quotes": {
+                "source": q_source,
+                "fresh": live_fresh,
+                "stale": live_stale,
+                "failed": len(ctx.failed_quotes),
+                "unavailable": max(0, len(keys) - live_fresh - live_stale),
+            },
+        }
+        if ctx.failed_quotes:
+            out["quotes_failed"] = dict(ctx.failed_quotes)
+        return out
+
     async def run_cycle(self, store, *, trigger: Literal["startup", "schedule", "wake", "event"]) -> dict:
         """Supervisor: the cycle runs as a task; no stage progress for `stall_after_s` cancels it (INTERRUPTED), so a
         hung stage can never block the next cycle. A heartbeat is not progress."""
-        task = asyncio.ensure_future(self._run_cycle(store, trigger=trigger))
-        self._touch()
-        try:
-            while True:
-                await asyncio.wait({task}, timeout=min(5.0, self.stall_after_s / 4))
-                if task.done():
-                    return task.result()
-                if self.clock.monotonic() - self._progress_m > self.stall_after_s:
-                    task.cancel()
-                    await asyncio.wait({task}, timeout=CANCEL_GRACE_S)
-                    self._delay("stalled", f"no stage progress for {self.stall_after_s:g}s")
-                    return {"ran": False, "reason": "stalled", "next_in_s": 60}
-        except asyncio.CancelledError:
-            task.cancel()
-            await asyncio.wait({task}, timeout=CANCEL_GRACE_S)
-            raise
+        if self._cycle_lock.locked():
+            return {"ran": False, "reason": "already_running", "next_in_s": 5}
+        async with self._cycle_lock:
+            task = asyncio.ensure_future(self._run_cycle(store, trigger=trigger))
+            self._touch()
+            try:
+                while True:
+                    await asyncio.wait({task}, timeout=min(5.0, self.stall_after_s / 4))
+                    if task.done():
+                        return task.result()
+                    if self.clock.monotonic() - self._progress_m > self.stall_after_s:
+                        task.cancel()
+                        await asyncio.wait({task}, timeout=CANCEL_GRACE_S)
+                        if self._active_ctx is not None:
+                            await run_in_threadpool(self._force_close_interrupted, store, self._active_ctx)
+                        self._status.update(stage="INTERRUPTED", current=None)
+                        self._delay("stalled", f"no stage progress for {self.stall_after_s:g}s")
+                        return {"ran": False, "reason": "stalled", "next_in_s": 60}
+            except asyncio.CancelledError:
+                task.cancel()
+                await asyncio.wait({task}, timeout=CANCEL_GRACE_S)
+                if self._active_ctx is not None:
+                    try:
+                        self._force_close_interrupted(store, self._active_ctx)
+                    except Exception:  # noqa: BLE001 - best-effort cleanup on cancellation
+                        pass
+                raise
 
     async def _run_cycle(self, store, *, trigger) -> dict:
         settings, estop = await run_in_threadpool(self._read_state, store)
@@ -392,7 +492,10 @@ class ShortlistPipeline:
         ctx = None
         try:
             ctx = await run_in_threadpool(self._open, store, settings, window.name, decision.workload, estop, trigger, now)
-            self._status.update(stage="RUNNING", cycle_id=ctx.id, data={"reference": ctx.reference})
+            self._active_ctx = ctx
+            self._status["delays"] = []
+            self._status.update(stage="RUNNING", cycle_id=ctx.id,
+                                data={"reference": ctx.reference, "universe": dict(ctx.catalog_stats)})
             self._touch()
             await run_in_threadpool(self._warmup_resident, store, ctx)
             await self._positions(store, ctx)                                   # R2 (P0)
@@ -402,9 +505,11 @@ class ShortlistPipeline:
                 await self._gap_recovery(store, ctx, trigger)                   # R3
             await self._previous_shortlist(store, ctx)                          # R4 (P2)
             await self._stage1(store, ctx)                                      # R5 -> stages 2, 3, 4, 5 streaming
+            self._status["data"] = await run_in_threadpool(self._build_data_summary, store, ctx)
             await self._finish_stage3(ctx)
             self._touch()
             await self._research_round(store, ctx)                              # R6 + Stage 4 completion -> Stage 5
+            self._status["data"] = await run_in_threadpool(self._build_data_summary, store, ctx)
             stats = await run_in_threadpool(self._close, store, ctx, "COMPLETE")
             nxt = settings.rescore_minutes * 60 if window.name == "market" else 900
             self._status.update(stage="IDLE", current=None, last_ok={**self._status["last_ok"], "cycle_at": now},
@@ -418,9 +523,10 @@ class ShortlistPipeline:
                     self._close(store, ctx, "INTERRUPTED")
                 except Exception:  # noqa: BLE001 - recovery requeues RUNNING cycles anyway
                     pass
-            self._status.update(stage="INTERRUPTED")
+            self._status.update(stage="INTERRUPTED", current=None)
             raise
         finally:
+            self._active_ctx = None
             if started_here:
                 self._sched_stop.set()
                 await asyncio.gather(self._sched_task, return_exceptions=True)
@@ -437,6 +543,12 @@ class ShortlistPipeline:
                                  "ORDER BY started DESC, rowid DESC LIMIT 1", (window,)).fetchone()
             conn.execute(f"UPDATE shortlist_cycles SET state='ABANDONED' WHERE state IN ({','.join('?' * len(RESUMABLE))})"
                          " AND started<?", (*RESUMABLE, now - 86400))
+            try:
+                cat_rows = conn.execute(
+                    "SELECT exchange, eligible, COUNT(*) FROM discovery_catalog WHERE active=1 GROUP BY exchange, eligible"
+                ).fetchall()
+            except sqlite3.OperationalError:
+                cat_rows = []
         if resumable:
             cid, cursor = resumable[0], json.loads(resumable[1] or "{}")
             with store.connect() as conn:
@@ -448,6 +560,29 @@ class ShortlistPipeline:
         with store.connect() as conn:
             pool = rank.load_pool(conn, q, prior_cutoffs=cutoffs)
         universe = self.universe(store)
+        if cat_rows:
+            cstats = {"total": 0, "eligible": 0, "restricted": 0, "nse_total": 0, "bse_total": 0,
+                      "nse_eligible": 0, "bse_eligible": 0}
+            for ex, elig, cnt in cat_rows:
+                cstats["total"] += cnt
+                if elig:
+                    cstats["eligible"] += cnt
+                else:
+                    cstats["restricted"] += cnt
+                if ex == "NSE":
+                    cstats["nse_total"] += cnt
+                    if elig:
+                        cstats["nse_eligible"] += cnt
+                elif ex == "BSE":
+                    cstats["bse_total"] += cnt
+                    if elig:
+                        cstats["bse_eligible"] += cnt
+        else:
+            cstats = {"total": len(universe), "eligible": len(universe), "restricted": 0,
+                      "nse_total": sum(1 for u in universe if u["instrument_key"].startswith("NSE_")),
+                      "bse_total": sum(1 for u in universe if u["instrument_key"].startswith("BSE_")),
+                      "nse_eligible": sum(1 for u in universe if u["instrument_key"].startswith("NSE_")),
+                      "bse_eligible": sum(1 for u in universe if u["instrument_key"].startswith("BSE_"))}
         if not any(pool.items[h] for h in HORIZONS):  # a cold pool waits for max(2 chunks, 10%) before promoting
             pool = rank.Pool(q, prior_cutoffs=cutoffs, warmup=max(2 * settings.chunk_size, -(-len(universe) // 10)))
         self.scheduler.budget.set_share(settings.read_share_session if session else settings.read_share_idle)
@@ -467,7 +602,26 @@ class ShortlistPipeline:
         if self._sources.setup in (None, detail._ABSENT["setup"]):  # T9 left setup unwired; local bars only
             self._sources.setup = lambda symbol: cached_setup(store, (self._keys.get(symbol.upper()) or {}).get(
                 "instrument_key"), symbol, now)
-        ctx = _Cycle(cid, window, work, estop, settings, now, _reference(store), pool, session_share=bool(session))
+        ref = _reference(store)
+        eff_ref = dict(ref)
+        if not eff_ref:
+            latest_all = ""
+            with store.connect() as conn:
+                for sql in (
+                    "SELECT MAX(trade_date) FROM candle_cache_bars WHERE interval='1d'",
+                    "SELECT MAX(session_date) FROM shortlist_eod_bars",
+                    "SELECT MAX(session_date) FROM shortlist_features",
+                ):
+                    try:
+                        val = conn.execute(sql).fetchone()[0]
+                        if val and val > latest_all:
+                            latest_all = val
+                    except sqlite3.OperationalError:
+                        continue
+            if latest_all:
+                eff_ref = {"NSE": latest_all, "BSE": latest_all}
+        ctx = _Cycle(cid, window, work, estop, settings, now, ref, pool, session_share=bool(session),
+                     catalog_stats=cstats, effective_reference=eff_ref)
         ctx.cursor = cursor
         self._event("cycle", id=cid, resumed=bool(resumable), window=window, trigger=trigger)
         return ctx
@@ -503,17 +657,43 @@ class ShortlistPipeline:
     async def _quotes(self, store, ctx, keys, priority, max_age_s):
         if not keys:
             return {}
+        if ctx.auth_failed:
+            raw = await run_in_threadpool(data._reuse, store, keys, ctx.now, max_age_s)
+            missing = {k: ctx.auth_failed for k in keys if k not in raw}
+            if missing:
+                ctx.failed_quotes.update(missing)
+                self._status["data"] = {**self._status["data"], "quotes_failed": dict(ctx.failed_quotes)}
+            out = {k: q for k, r in raw.items() if (q := _normalize(r, self._now()))}
+            ctx.quotes.update(out)
+            return out
         failed = {}
         try:
             settings = await run_in_threadpool(self.market_settings, store)
-            raw = await data.bulk_quotes(self.market, settings, self.scheduler, keys, priority=priority, now=ctx.now,
-                                         max_age_s=max_age_s, store=store)
+            raw = await asyncio.wait_for(
+                data.bulk_quotes(self.market, settings, self.scheduler, keys, priority=priority, now=ctx.now,
+                                 max_age_s=max_age_s, store=store, on_progress=self._touch),
+                timeout=self.quote_timeout_s,
+            )
+        except asyncio.TimeoutError:
+            msg = f"quote fetch timed out after {self.quote_timeout_s:g}s"
+            timed_out = {k: msg for k in keys if k not in ctx.quotes}
+            if timed_out:
+                ctx.failed_quotes.update(timed_out)
+                self._status["data"] = {**self._status["data"], "quotes_failed": dict(ctx.failed_quotes)}
+            self._delay(f"quotes:{priority.name}", msg)
+            return {}
         except getattr(data, "PartialQuoteError", ()) as e:  # keep every quote that did arrive; failures stay explicit
             raw, failed = e.records, e.failed
+            if getattr(e, "auth_failed", False):
+                ctx.auth_failed = next(iter(failed.values()), "Upstox auth failed")
             ctx.failed_quotes.update(failed)
             self._status["data"] = {**self._status["data"], "quotes_failed": dict(ctx.failed_quotes)}
             self._delay(f"quotes:{priority.name}", f"{len(failed)} quotes failed: {next(iter(failed.values()), '')}")
         except (MarketError, OSError, ValueError) as e:  # missing keys stay UNAVAILABLE
+            if isinstance(e, MarketError) and e.status in (401, 403):
+                ctx.auth_failed = str(e)
+                ctx.failed_quotes.update({k: str(e) for k in keys if k not in ctx.quotes})
+                self._status["data"] = {**self._status["data"], "quotes_failed": dict(ctx.failed_quotes)}
             self._delay(f"quotes:{priority.name}", e)
             return {}
         out = {k: q for k, r in raw.items() if (q := _normalize(r, self._now()))}
@@ -740,7 +920,8 @@ class ShortlistPipeline:
         self.resident.retain(self._by_key)
         now = self._now()
         live = {k: q for k, q in ctx.quotes.items() if now - (q.get("trade_time") or 0) <= INTRADAY_QUOTE_AGE_S}
-        snap = self.resident.rebuild(ctx.pool.quotas, settings=ctx.settings, now=now, quotes=live)
+        snap = self.resident.rebuild(ctx.pool.quotas, settings=ctx.settings, now=now, quotes=live,
+                                     reference=ctx.effective_reference)
         self._status["resident"] = {"generation": snap.generation, "built_at": snap.built_at, "listings": snap.listings}
 
     @staticmethod
@@ -791,16 +972,25 @@ class ShortlistPipeline:
         fund = await run_in_threadpool(self._fundamentals_for, store, ctx, rows) if need_fund else {}
         self.resident.update(rows, self._by_key, fund)
         promotions = []
+        now = self._now()
+        ref_map = ctx.effective_reference
+        fallback_ref = max(ref_map.values(), default="")
         for row in rows:
             ctx.features[row.instrument_key] = row
             u = self._by_key.get(row.instrument_key) or {"symbol": row.symbol, "isin": None}
             q = ctx.quotes.get(row.instrument_key)
-            live = q if q and self._now() - (q.get("trade_time") or 0) <= INTRADAY_QUOTE_AGE_S else None
+            live = q if q and now - (q.get("trade_time") or 0) <= INTRADAY_QUOTE_AGE_S else None
+            venue = "NSE" if row.instrument_key.startswith("NSE_") else "BSE"
+            vref = ref_map.get(venue) or fallback_ref
+            is_stale = bool(vref and row.session_date and row.session_date < vref)
             for h in HORIZONS:
                 if not ctx.pool.quotas[h]["pool"]:
                     continue
-                pts, factors, reason = rank.score(h, row.metrics, quote=live if h == "intraday" else None,
-                                                  fundamentals=fund.get(row.instrument_key), settings=ctx.settings)
+                pts, factors, reason = rank.score(
+                    h, row.metrics, quote=live if h == "intraday" else None,
+                    fundamentals=fund.get(row.instrument_key), settings=ctx.settings,
+                    stale=is_stale, session_date=row.session_date, reference_date=vref,
+                )
                 promotions += ctx.pool.offer(Candidate(h, row.instrument_key, u["symbol"], u["isin"], pts, factors, reason))
         await self._preempt(store, ctx, ctx.pool.demotions())
         if "stage3" in ctx.work:
@@ -900,15 +1090,14 @@ class ShortlistPipeline:
         h, now = cand.horizon, self._now()
         fresh = research_freshness(view, fingerprint=dossier.fingerprint, horizon=h, price=price, now=now,
                                    triggers_since=since, settings=ctx.settings)
-        if fresh is None:
-            # each venue is judged against its own newest session, never the newest venue's
-            venue = cand.instrument_key.partition("_")[0]
-            if ctx.reference and venue not in ctx.reference:
-                fresh = "UNAVAILABLE"
-            else:
-                with store.connect() as conn:
-                    fresh = data.data_freshness(conn, [cand.instrument_key], session=ctx.reference.get(venue, ""))[cand.instrument_key]
         with store.connect() as conn:
+            if fresh is None:
+                # each venue is judged against its own newest session, never the newest venue's
+                venue = cand.instrument_key.partition("_")[0]
+                if ctx.reference and venue not in ctx.reference:
+                    fresh = "UNAVAILABLE"
+                else:
+                    fresh = data.data_freshness(conn, [cand.instrument_key], session=ctx.reference.get(venue, ""))[cand.instrument_key]
             try:  # news risk is wired by default (news_risk.blocking, issuer-wide); a test may inject its own
                 gates = brain.read_gates(conn, store, dossier.symbol, cand.isin, now=now,
                                          news_block=self.news_block or brain.news_block(conn))
@@ -920,8 +1109,12 @@ class ShortlistPipeline:
             outcome = brain.consolidate(dossier, view, gates, freshness=fresh, now=now)
             brain.record_outcome(conn, outcome, dossier.fingerprint, now=now)  # upsert: latest verdict wins
             conn.commit()
-        ranked = ctx.pool.ranked(h) if ctx.pool else []
-        rnk = next((i + 1 for i, c in enumerate(ranked) if c.instrument_key == cand.instrument_key), None)
+        rnk = None
+        if ctx.pool and dossier.score is not None:
+            pool_items = ctx.pool.items[h]
+            if any(c.instrument_key == cand.instrument_key for c in pool_items.values()):
+                target_ord = (-dossier.score, cand.instrument_key)
+                rnk = 1 + sum((-c.score, c.instrument_key) < target_ord for c in pool_items.values() if c.score is not None)
         call(store, sstore.publish, [{"horizon": h, "symbol": dossier.symbol, "instrument_key": cand.instrument_key,
                                       "rank": rnk, "score": dossier.score, "status": outcome.status, "freshness": fresh,
                                       "reasons": outcome.reasons, "research": view, "cycle_id": ctx.id}], now=ctx.now)

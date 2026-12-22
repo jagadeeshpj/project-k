@@ -1,12 +1,12 @@
-import { h, panel, table, badge, stateMsg, fmtNum, fmtPct, fmtTime } from "/assets/ws/ui.js";
-import { prov } from "/assets/ws/research-terminal.js";
+import { h, panel, table, badge, stateMsg, fmtNum, fmtPct, fmtTime, NexusStore } from "/assets/ws/ui.js";
+import { prov } from "/assets/ws/ai-research.js";
 import { mountScenarios } from "/assets/ws/forecast.js";
 
 // Global right-side NEXUS Buddy drawer. Open with window event "nexus:buddy-open" (detail: {symbol}) or hash #buddy-drawer.
 // (#buddy stays the legacy Research Studio tab.) Figures come from data APIs only; the AI supplies prose, always labelled AI.
 const KEY = "nexus.buddy.drawer.chat";
 const SYMBOL = /^[A-Z0-9:&._-]{1,54}$/;
-let chat, symbol = "", busy = false, opener, drawer, log, input, symbolBox, status, send;
+let chat, symbol = "", busy = false, opener, drawer, log, input, symbolBox, status, send, historySel;
 
 const store = {
   get() { try { return localStorage.getItem(KEY); } catch { return null; } },
@@ -104,9 +104,51 @@ async function ask(question) {
   } finally { busy = false; send.disabled = false; }
 }
 
+async function loadHistory() {
+  if (!historySel) return;
+  try {
+    const list = await api("/api/buddy/chats");
+    historySel.replaceChildren(
+      ...(Array.isArray(list) && list.length
+        ? list.map((c) => h("option", { value: c.id, selected: c.id === chat ? "" : null }, c.title || `Chat ${String(c.id).slice(0, 8)}`))
+        : [h("option", { value: chat || "" }, "Current conversation")]),
+    );
+  } catch { /* keep dropdown resilient */ }
+}
+
+async function switchChat(id) {
+  if (!id || id === chat) return;
+  log.replaceChildren(stateMsg("loading", "Loading conversation..."));
+  try {
+    const loaded = await api(`/api/buddy/chats/${id}`);
+    chat = id;
+    store.set(id);
+    log.replaceChildren(...(loaded.turns?.length ? loaded.turns.map(turnView)
+      : [stateMsg("empty", "No messages in this conversation yet.")]));
+  } catch (error) {
+    log.replaceChildren(stateMsg("error", `Conversation unavailable: ${error.message}`));
+  }
+}
+
+async function newChat() {
+  status.textContent = "";
+  try {
+    const created = await api("/api/buddy/chats", "POST", {});
+    chat = created.id;
+    store.set(chat);
+    log.replaceChildren(stateMsg("empty", "Ask about a stock, or press Analyse stock for a structured view."));
+    await loadHistory();
+  } catch (error) {
+    status.textContent = `Could not start new chat: ${error.message}`;
+  }
+}
+
 async function open(detail) {
   opener = document.activeElement;
-  if (detail?.symbol) { symbol = String(detail.symbol).toUpperCase(); symbolBox.value = symbol; }
+  const ctxSymbol = detail?.symbol || NexusStore.get("symbol") || "";
+  if (ctxSymbol) { symbol = String(ctxSymbol).toUpperCase(); symbolBox.value = symbol; }
+  const ctxEl = document.getElementById("bd-context");
+  if (ctxEl) ctxEl.textContent = `Context: ${detail?.workspace || wsNow() || "home"}${symbol ? ` · ${symbol}` : ""}`;
   drawer.hidden = false;
   openWs = wsNow();
   requestAnimationFrame(() => drawer.classList.add("open"));
@@ -118,7 +160,10 @@ async function open(detail) {
       chat = loaded.id;
       log.replaceChildren(...(loaded.turns.length ? loaded.turns.map(turnView)
         : [stateMsg("empty", "Ask about a stock, or press Analyse stock for a structured view.")]));
+      loadHistory();
     } catch (error) { log.replaceChildren(stateMsg("error", `Conversation unavailable: ${error.message}`)); }
+  } else {
+    loadHistory();
   }
 }
 
@@ -131,13 +176,25 @@ function close() {
 function build() {
   symbolBox = h("input", { type: "text", id: "bd-symbol", "aria-label": "Symbol", placeholder: "Symbol", maxlength: 54, autocomplete: "off",
     oninput: () => { symbol = symbolBox.value.trim().toUpperCase(); } });
+  historySel = h("select", { id: "bd-history", "aria-label": "Conversation history", onchange: (e) => switchChat(e.target.value) });
   input = h("textarea", { id: "bd-question", "aria-label": "Ask NEXUS Buddy", rows: 2, maxlength: 4000, placeholder: "Ask about this stock or the market" });
   send = h("button", { type: "submit", class: "primary", id: "bd-send" }, "Ask");
   status = h("p", { class: "bd-status", role: "status" });
   log = h("div", { class: "bd-log", "aria-live": "polite" });
+  const ctxLine = h("p", { class: "bd-muted", id: "bd-context" }, "Context: Home");
+  const quickRow = h("div", { class: "bd-row", style: "flex-wrap:wrap" },
+    ...[["Explain verdict & risks", () => `Explain the latest verdict, supporting evidence, and key risks for ${symbol || "the selected stock"}.`],
+        ["Explain portfolio exposure", () => "Explain my current paper portfolio risk, cash utilization, and exposure limits."],
+        ["Explain data freshness", () => `Explain market data freshness and any stale/missing evidence for ${symbol || "the current workspace"}.`]]
+      .map(([lbl, makeQ]) => h("button", { type: "button", onclick: () => { input.value = makeQ(); input.focus(); } }, lbl)));
   drawer = h("aside", { id: "buddy-drawer", class: "bd", role: "dialog", "aria-label": "NEXUS Buddy", hidden: true, onkeydown: (e) => { if (e.key === "Escape") close(); } },
     h("header", {}, h("h2", {}, "NEXUS Buddy ", badge("AI", "warn")), h("button", { type: "button", id: "bd-close", "aria-label": "Close Buddy", onclick: close }, "Close")),
+    h("div", { class: "bd-history-bar" },
+      historySel,
+      h("button", { type: "button", id: "bd-new-chat", onclick: newChat }, "New chat")),
+    ctxLine,
     h("p", { class: "bd-muted" }, "Research support only. Prices and figures come from data sources, never from the AI. Paper trading only."),
+    quickRow,
     log,
     h("form", { class: "bd-form", onsubmit: (e) => { e.preventDefault(); ask(input.value); } },
       h("div", { class: "bd-row" }, symbolBox,

@@ -142,9 +142,11 @@ def test_bhavcopy_supersedes_provisional_and_recomputes(tmp_path):
         assert sd.save_eod_bars(c, rows, now=NOW) == 1
     first = next(iter(sf.stream_features(store, [key], chunk=10, reference={})))[0]
     assert first.source == sd.PROVISIONAL and first.metrics["close"] == 105
-    assert import_report(store, csv_report(day, 110), "NSE")["instruments"] == 1
+    imported = import_report(store, csv_report(day, 110), "NSE")
+    assert imported["instruments"] == 1
+    assert imported["freshness"]["provisional_superseded"] == 1
     with store.connect() as c:
-        assert sd.confirm_eod(c) == 1
+        assert sd.confirm_eod(c) == 0  # already superseded atomically during import
         assert c.execute("SELECT count(*) FROM shortlist_eod_bars").fetchone()[0] == 0
     second = next(iter(sf.stream_features(store, [key], chunk=10, reference={})))[0]
     assert second.source == "USER_IMPORTED_UDIFF" and second.metrics["close"] == 110

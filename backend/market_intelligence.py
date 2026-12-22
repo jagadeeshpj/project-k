@@ -459,8 +459,12 @@ class MarketDiscovery:
                     failure = 0
                 except (MarketError, ValueError, OSError) as error:
                     failure += 1
-                    self.next_batch = max(self.next_batch, now + (getattr(error, "retry_after", None) or min(120, 2 ** min(7, failure))))
-                    store.audit("market_scan_error", {"session_id": session["id"] if session else None, "rate_limited": getattr(error, "status", 0) == 429})
+                    auth_err = getattr(error, "status", 0) in (401, 403)
+                    backoff = 300 if auth_err else (getattr(error, "retry_after", None) or min(120, 2 ** min(7, failure)))
+                    self.next_batch = max(self.next_batch, now + backoff)
+                    store.audit("market_scan_error", {"session_id": session["id"] if session else None,
+                                                      "rate_limited": getattr(error, "status", 0) == 429,
+                                                      "auth_failed": auth_err})
             try:
                 await asyncio.wait_for(shutdown.wait(), timeout=1)
             except TimeoutError:

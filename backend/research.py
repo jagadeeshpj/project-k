@@ -8,8 +8,8 @@ from hashlib import sha256
 import json
 import logging
 import re
-from math import isfinite
-from statistics import fmean, median, pstdev
+from math import isfinite, sqrt
+from statistics import fmean, median
 from time import monotonic, time
 from types import SimpleNamespace
 from typing import Literal
@@ -92,6 +92,10 @@ def market_phase(timings, venue, stamp):
     return ("WEEKEND" if local.weekday() >= 5 else "SCHEDULE_UNAVAILABLE"), False
 
 
+def _bars_checksum(bars) -> str:
+    return sha256(";".join(f"{b['time']},{b['open']},{b['high']},{b['low']},{b['close']},{b['volume']}" for b in bars).encode()).hexdigest()
+
+
 def daily_metrics(bars, baseline):
     if not bars:
         return {}, "No historical candles returned"
@@ -106,14 +110,16 @@ def daily_metrics(bars, baseline):
     closes = [row["close"] for row in last]
     volumes = [row["volume"] for row in last]
     changes = [(right / left - 1) * 100 for left, right in zip(closes, closes[1:])]
-    gains = sum(max(0, value) for value in changes[-14:])
-    losses = sum(max(0, -value) for value in changes[-14:])
+    gains = sum(x for x in changes[-14:] if x > 0)
+    losses = sum(-x for x in changes[-14:] if x < 0)
     liquidity = median(row["close"] * row["volume"] for row in last)
     average_volume = fmean(volumes[:-1])
     average = fmean(closes[-20:])
+    mean_c = sum(changes) / len(changes)
+    vol_pct = sqrt(sum((x - mean_c) ** 2 for x in changes) / len(changes))
     result.update(return_pct=round((closes[-1] / closes[0]-1) * 100, 3), daily_change_pct=round(changes[-1], 3),
                   sma_20=round(average, 3), trend_distance_pct=round((closes[-1] / average - 1) * 100, 3),
-                  bar_volatility_pct=round(pstdev(changes), 3),
+                  bar_volatility_pct=round(vol_pct, 3),
                   rsi_14=round(100 * gains / (gains + losses), 2) if gains or losses else 50,
                   relative_volume=round(volumes[-1] / average_volume, 3) if average_volume else None,
                   median_daily_turnover=round(liquidity, 2))
@@ -126,7 +132,7 @@ def score(metrics, long_term):
     return rank_history(metrics, long_term)
 
 
-def state(conn, row, exchange: str = "BOTH"):
+def state(conn, row, exchange: str = "BOTH", *, include_leaders: bool = True):
     if not row:
         return {"run": None, "counts": {}, "leaders": [], "usage": []}
     identifier = row["id"]
@@ -158,15 +164,16 @@ def state(conn, row, exchange: str = "BOTH"):
     filters = dict(conn.execute("""SELECT reason,COUNT(*) FROM historical_screen WHERE run_id=? AND instrument_key LIKE ? AND state IN ('FILTERED','UNAVAILABLE')
                                    GROUP BY reason ORDER BY COUNT(*) DESC LIMIT 15""", (identifier, key_like)))
     leaders = []
-    conn.create_function("historical_rating", 2, historical_rating, deterministic=True)
-    for item in conn.execute("""SELECT s.symbol,s.name,CASE WHEN s.state='RANKED' THEN historical_rating(s.metrics,?) END AS score,
-            s.metrics,s.state,s.reason,f.state AS review_state,
-            f.summary,f.reopen_state,f.reopened_at,f.reopen_reason FROM historical_screen s LEFT JOIN historical_findings f USING(run_id,symbol)
-            WHERE s.run_id=? AND s.instrument_key LIKE ? AND (s.score IS NOT NULL OR s.at IS NOT NULL AND s.symbol IN
-                 (SELECT symbol FROM historical_findings WHERE run_id=?)) ORDER BY score DESC,
-                 s.metrics->>'median_daily_turnover' DESC,s.metrics->>'relative_volume' DESC,s.at DESC,s.symbol LIMIT 50""",
-                             (configuration(row).mode == "long_term", identifier, key_like, identifier)):
-        leaders.append({**dict(item), "metrics": json.loads(item["metrics"] or "{}")})
+    if include_leaders:
+        conn.create_function("historical_rating", 2, historical_rating, deterministic=True)
+        for item in conn.execute("""SELECT s.symbol,s.name,CASE WHEN s.state='RANKED' THEN historical_rating(s.metrics,?) END AS score,
+                s.metrics,s.state,s.reason,f.state AS review_state,
+                f.summary,f.reopen_state,f.reopened_at,f.reopen_reason FROM historical_screen s LEFT JOIN historical_findings f USING(run_id,symbol)
+                WHERE s.run_id=? AND s.instrument_key LIKE ? AND (s.score IS NOT NULL OR s.at IS NOT NULL AND s.symbol IN
+                     (SELECT symbol FROM historical_findings WHERE run_id=?)) ORDER BY score DESC,
+                     s.metrics->>'median_daily_turnover' DESC,s.metrics->>'relative_volume' DESC,s.at DESC,s.symbol LIMIT 50""",
+                                 (configuration(row).mode == "long_term", identifier, key_like, identifier)):
+            leaders.append({**dict(item), "metrics": json.loads(item["metrics"] or "{}")})
     usage = [dict(item) for item in conn.execute("""SELECT provider,COUNT(*) AS calls,COUNT(dispatched_at) AS dispatched,
         COUNT(CASE WHEN state IN ('COMPLETED','USAGE_NOT_REPORTED') THEN 1 END) AS responses,
         COUNT(CASE WHEN dispatched_at IS NULL AND state IN ('COMPLETED','USAGE_NOT_REPORTED','INVALID_RESPONSE') THEN 1 END) AS legacy_responses,
@@ -308,11 +315,11 @@ class ResearchService:
         self.last_progress = {}
         self.next_recheck = 0
 
-    def status(self, store, identifier=None, exchange: str = "BOTH"):
+    def status(self, store, identifier=None, exchange: str = "BOTH", *, include_leaders: bool = True):
         with store.connect() as conn:
             row = (conn.execute("SELECT * FROM research_runs WHERE id=?", (identifier,)).fetchone() if identifier else
                    current_research(conn) or conn.execute("SELECT * FROM research_runs ORDER BY created DESC,rowid DESC LIMIT 1").fetchone())
-            view = state(conn, row, exchange=exchange)
+            view = state(conn, row, exchange=exchange, include_leaders=include_leaders)
             view["history"] = [dict(item) for item in conn.execute("""SELECT id,state,created,ended,
                 settings->>'mode' AS mode,settings->>'$.symbols[0]' AS symbol FROM research_runs
                 ORDER BY state NOT IN ('RUNNING','QUEUED','PAUSED'), created DESC,rowid DESC LIMIT 32""")]
@@ -365,14 +372,22 @@ class ResearchService:
                 "historical_fetches": sum(item["fetches"] for item in samples),
                 **{f"p{n}_batch_ms": round(timings[max(0, (len(samples) * n + 99) // 100 - 1)], 2) for n in (50, 95, 99)}}
 
-    async def pace(self, movement):
-        # Leave capacity for the trading feed and position guardian. This limit covers research candles only.
+    async def pace(self, movement, *, burst_per_sec: int | None = None):
+        # Leave capacity for the trading feed and position guardian. Sliding-window limiter covers research candles only.
+        # Allows bounded concurrent bursts up to burst_per_sec while enforcing 250/60s and 1100/1800s ceilings.
+        if burst_per_sec is None:
+            burst_per_sec = max(1, min(12, int(round(1.0 / max(movement, 0.05)))))
         while True:
             now = monotonic()
             while self.requests and self.requests[0] <= now - 1800:
                 self.requests.popleft()
-            wait = max(self.requests[-1] + movement - now if self.requests else 0,
-                       self.requests[0] + 1800 - now if len(self.requests) >= 1100 else 0)
+            wait = 0.0
+            if len(self.requests) >= 1100:
+                wait = max(wait, self.requests[0] + 1800 - now)
+            if len(self.requests) >= 250 and self.requests[-250] > now - 60:
+                wait = max(wait, self.requests[-250] + 60 - now)
+            if len(self.requests) >= burst_per_sec and self.requests[-burst_per_sec] > now - 1.0:
+                wait = max(wait, self.requests[-burst_per_sec] + 1.0 - now)
             if wait <= 0:
                 self.requests.append(now)
                 return
@@ -487,24 +502,29 @@ class ResearchService:
     def _cached_candle_screen(store, items, dates, long_term):
         results = []
         days = 365 if long_term else 100
+        by_ref = {}
         for item in items:
             venue = item["instrument_key"].split("_", 1)[0]
             reference = dates.get(venue, {}).get("reference_date")
-            if not reference:
-                continue
+            if reference:
+                by_ref.setdefault(reference, []).append(item)
+        for reference, group in by_ref.items():
             end = datetime.fromisoformat(reference).date()
-            bars, gaps = candle_cache.lookup(store, item["instrument_key"], "1d", end - timedelta(days=days), end)
-            if gaps or not bars:
-                continue
-            metrics, reason = daily_metrics(bars, reference)
-            checksum = sha256(json.dumps(bars, sort_keys=True, separators=(",", ":")).encode()).hexdigest() if metrics.get("session_date") == reference else None
-            results.append((item, metrics, reason, checksum, True))
+            start = end - timedelta(days=days)
+            found = candle_cache.lookup_many(store, [it["instrument_key"] for it in group], "1d", start, end)
+            for item in group:
+                bars, gaps = found.get(item["instrument_key"], ([], True))
+                if gaps or not bars:
+                    continue
+                metrics, reason = daily_metrics(bars, reference)
+                checksum = _bars_checksum(bars) if metrics.get("session_date") == reference else None
+                results.append((item, metrics, reason, checksum, True))
         return results
 
     async def _bulk_quote_screen(self, store, config, items, dates, long_term):
         if long_term or not getattr(config, "enabled", False) or not callable(getattr(self.market, "get", None)):
             return []
-        from backend.shortlist_data import eod_bars_from_quotes
+        from backend.shortlist_data import active_route, eod_bars_from_quotes, reusable_quotes
 
         by_ref = {}
         for item in items:
@@ -515,113 +535,289 @@ class ResearchService:
         if not by_ref:
             return []
 
-        def load_prior():
+        def load_prior_and_reused():
             prior = {}
             with store.connect() as conn:
+                cur = conn.cursor()
+                cur.row_factory = None
                 for reference, group in by_ref.items():
                     end = datetime.fromisoformat(reference).date()
                     start = (end - timedelta(days=100)).isoformat()
                     keys = json.dumps([it["instrument_key"] for it in group])
-                    rows = conn.execute(
+                    grouped = {}
+                    for k, ts, o, h, l, c, v in cur.execute(
                         """SELECT instrument_key, time, open, high, low, close, volume
                            FROM candle_cache_bars
                            WHERE interval='1d' AND trade_date>=? AND trade_date<?
                              AND instrument_key IN (SELECT value FROM json_each(?))
                            ORDER BY instrument_key, time""",
                         (start, reference, keys),
-                    ).fetchall()
-                    grouped = {}
-                    for r in rows:
-                        grouped.setdefault(r["instrument_key"], []).append(
-                            {"time": r["time"], "open": r["open"], "high": r["high"], "low": r["low"],
-                             "close": r["close"], "volume": r["volume"]}
+                    ):
+                        grouped.setdefault(k, []).append(
+                            {"time": ts, "open": o, "high": h, "low": l, "close": c, "volume": v}
                         )
                     for it in group:
                         bars = grouped.get(it["instrument_key"], ())
                         if len(bars) >= 20:
                             prior[it["instrument_key"]] = (it, reference, bars)
-            return prior
+                raw_reused = {
+                    k: v for k, v in (reusable_quotes(conn, list(prior), now=int(time()), max_age_s=60) if prior else {}).items()
+                    if isinstance(v, dict) and isinstance(v.get("ohlc"), dict) and "last_price" in v
+                }
+            return prior, raw_reused
 
-        prior = await run_in_threadpool(load_prior)
+        prior, raw_by_key = await run_in_threadpool(load_prior_and_reused)
         if not prior:
             return []
-        keys_list = list(prior)
-        raw_by_key = {}
-        for i in range(0, len(keys_list), QUOTE_BATCH_LIMIT):
-            chunk = keys_list[i:i + QUOTE_BATCH_LIMIT]
-            try:
-                data = await run_in_threadpool(self.market.get, config, FULL_QUOTES_PATH, {"instrument_key": ",".join(chunk)})
-            except MarketError:
-                return []
-            if isinstance(data, dict):
-                for rec in data.values():
-                    if isinstance(rec, dict) and rec.get("instrument_token"):
-                        raw_by_key[rec["instrument_token"]] = rec
+        todo = [k for k in prior if k not in raw_by_key]
+        if todo:
+            algo = await run_in_threadpool(active_route, self.market, store)
+            routes = [lambda p: self.market.get(config, FULL_QUOTES_PATH, p)]
+            if algo:
+                routes.append(lambda p: algo.get(FULL_QUOTES_PATH, p))
+            chunks = [todo[i:i + QUOTE_BATCH_LIMIT] for i in range(0, len(todo), QUOTE_BATCH_LIMIT)]
+            sem = asyncio.Semaphore(2)
 
+            async def fetch_chunk(idx, chunk):
+                async with sem:
+                    start = idx % len(routes)
+                    for route in routes[start:] + routes[:start]:
+                        try:
+                            data = await run_in_threadpool(route, {"instrument_key": ",".join(chunk)})
+                            if isinstance(data, dict):
+                                return data
+                        except MarketError as err:
+                            if err.status == 429:
+                                continue
+                            break
+                    return None
+
+            responses = await asyncio.gather(*(fetch_chunk(idx, chunk) for idx, chunk in enumerate(chunks)))
+            for data in responses:
+                if isinstance(data, dict):
+                    for rec in data.values():
+                        if isinstance(rec, dict) and rec.get("instrument_token"):
+                            raw_by_key[rec["instrument_token"]] = rec
+
+        if not raw_by_key:
+            return []
         results = []
         for reference in by_ref:
             ref_raw = {k: v for k, v in raw_by_key.items() if prior.get(k, (None, None, None))[1] == reference}
+            if not ref_raw:
+                continue
             stamp = int(datetime.fromisoformat(reference).replace(tzinfo=IST, hour=15, minute=30).timestamp())
             for k, _d, o, h, l, c, v in eod_bars_from_quotes(ref_raw, session_date=reference):
                 item, _ref, bars = prior[k]
                 full = list(bars) + [{"time": stamp, "open": o, "high": h, "low": l, "close": c, "volume": v}]
                 metrics, reason = daily_metrics(full, reference)
                 metrics["price_basis"] = "Provisional quote EOD combined with cached daily bars"
-                checksum = sha256(json.dumps(full, sort_keys=True, separators=(",", ":")).encode()).hexdigest() if metrics.get("session_date") == reference else None
+                checksum = _bars_checksum(full) if metrics.get("session_date") == reference else None
                 results.append((item, metrics, reason, checksum, False))
+        return results
+
+    @staticmethod
+    def _hybrid_local_screen(store, items, dates, long_term):
+        """Combine exchange_archive_bars (precedence 1) and candle_cache_bars (precedence 2) locally with strict
+        continuity, reference-date, and corporate-action break checks. Never fabricates missing bars."""
+        from datetime import date as _date
+
+        required = 127 if long_term else 21
+        days = 365 if long_term else 100
+        by_ref = {}
+        for item in items:
+            venue = item["instrument_key"].split("_", 1)[0]
+            reference = dates.get(venue, {}).get("reference_date")
+            if reference:
+                by_ref.setdefault(reference, []).append(item)
+        if not by_ref:
+            return []
+        results = []
+        with store.connect() as conn:
+            cur = conn.cursor()
+            cur.row_factory = None
+            has_arch = cur.execute("SELECT 1 FROM exchange_archive_bars LIMIT 1").fetchone() is not None
+            has_cc = cur.execute("SELECT 1 FROM candle_cache_bars WHERE interval='1d' LIMIT 1").fetchone() is not None
+            if not (has_arch and has_cc):
+                return []
+            for reference, group in by_ref.items():
+                end_d = _date.fromisoformat(reference)
+                start_s = (end_d - timedelta(days=days)).isoformat()
+                keys_arg = json.dumps([it["instrument_key"] for it in group])
+                arch_by_key = {}
+                for k, sd_str, o, h, l, c, prior, v in cur.execute(
+                    """SELECT instrument_key,session_date,open,high,low,close,prior,volume
+                       FROM exchange_archive_bars
+                       WHERE session_date BETWEEN ? AND ?
+                         AND instrument_key IN (SELECT value FROM json_each(?))
+                       ORDER BY instrument_key,session_date""",
+                    (start_s, reference, keys_arg),
+                ):
+                    arch_by_key.setdefault(k, []).append((sd_str, o, h, l, c, v, prior))
+                cc_by_key = {}
+                for k, sd_str, o, h, l, c, v in cur.execute(
+                    """SELECT instrument_key,trade_date,open,high,low,close,volume
+                       FROM candle_cache_bars
+                       WHERE interval='1d' AND trade_date BETWEEN ? AND ?
+                         AND instrument_key IN (SELECT value FROM json_each(?))
+                       ORDER BY instrument_key,trade_date""",
+                    (start_s, reference, keys_arg),
+                ):
+                    cc_by_key.setdefault(k, []).append((sd_str, o, h, l, c, v, None))
+                stamp_cache = {}
+                for item in group:
+                    k = item["instrument_key"]
+                    a_list = arch_by_key.get(k)
+                    c_list = cc_by_key.get(k)
+                    if not (a_list and c_list):
+                        continue
+                    # Sorted merge: archive wins on identical session_date
+                    if a_list[0][0] > c_list[-1][0]:
+                        merged = c_list + a_list
+                    elif c_list[0][0] > a_list[-1][0]:
+                        merged = a_list + c_list
+                    else:
+                        merged = []
+                        i = j = 0
+                        na, nc = len(a_list), len(c_list)
+                        while i < na and j < nc:
+                            ad, cd = a_list[i][0], c_list[j][0]
+                            if ad < cd:
+                                merged.append(a_list[i]); i += 1
+                            elif cd < ad:
+                                merged.append(c_list[j]); j += 1
+                            else:
+                                merged.append(a_list[i]); i += 1; j += 1
+                        if i < na:
+                            merged.extend(a_list[i:])
+                        elif j < nc:
+                            merged.extend(c_list[j:])
+                    # Truncate at corporate-action price break if any archive row carries prior
+                    brk_idx = 0
+                    last_close = None
+                    for idx, row in enumerate(merged):
+                        prior = row[6]
+                        if prior is not None and last_close is not None and abs(prior - last_close) > 0.011:
+                            brk_idx = idx
+                        last_close = row[4]
+                    if brk_idx:
+                        merged = merged[brk_idx:]
+                    if not merged or merged[-1][0] != reference or len(merged) < required:
+                        continue
+                    tail = merged[-required:]
+                    # Reject series with an interior gap > 5 calendar days (missing trading sessions)
+                    if any((_date.fromisoformat(tail[idx][0]) - _date.fromisoformat(tail[idx - 1][0])).days > 5
+                           for idx in range(1, len(tail))):
+                        continue
+                    series = []
+                    for sd_str, o, h, l, c, v, _p in merged:
+                        ts = stamp_cache.get(sd_str)
+                        if ts is None:
+                            ts = int(datetime.fromisoformat(sd_str).replace(tzinfo=IST).timestamp())
+                            stamp_cache[sd_str] = ts
+                        series.append({"time": ts, "open": o, "high": h, "low": l, "close": c, "volume": v})
+                    metrics, reason = daily_metrics(series, reference)
+                    metrics["source"] = "LOCAL_ARCHIVE_AND_CACHE"
+                    metrics["price_basis"] = "Archive + cached daily bars (continuity verified)"
+                    checksum = _bars_checksum(series) if metrics.get("session_date") == reference else None
+                    results.append((item, metrics, reason, checksum, True))
         return results
 
     async def screen_batch(self, store, row, config):
         from backend.exchange_archive import archived_screen
+        from backend.shortlist_data import active_route
 
         started = monotonic()
         settings = configuration(row)
         dates = json.loads(row["calendar"])
         batch, cold_limit, interval = SCREENING_PROFILES[settings.performance_profile]
-        if await run_in_threadpool(active_session, store) or self.pressure.sample(self.market)["background_reduction"]:
+        live_or_pressure = bool(await run_in_threadpool(active_session, store) or self.pressure.sample(self.market)["background_reduction"])
+        if live_or_pressure:
             batch, cold_limit, interval = min(batch, 128), min(cold_limit, 4), max(0.5, interval)
         items = await run_in_threadpool(self.queued_batch, store, row, batch)
         if not items:
             return 0
-        warm = [item for item in items if item["saved_metrics"] is not None]
-        if warm:
-            self.activities[row["id"]] = {"kind": f"Ranking {len(warm):,} cached instruments"}
-            results = [(item, json.loads(item["saved_metrics"]), item["saved_reason"], None, True) for item in warm]
-            return await self.record_batch(store, row, settings, dates, results, started, len(warm), 0, 0)
-        archive = await run_in_threadpool(archived_screen, store, items, dates, settings.mode == "long_term", daily_metrics)
-        if archive:
-            self.activities[row["id"]] = {"kind": f"Screening {len(archive):,} exchange archive instruments"}
-            return await self.record_batch(store, row, settings, dates, archive, started, 0, len(archive), 0)
-        cached_results = await run_in_threadpool(self._cached_candle_screen, store, items, dates, settings.mode == "long_term")
-        if cached_results:
-            self.activities[row["id"]] = {"kind": f"Screening {len(cached_results):,} candle-cached instruments"}
-            return await self.record_batch(store, row, settings, dates, cached_results, started, len(cached_results), 0, 0)
+        # Combined local waterfall: warm features -> exchange archive -> batched candle_cache -> single commit
+        local_results = []
+        warm_count = 0
+        archive_count = 0
+        remaining = []
+        for item in items:
+            if item["saved_metrics"] is not None:
+                local_results.append((item, json.loads(item["saved_metrics"]), item["saved_reason"], None, True))
+                warm_count += 1
+            else:
+                remaining.append(item)
+        if remaining:
+            archive = await run_in_threadpool(archived_screen, store, remaining, dates, settings.mode == "long_term", daily_metrics)
+            if archive:
+                local_results.extend(archive)
+                archive_count = len(archive)
+                done_keys = {entry[0]["instrument_key"] for entry in archive}
+                remaining = [it for it in remaining if it["instrument_key"] not in done_keys]
+        if remaining:
+            cached_results = await run_in_threadpool(self._cached_candle_screen, store, remaining, dates, settings.mode == "long_term")
+            if cached_results:
+                local_results.extend(cached_results)
+                warm_count += len(cached_results)
+                done_keys = {entry[0]["instrument_key"] for entry in cached_results}
+                remaining = [it for it in remaining if it["instrument_key"] not in done_keys]
+        if remaining:
+            hybrid_results = await run_in_threadpool(self._hybrid_local_screen, store, remaining, dates, settings.mode == "long_term")
+            if hybrid_results:
+                local_results.extend(hybrid_results)
+                archive_count += len(hybrid_results)
+        if local_results:
+            if archive_count and warm_count == 0:
+                label_text = f"Screening {archive_count:,} exchange archive instruments"
+            elif warm_count and archive_count == 0:
+                label_text = f"Screening {warm_count:,} cached instruments"
+            else:
+                label_text = f"Screening {len(local_results):,} local/cached instruments"
+            self.activities[row["id"]] = {"kind": label_text}
+            return await self.record_batch(store, row, settings, dates, local_results, started, warm_count, archive_count, 0)
         bulk_results = await self._bulk_quote_screen(store, config, items, dates, settings.mode == "long_term")
         if bulk_results:
+            fetches = (len(bulk_results) + QUOTE_BATCH_LIMIT - 1) // QUOTE_BATCH_LIMIT
             self.activities[row["id"]] = {"kind": f"Screening {len(bulk_results):,} bulk-quote instruments"}
-            return await self.record_batch(store, row, settings, dates, bulk_results, started, 0, 0, 1)
+            return await self.record_batch(store, row, settings, dates, bulk_results, started, 0, 0, fetches)
         selected = items[:cold_limit]
         self.activities[row["id"]] = {"kind": f"Loading up to {len(selected)} missing historical series", "symbol": selected[0]["symbol"]}
+        algo = await run_in_threadpool(active_route, self.market, store)
+        clients = [(self.market, config)] + ([(algo.market, algo.settings_for(config))] if algo else [])
+        concurrency = max(1, min(len(selected), 4 if live_or_pressure else 8 * len(clients)))
+        sem = asyncio.Semaphore(concurrency)
+        burst = max(2, min(12, concurrency)) if not live_or_pressure else 2
 
-        async def fetch(item):
+        async def fetch(idx, item):
             venue = item["instrument_key"].split("_", 1)[0]
             reference = dates.get(venue, {}).get("reference_date")
             if not reference:
                 return item, {}, "Exchange reference candle unavailable", None, False
             end = datetime.fromisoformat(reference).date()
-            await self.pace(interval)
-            try:
-                bars = await run_in_threadpool(self.market.candles, config, item["symbol"], "1d",
-                                               end - timedelta(days=365 if settings.mode == "long_term" else 100), end, store=store)
-            except MarketError as error:
-                if error.status in (401, 403, 429) or str(error) == "Could not reach Upstox":
-                    return error
-                return item, {}, "Historical data request did not return a usable candle series", None, False
-            metrics, reason = daily_metrics(bars, reference)
-            checksum = sha256(json.dumps(bars, sort_keys=True, separators=(",", ":")).encode()).hexdigest() if metrics.get("session_date") == reference else None
-            return item, metrics, reason, checksum, False
+            start = end - timedelta(days=365 if settings.mode == "long_term" else 100)
+            async with sem:
+                await self.pace(interval, burst_per_sec=burst)
+                route_start = idx % len(clients)
+                last_err = None
+                for client, client_cfg in clients[route_start:] + clients[:route_start]:
+                    try:
+                        bars = await run_in_threadpool(client.candles, client_cfg, item["symbol"], "1d", start, end, store=store)
+                        metrics, reason = daily_metrics(bars, reference)
+                        checksum = _bars_checksum(bars) if metrics.get("session_date") == reference else None
+                        return item, metrics, reason, checksum, False
+                    except MarketError as error:
+                        last_err = error
+                        if error.status == 429:
+                            continue
+                        if error.status in (401, 403) or str(error) == "Could not reach Upstox":
+                            return error
+                        return item, {}, "Historical data request did not return a usable candle series", None, False
+                return last_err if isinstance(last_err, MarketError) else (
+                    item, {}, "Historical data request did not return a usable candle series", None, False
+                )
 
-        outcomes = await asyncio.gather(*(fetch(item) for item in selected))
+        outcomes = await asyncio.gather(*(fetch(idx, item) for idx, item in enumerate(selected)))
         results = [value for value in outcomes if not isinstance(value, MarketError)]
         failure = next((value for value in outcomes if isinstance(value, MarketError)), None)
         count = await self.record_batch(store, row, settings, dates, results, started, 0, 0, len(outcomes))
@@ -801,8 +997,7 @@ class ResearchService:
         # Several candidates of one broad run may be under review at once; the RoleBoard bounds the role work.
         limit = 1 if settings.performance_profile == "live" or active_session(store) else REVIEWS_IN_FLIGHT
         with store.connect() as conn:
-            conn.create_function("historical_rating", 2, historical_rating, deterministic=True)
-            queued = conn.execute("SELECT * FROM historical_screen WHERE run_id=? AND state='QUEUED' ORDER BY symbol LIMIT 1", (identifier,)).fetchone()
+            queued = conn.execute("SELECT 1 FROM historical_screen WHERE run_id=? AND state='QUEUED' LIMIT 1", (identifier,)).fetchone()
             analysed = conn.execute("SELECT COUNT(*) FROM historical_findings WHERE run_id=? AND completed IS NOT NULL", (identifier,)).fetchone()[0]
             eligible, reviewed_candles = conn.execute("SELECT COUNT(*),COUNT(at) FROM historical_screen WHERE run_id=?", (identifier,)).fetchone()
             reserve_for_end = min(120, settings.shortlist * 12)
@@ -811,12 +1006,15 @@ class ResearchService:
                 eligible_reviews = min(max(1, settings.shortlist // 2), max(warmup_review, int(settings.shortlist * reviewed_candles / max(1, eligible))))
             else:
                 eligible_reviews = settings.shortlist
-            item = conn.execute("""SELECT s.* FROM historical_screen s LEFT JOIN historical_findings f USING(run_id,symbol)
-                WHERE s.run_id=? AND (s.state='RANKED' OR (s.state IN ('FILTERED','UNAVAILABLE') AND ?))
-                AND (f.state IS NULL OR f.state='INTERRUPTED') AND s.symbol NOT IN (SELECT value FROM json_each(?)) ORDER BY CASE WHEN s.state='RANKED' THEN historical_rating(s.metrics,?) END DESC,
-                s.metrics->>'median_daily_turnover' DESC,s.metrics->>'relative_volume' DESC,s.at DESC,s.symbol LIMIT 1""",
-                                (identifier, bool(settings.symbols), json.dumps(list(inflight)), settings.mode == "long_term")).fetchone() if (
-                analysed + len(inflight) < eligible_reviews and len(inflight) < limit) else None
+            if analysed + len(inflight) < eligible_reviews and len(inflight) < limit:
+                conn.create_function("historical_rating", 2, historical_rating, deterministic=True)
+                item = conn.execute("""SELECT s.* FROM historical_screen s LEFT JOIN historical_findings f USING(run_id,symbol)
+                    WHERE s.run_id=? AND (s.state='RANKED' OR (s.state IN ('FILTERED','UNAVAILABLE') AND ?))
+                    AND (f.state IS NULL OR f.state='INTERRUPTED') AND s.symbol NOT IN (SELECT value FROM json_each(?)) ORDER BY CASE WHEN s.state='RANKED' THEN historical_rating(s.metrics,?) END DESC,
+                    s.metrics->>'median_daily_turnover' DESC,s.metrics->>'relative_volume' DESC,s.at DESC,s.symbol LIMIT 1""",
+                                    (identifier, bool(settings.symbols), json.dumps(list(inflight)), settings.mode == "long_term")).fetchone()
+            else:
+                item = None
         if item:
             if settings.mode == "individual":
                 await self.analyse(store, row, item)

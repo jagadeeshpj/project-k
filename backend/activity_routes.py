@@ -67,11 +67,11 @@ def session_analytics(conn, session):
             "average_specialist_ms": round(fmean(specialists), 1) if specialists else None}
 
 
-def session_report(conn, identifier, *, detailed=True):
+def session_report(conn, identifier, *, detailed=True, scan=None):
     session = conn.execute("SELECT * FROM trading_sessions WHERE id=?", (identifier,)).fetchone()
     if not session:
         return None
-    scan = scan_view(conn, identifier)
+    scan = scan if scan is not None else scan_view(conn, identifier)
     discovered = conn.execute("SELECT COUNT(*) FROM opportunity_records WHERE session_id=?", (identifier,)).fetchone()[0]
     states = dict(conn.execute("SELECT state,COUNT(*) FROM opportunity_records WHERE session_id=? GROUP BY state", (identifier,)))
     reasons = dict(conn.execute("SELECT reason,COUNT(*) FROM opportunity_records WHERE session_id=? AND state IN ('EXPIRED','REJECTED') AND reason IS NOT NULL GROUP BY reason", (identifier,)))
@@ -130,7 +130,7 @@ def activity_state(store, engine, market):
         latest = conn.execute("SELECT id FROM trading_sessions ORDER BY started DESC,rowid DESC LIMIT 1").fetchone()
         identifier = session["id"] if session else latest[0] if latest else None
         scan = scan_view(conn, identifier)
-        report = session_report(conn, identifier, detailed=False) if identifier else None
+        report = session_report(conn, identifier, detailed=False, scan=scan) if identifier else None
         tasks = [dict(row) for row in conn.execute("""SELECT o.id,o.symbol,o.state,o.rating,o.discovered,o.started,o.completed,
              o.expires,o.strategy,o.reason,o.market_at,o.evidence_at,d.decision_id FROM opportunity_records o
              LEFT JOIN research_decisions d ON d.candidate=o.id WHERE o.session_id=? ORDER BY o.discovered DESC LIMIT 25""", (identifier,))]
@@ -230,7 +230,7 @@ def activity_router(current_store, engine, market, research=None):
         store = current_store()
         view = activity_state(store, engine, market)
         if research:
-            research_state = research.status(store)
+            research_state = research.status(store, include_leaders=False)
             view["research"] = {key: research_state.get(key) for key in
                                 ("run", "counts", "current_task", "agents", "usage", "review_status", "active_jobs", "jobs")}
         return view

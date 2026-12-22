@@ -18,5 +18,7 @@
 .bd-ai { border-left: 2px solid var(--warn); padding-left: 8px; } .bd-ai p { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .bd-sec ul { margin: 0; padding-left: 18px; display: grid; gap: 2px; } .bd-sec a { color: var(--accent); overflow-wrap: anywhere; }
 .bd-form { display: grid; gap: 6px; } .bd-row { display: flex; gap: 6px; }
+.bd-history-bar { display: flex; gap: 6px; align-items: center; }
+.bd-history-bar select { flex: 1 1 auto; min-width: 0; background: var(--raised); color: var(--text); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); padding: 4px 8px; font: inherit; min-height: 28px; }
 .bd .ws-table { display: block; overflow-x: auto; }
 @media (prefers-reduced-motion: reduce) { .bd { transition: none; } }

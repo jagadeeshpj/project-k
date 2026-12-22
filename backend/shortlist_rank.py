@@ -35,8 +35,11 @@ def _fail(reason):
     return None, {}, reason
 
 
-def score(horizon, metrics, *, quote=None, fundamentals=None, regime=None, settings):
-    """Return (score 0-100 or None, factors, reason). Missing required input -> (None, {}, reason)."""
+def score(horizon, metrics, *, quote=None, fundamentals=None, regime=None, settings,
+          stale: bool = False, session_date: str | None = None, reference_date: str | None = None):
+    """Return (score 0-100 or None, factors, reason). Missing or stale required input -> (None, {}, reason)."""
+    if stale and quote is None:
+        return _fail(f"Stale daily history ({session_date or 'unknown'} < {reference_date or 'latest'})")
     m = metrics
     turnover = m.get("median_turnover_21")
     f = {}
@@ -136,7 +139,6 @@ def primary_listing(candidates: Iterable[Candidate]) -> list[Candidate]:
 
 
 class Pool:
-    # ponytail: nlargest over <=pool_size entries per offer; a per-stage heap only if profiling shows it matters
     def __init__(self, quotas, *, prior_cutoffs=None, hysteresis=2.0, warmup=500):
         self.quotas, self.hyst, self.warmup = quotas, hysteresis, warmup
         self.prior = prior_cutoffs or {}
@@ -145,16 +147,38 @@ class Pool:
         self.offers = dict.fromkeys(HORIZONS, 0)
         self._nse = {h: set() for h in HORIZONS}  # identities whose NSE listing scored this cycle
         self._demoted = []
+        self._cut_cache = {h: {} for h in HORIZONS}
+        self._worst = dict.fromkeys(HORIZONS)  # (order_tuple, ident) of weakest item in items[h]
+
+    def _invalidate(self, h):
+        self._cut_cache[h].clear()
+        self._worst[h] = None
+
+    def _ensure_worst(self, h):
+        w = self._worst[h]
+        if w is None and self.items[h]:
+            items = self.items[h]
+            ident = max(items, key=lambda i: _order(items[i]))
+            w = (_order(items[ident]), ident)
+            self._worst[h] = w
+        return w
 
     def _scores(self, h):
         return [c.score for c in self.items[h].values()]
 
     def cutoff(self, horizon, stage, exclude=None):
+        if exclude is None:
+            cached = self._cut_cache[horizon].get(stage)
+            if cached is not None or stage in self._cut_cache[horizon]:
+                return cached
         n = self.quotas.get(horizon, {}).get(stage, 0)
         scores = [c.score for i, c in self.items[horizon].items() if i != exclude]  # entry is judged against the others
         cur = heapq.nlargest(n, scores)[-1] if n and len(scores) >= n else None
         prior = self.prior.get(horizon, {}).get(stage)
-        return cur if prior is None else prior if cur is None else max(cur, prior)
+        val = cur if prior is None else prior if cur is None else max(cur, prior)
+        if exclude is None:
+            self._cut_cache[horizon][stage] = val
+        return val
 
     def cutoffs(self):
         return {h: {s: self.cutoff(h, s) for s in ("pool", "detail", "ai")} for h in HORIZONS}
@@ -169,6 +193,7 @@ class Pool:
 
     def _drop(self, h, ident):
         c = self.items[h].pop(ident)
+        self._invalidate(h)
         for stage, s in self.members[h].items():
             if ident in s:
                 s.discard(ident)
@@ -179,7 +204,8 @@ class Pool:
         if h not in self.items:
             raise ValueError(f"unknown horizon {h!r}")
         self.offers[h] += 1
-        old = self.items[h].get(ident)
+        items = self.items[h]
+        old = items.get(ident)
         nse = candidate.instrument_key.startswith("NSE_EQ|")
         if candidate.score is None:
             if nse:
@@ -189,12 +215,19 @@ class Pool:
             return []
         if not nse and (ident in self._nse[h] or (old and old.instrument_key != candidate.instrument_key)):
             return []  # the NSE listing represents this ISIN, even after the cap evicted it
+        cap = self.quotas.get(h, {}).get("pool", 0)
+        if old is None and cap > 0 and len(items) >= cap:
+            worst = self._ensure_worst(h)
+            if worst is not None and (-candidate.score, candidate.instrument_key) >= worst[0]:
+                if nse:
+                    self._nse[h].add(ident)
+                return []  # O(1) reject: weaker than current worst item in full pool
         if nse:
             self._nse[h].add(ident)
-        self.items[h][ident] = candidate
-        cap = self.quotas.get(h, {}).get("pool", 0)
-        if len(self.items[h]) > cap:
-            worst = max(self.items[h], key=lambda i: _order(self.items[h][i]))
+        items[ident] = candidate
+        self._invalidate(h)
+        if len(items) > cap:
+            worst = max(items, key=lambda i: _order(items[i]))
             self._drop(h, worst)
             if worst == ident:
                 return []
@@ -217,15 +250,15 @@ class Pool:
                 if stage == "ai" and ident not in self.members[h]["detail"]:
                     continue
                 members.add(ident)
-                rnk = 1 + sum(_order(c) < _order(candidate) for c in self.items[h].values())  # only when promoting
+                rnk = 1 + sum(_order(c) < _order(candidate) for c in items.values())  # only when promoting
                 promotions.append(Promotion(h, candidate.instrument_key, candidate.symbol, stage, candidate.score, rnk))
                 if len(members) > self.quotas[h][stage]:  # full stage: the weakest member makes room (never over quota)
-                    worst = max(members, key=lambda i: _order(self.items[h][i]))
+                    worst = max(members, key=lambda i: _order(items[i]))
                     members.discard(worst)
                     if stage == "detail":
                         self.members[h]["ai"].discard(worst)
-                    self._demoted.append((h, self.items[h][worst].instrument_key))
-                    promotions = [x for x in promotions if x.instrument_key != self.items[h][worst].instrument_key or x.stage != stage]
+                    self._demoted.append((h, items[worst].instrument_key))
+                    promotions = [x for x in promotions if x.instrument_key != items[worst].instrument_key or x.stage != stage]
         return promotions
 
 
