@@ -88,7 +88,7 @@ export function mountShortlistPanel(root, { fetchJson = defaultFetch, pollMs = 6
             h("td", {}, badge(r.freshness ?? "UNAVAILABLE", FRESH_KIND[r.freshness] ?? "")),
             h("td", { class: "sl-reason" }, researchTxt),
             h("td", { class: "sl-reason" }, (Array.isArray(r.reasons) && r.reasons.length ? r.reasons.join("; ") : r.reason) || "—"));
-        })))));
+        }))));
   }
 
   function render(t) {
