@@ -8,8 +8,11 @@ OAuth/WebSocket connections, and never places orders.
 from __future__ import annotations
 
 from datetime import datetime
+import logging
 import threading
 from time import time
+
+log = logging.getLogger(__name__)
 
 from backend.core import INSTRUMENTS
 from backend.lifecycle import IST
@@ -89,8 +92,8 @@ class OrderFlowService:
                     if sym and sym not in seen:
                         out.append(sym)
                         seen.add(sym)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                log.warning("candle_cache_bars lookup failed for order flow universe: %s", exc)
             if not out:
                 for sym in list(NSE_FNO_FOCUS[:25]):
                     if sym not in seen:
@@ -501,5 +504,6 @@ class OrderFlowService:
                     "reference_stop": ob["reference_stop"], "vwap_aligned": ob["vwap_aligned"],
                 } if ob else None,
             }
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            log.warning("order_flow summary failed for %s: %s", symbol, exc)
             return None

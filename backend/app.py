@@ -71,6 +71,7 @@ from backend.fast_path import FastPathEngine
 from backend.hybrid_v3 import OutcomeAttributionLedger, revalidate_manual_proposal
 from backend.nse_mcp import NseMcpClient, NseMcpError
 
+log = logging.getLogger(__name__)
 store = Store()
 market = UpstoxMarket()
 fast_path = FastPathEngine()
@@ -79,8 +80,8 @@ outcome_ledger = OutcomeAttributionLedger()
 fast_path.attach(market)
 try:
     fast_path.sync_protected_positions(store)
-except Exception:
-    pass
+except Exception as exc:  # noqa: BLE001
+    log.warning("startup sync_protected_positions failed: %s", exc)
 use_market(market)  # daily loss marks every held symbol from fresh LIVE quotes
 providers = Providers()
 ai_router = AIRouter(providers)
@@ -548,7 +549,10 @@ def perf_summary(request: Request, minutes: int = Query(15, ge=1, le=1440)):
 @app.put("/api/perf/settings")
 def perf_settings(request: Request, body: PerfSettings):
     localhost_settings(request)
-    store.set_setting("perf_logging", "true" if body.enabled else "false")
+    with store.connect() as conn:
+        conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES (?,?)",
+                     ("perf_logging", "true" if body.enabled else "false"))
+        store.audit("perf_settings_updated", {"enabled": body.enabled}, conn, actor="user")
     perf_log.set_enabled(body.enabled)
     return {"enabled": perf_log.enabled()}
 
@@ -625,10 +629,13 @@ def get_preferences():
     return {"version": 1, "values": values, "schema": Preferences.model_json_schema()}
 
 @app.put("/api/preferences")
-def put_preferences(value: Preferences):
+def put_preferences(value: Preferences, request: Request):
+    localhost_settings(request)
     if value.symbol and not fixture_mode():
         market.symbol_key(load_settings(store), value.symbol)
-    return save_preferences(store, value)
+    saved = save_preferences(store, value)
+    store.audit("preferences_updated", {"symbol": value.symbol, "auto_scan": value.auto_scan}, actor="user")
+    return saved
 
 @app.get("/api/preferences/history")
 def get_preference_history():
@@ -649,25 +656,27 @@ def system_status():
             "review_cache_hits": cache.get("review_hit", 0)}
 
 @app.post("/api/backtests")
-def backtest(request: BacktestRequest):
+def backtest(body: BacktestRequest, request: Request):
+    localhost_settings(request)
+    req_obj = body
     try:
-        if "brokerage_plan" not in request.model_fields_set:
+        if "brokerage_plan" not in req_obj.model_fields_set:
             with store.connect() as conn:
-                request = request.model_copy(update={"brokerage_plan": brokerage_for(conn)})
-        if request.start or request.end:
-            if not request.start or not request.end or request.bars:
+                req_obj = req_obj.model_copy(update={"brokerage_plan": brokerage_for(conn)})
+        if req_obj.start or req_obj.end:
+            if not req_obj.start or not req_obj.end or req_obj.bars:
                 raise ValueError("Provide both Upstox historical dates or a CSV")
-            if "symbol" not in request.model_fields_set:
+            if "symbol" not in req_obj.model_fields_set:
                 raise ValueError("Select the instrument to request from Upstox")
-            bars = market.candles(load_settings(store).model_copy(update={"enabled": True}), request.symbol,
-                                  request.interval, request.start, request.end)
-            validated = BacktestRequest.model_validate({**request.model_dump(exclude={"bars"}), "bars": [
+            bars = market.candles(load_settings(store).model_copy(update={"enabled": True}), req_obj.symbol,
+                                  req_obj.interval, req_obj.start, req_obj.end)
+            validated = BacktestRequest.model_validate({**req_obj.model_dump(exclude={"bars"}), "bars": [
                 {key: value for key, value in item.items() if key != "volume"} for item in bars
             ]})
             return {**run_backtest(validated), "source": "UPSTOX HISTORICAL"}
-        if not request.bars and not fixture_mode():
+        if not req_obj.bars and not fixture_mode():
             raise ValueError("Enter Upstox historical dates or upload an OHLC CSV")
-        return run_backtest(request)
+        return run_backtest(req_obj)
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
 
@@ -795,12 +804,12 @@ def paper_order(order: OrderRequest, request: Request):
                     entry_price=float(prior_pos["average_price"]), exit_price=float(price),
                     qty=int(order.quantity), cost_rupees=float(res.get("fee") or 0.0) if isinstance(res, dict) else 0.0,
                 )
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001
+                log.warning("outcome_ledger.record failed for %s: %s", symbol, exc)
         try:
             fast_path.sync_protected_positions(store)
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001
+            log.warning("sync_protected_positions failed after order for %s: %s", symbol, exc)
         return res
     except EmergencyStopConfirmRequired as exc: raise HTTPException(409, exc.detail)
     except ValueError as exc: raise HTTPException(422, str(exc))
