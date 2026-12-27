@@ -15,6 +15,9 @@ STOPLIST = frozenset("""india indian bank banks power global national united fir
 industries finance capital motors eternal apollo bharat world group sun page man time select max key take
 value core care best safe next fast open real plus more""".split())
 _TICKER_TOKENS = re.compile(r"[A-Z0-9](?:[A-Z0-9&\-]*[A-Z0-9])?")
+_NEXT_CAP_WORD = re.compile(r"[ \t]+[A-Z][a-z]")
+# 3-letter symbols that collide with exchange/market/common acronyms even alongside other issuers.
+_SHORT_TICKER_SKIP = frozenset({"BSE", "NSE", "ESG", "ADD", "OIL", "IPO", "ETF", "FII", "DII", "GDP", "GST", "RBI", "CPI"})
 
 
 def _norm(text: str) -> list[str]:
@@ -90,10 +93,15 @@ def match(index: MatchIndex, title: str, extra: dict) -> list[tuple[str, str]]:
     spans = [s for s in spans if not any(o[2] != s[2] and o[0] <= s[0] and s[1] <= o[1] and (o[1] - o[0]) > (s[1] - s[0])
                                          for o in spans)]
     found = {s[2] for s in spans}
-    for ticker in _TICKER_TOKENS.findall(title):
-        for isin in index.tickers.get(ticker, ()):
+    short_hits = []
+    for m in _TICKER_TOKENS.finditer(title):
+        ticker = m.group(0)
+        isins = index.tickers.get(ticker, ())
+        for isin in isins:
             if len(ticker) >= 4 or isin in found:
                 found.add(isin)
+        if len(ticker) == 3 and len(isins) == 1 and ticker not in _SHORT_TICKER_SKIP:
+            short_hits.append((m, next(iter(isins))))
     code = (extra or {}).get("scrip_code")
     if code is not None and str(code) in index.bse:
         found.add(index.bse[str(code)])
@@ -101,4 +109,16 @@ def match(index: MatchIndex, title: str, extra: dict) -> list[tuple[str, str]]:
         for m in _BSE_TITLE_CODE.findall(title):
             if m in index.bse:
                 found.add(index.bse[m])
+    # Allow an unambiguous 3-letter ticker (e.g. TCS, HAL, M&M, PNB) only when another issuer
+    # is already matched and it is neither inside a longer name span nor prefixing a capitalized name.
+    if found and short_hits:
+        for m, isin in short_hits:
+            if isin in found or _NEXT_CAP_WORD.match(title, m.end()):
+                continue
+            if not any(other != isin for other in found):
+                continue
+            tok_idx = len(_norm(title[:m.start()]))
+            if any(o[2] != isin and o[0] <= tok_idx < o[1] for o in spans):
+                continue
+            found.add(isin)
     return [(index.issuers[i][0], i) for i in sorted(found, key=lambda i: index.issuers[i][0])]
