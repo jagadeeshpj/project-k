@@ -1,13 +1,17 @@
 """Shortlist settings, IST windows, quotas and the run decision."""
+import json
+import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 from backend.lifecycle import IST
 from backend.shortlist_types import HORIZONS
+
+log = logging.getLogger(__name__)
 
 KEY = "proactive_shortlisting"
 _HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
@@ -85,12 +89,44 @@ class ShortlistSettings(BaseModel, extra="forbid"):
         return self
 
 
-def load_settings(store) -> ShortlistSettings:
-    import json
+def _fail_closed_settings(store, error: Exception) -> ShortlistSettings:
+    log.warning("Invalid %s settings (%s: %s); failing closed", KEY, type(error).__name__, error)
     try:
-        return ShortlistSettings.model_validate(json.loads(store.setting(KEY)))
-    except Exception:  # missing or corrupt: defaults  # ponytail: silent fallback, surface in telemetry if needed
+        from backend import activity
+
+        with store.connect() as conn:
+            activity.publish(
+                conn,
+                "SHORTLIST_SETTINGS_INVALID",
+                "system",
+                2,
+                "Shortlist settings are corrupt or invalid; proactive shortlisting disabled until repaired.",
+                {"key": KEY, "error": type(error).__name__},
+                quiet=300,
+            )
+    except Exception:
+        pass
+    return ShortlistSettings(
+        enabled=False,
+        continuous=False,
+        on_demand=False,
+        scheduled=False,
+        ai_daily_calls=0,
+    )
+
+
+def load_settings(store) -> ShortlistSettings:
+    try:
+        with store.connect() as conn:
+            row = conn.execute("SELECT value FROM settings WHERE key=?", (KEY,)).fetchone()
+    except Exception as exc:
+        return _fail_closed_settings(store, exc)
+    if row is None:
         return ShortlistSettings()
+    try:
+        return ShortlistSettings.model_validate(json.loads(row[0]))
+    except (json.JSONDecodeError, ValidationError, TypeError, ValueError) as exc:
+        return _fail_closed_settings(store, exc)
 
 
 def save_settings(store, value: ShortlistSettings) -> None:
