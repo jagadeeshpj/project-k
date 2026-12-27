@@ -79,11 +79,15 @@ function turnView(turn) {
   return h("article", { class: "bd-turn" }, h("p", { class: "bd-q" }, turn.question), body);
 }
 
-async function ensureChat() {
+async function loadExistingChat() {
   const saved = store.get();
-  if (saved) {
-    try { return { id: saved, turns: (await api(`/api/buddy/chats/${saved}`)).turns }; } catch { /* deleted or unreadable: start a new one */ }
-  }
+  if (!saved) return null;
+  try { return { id: saved, turns: (await api(`/api/buddy/chats/${saved}`)).turns || [] }; } catch { return null; }
+}
+
+async function ensureChat() {
+  const existing = await loadExistingChat();
+  if (existing) return existing;
   const created = await api("/api/buddy/chats", "POST", {});
   store.set(created.id);
   return { id: created.id, turns: [] };
@@ -154,14 +158,21 @@ async function open(detail) {
   requestAnimationFrame(() => drawer.classList.add("open"));
   input.focus();
   if (!log.childElementCount) {
-    log.replaceChildren(stateMsg("loading", "Loading conversation..."));
-    try {
-      const loaded = await ensureChat();
-      chat = loaded.id;
-      log.replaceChildren(...(loaded.turns.length ? loaded.turns.map(turnView)
-        : [stateMsg("empty", "Ask about a stock, or press Analyse stock for a structured view.")]));
-      loadHistory();
-    } catch (error) { log.replaceChildren(stateMsg("error", `Conversation unavailable: ${error.message}`)); }
+    loadHistory();
+    if (store.get()) {
+      log.replaceChildren(stateMsg("loading", "Loading conversation..."));
+      const loaded = await loadExistingChat();
+      if (loaded) {
+        chat = loaded.id;
+        log.replaceChildren(...(loaded.turns.length ? loaded.turns.map(turnView)
+          : [stateMsg("empty", "Ask about a stock, or press Analyse stock for a structured view.")]));
+      } else {
+        chat = null;
+        log.replaceChildren(stateMsg("empty", "Ask about a stock, or press Analyse stock for a structured view."));
+      }
+    } else {
+      log.replaceChildren(stateMsg("empty", "Ask about a stock, or press Analyse stock for a structured view."));
+    }
   } else {
     loadHistory();
   }

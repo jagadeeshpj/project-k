@@ -67,7 +67,12 @@ function computeVerdict(analysis, decision) {
     return { verdict: "BLOCKED", reason: "Issuer compliance hold or deterministic block is active.", consensus, gate: gateVerdict };
   }
   if (hasStalePrice) {
-    return { verdict: "INSUFFICIENT DATA", reason: analysis.price?.state !== "ok" ? (analysis.price?.reason || "Price unavailable.") : "Market price is stale or unavailable; failing closed.", consensus, gate: gateVerdict };
+    const reason = analysis.price?.state !== "ok"
+      ? (gateVerdict === "PASS"
+        ? "Market closed / no fresh quote for this symbol; failing closed (Investor Gate PASS on file)."
+        : (analysis.price?.reason || "Price unavailable."))
+      : "Market price is stale or unavailable; failing closed.";
+    return { verdict: "INSUFFICIENT DATA", reason, consensus, gate: gateVerdict };
   }
   if (decision?.action === "BUY" && buyVotes === 5 && gateVerdict === "PASS") {
     return { verdict: "BUY ELIGIBLE", reason: "All 5 specialists approved and deterministic Investor Gate passed. Manual paper-order review still required.", consensus, gate: gateVerdict };
@@ -129,7 +134,7 @@ function buildHeader(root, analysis, vInfo) {
         }, "Review Paper Order")),
       statusEl),
     symbol ? h("div", { class: "air-summary-row" },
-      h("span", { class: "air-sym-title" }, h("strong", {}, symbol), h("span", {}, analysis?.name || exch)),
+      h("span", { class: "air-sym-title" }, h("strong", {}, symbol), analysis?.name ? h("span", {}, analysis.name) : null),
       badge(exch, ""),
       priceObj?.state === "ok"
         ? h("span", { class: "air-price" }, fmtMoney(priceObj.value), " ", h("span", { class: tone(priceObj.change_pct) === "pos" ? "air-pos" : tone(priceObj.change_pct) === "neg" ? "air-neg" : "air-muted" }, fmtPct(priceObj.change_pct)), " ", prov("V"))
@@ -161,13 +166,22 @@ async function mountPriceChart(host) {
   const canvas = h("div", { class: "air-chart-canvas" });
   host.replaceChildren(canvas);
   const w = Math.max(300, host.clientWidth || 620);
+  const istTickFmt = new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hour12: false });
+  const istDateFmt = new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short" });
+  const fmtChartTime = (t) => {
+    if (typeof t === "string") return t;
+    if (t && typeof t === "object" && "year" in t) return `${t.year}-${String(t.month).padStart(2, "0")}-${String(t.day).padStart(2, "0")}`;
+    const d = new Date(Number(t) * 1000);
+    return Number.isNaN(d.getTime()) ? String(t) : (chartInterval === "1d" ? istDateFmt.format(d) : istTickFmt.format(d));
+  };
   const chart = window.LightweightCharts.createChart(canvas, {
     width: w,
     height: 290,
     layout: { background: { color: "transparent" }, textColor: "#94a3b8" },
     grid: { vertLines: { color: "rgba(148,163,184,0.12)" }, horzLines: { color: "rgba(148,163,184,0.12)" } },
     rightPriceScale: { borderColor: "rgba(148,163,184,0.2)" },
-    timeScale: { borderColor: "rgba(148,163,184,0.2)", timeVisible: chartInterval !== "1d" },
+    localization: { timeFormatter: (t) => `${fmtChartTime(t)}${chartInterval !== "1d" ? " IST" : ""}` },
+    timeScale: { borderColor: "rgba(148,163,184,0.2)", timeVisible: chartInterval !== "1d", tickMarkFormatter: (t) => fmtChartTime(t) },
   });
   chartInst = chart;
   const formatted = bars.map((b) => {
@@ -257,7 +271,13 @@ async function tabTechnical(body) {
         { key: "name", label: "Timeframe" },
         { key: "state", label: "State", render: (r) => h("span", {}, r.state, prov(r.state === "INSUFFICIENT_DATA" ? "–" : "C")) },
         { key: "detail", label: "Detail" },
-      ], ["weekly", "daily", "hourly"].map((k) => ({ name: k, state: data.stock?.[k]?.state ?? "INSUFFICIENT_DATA", detail: data.stock?.[k]?.slope_pct ?? data.stock?.[k]?.required ?? "—" }))),
+      ], ["weekly", "daily", "hourly"].map((k) => {
+        const tf = data.stock?.[k] || {};
+        const detail = tf.close != null && tf.ma != null
+          ? `Close ${fmtMoney(tf.close)} vs MA ${fmtMoney(tf.ma)}${tf.samples != null ? ` (${tf.samples} bars)` : ""}`
+          : tf.required != null ? `Need ${tf.required} bars (have ${tf.samples ?? 0})` : "—";
+        return { name: k, state: tf.state ?? "INSUFFICIENT_DATA", detail };
+      })),
       ...(data.data_warnings || []).map((w) => h("p", { class: "rt-note" }, w)),
     );
   }
@@ -412,19 +432,50 @@ async function tabOrderFlow(body) {
 
 async function tabAiReviews(body, latestDecision) {
   const runsRes = await safeRead("research/sessions", { refresh: true });
-  const reports = latestDecision?.reports || [];
   const mine = (runsRes.data?.history || []).filter((r) => r.symbol === symbol).slice(0, 10);
+  let finding = null;
+  let findingRun = null;
+  const candidateRuns = mine.filter((r) => r.state === "COMPLETED" || r.state === "PARTIAL").slice(0, 2);
+  for (const run of (candidateRuns.length ? candidateRuns : mine.slice(0, 1))) {
+    const fRes = await safeRead(`research/sessions/${encodeURIComponent(run.id)}/findings/${encodeURIComponent(symbol)}`, { refresh: true });
+    if (!fRes.error && fRes.data?.reports?.length) {
+      finding = fRes.data;
+      findingRun = run;
+      break;
+    }
+  }
+  const decTs = latestDecision?.created_at ? Date.parse(latestDecision.created_at) / 1000 : 0;
+  const runTs = Number(findingRun?.completed || findingRun?.created || 0);
+  const useFinding = !!(finding?.reports?.length && (!latestDecision?.reports?.length || runTs >= decTs));
+  const reports = useFinding ? finding.reports : (latestDecision?.reports || []);
+  const srcNote = useFinding
+    ? `Showing findings from run ${String(findingRun.id).slice(0, 8)} (${findingRun.state}, ${fmtTime(runTs)} IST).`
+    : latestDecision?.reports?.length
+      ? `Showing decision #${latestDecision.id} (${fmtTime(latestDecision.created_at)} IST).`
+      : null;
 
-  body.replaceChildren(
+  body.replaceChildren(...[
     h("p", { class: "rt-note" },
       "Latest 5-specialist synthesis for ", h("strong", {}, symbol), ". Complete historical decision logs and compliance holds live in ",
       h("a", { href: "#activity", style: "color:var(--accent)" }, "Activity"), "."),
+    srcNote ? h("p", { class: "air-muted" }, srcNote) : null,
     h("h3", { class: "air-sec-h" }, "Five Specialist Reviews & Main Brain"),
     reports.length ? table([
       { key: "agent", label: "Specialist" },
-      { key: "verdict", label: "Verdict", render: (r) => badge(r.verdict, r.verdict === "BUY" ? "pos" : r.verdict === "REJECT" ? "neg" : "warn") },
-      { key: "rationale", label: "Rationale / Conflicts", render: (r) => h("span", {}, r.rationale || "—", prov("AI"), (r.objections || []).length ? h("small", { class: "air-muted", style: "display:block" }, `Objections: ${r.objections.join("; ")}`) : null) },
-      { key: "source", label: "Source / Model", render: (r) => r.source || "—" },
+      { key: "verdict", label: "Verdict", render: (r) => h("span", {}, badge(r.verdict, r.verdict === "BUY" ? "pos" : r.verdict === "REJECT" ? "neg" : "warn"), r.state && r.state !== "COMPLETE" && r.state !== r.verdict ? h("small", { class: "air-muted", style: "display:block" }, r.state) : null) },
+      { key: "rationale", label: "Rationale / Conflicts", render: (r) => {
+        const checked = Array.isArray(r.objections_checked) && r.objections_checked.length
+          ? r.objections_checked
+          : (Array.isArray(r.gate?.objections_checked) ? r.gate.objections_checked : []);
+        const unresolved = Array.isArray(r.unresolved_risks) && r.unresolved_risks.length
+          ? r.unresolved_risks
+          : (Array.isArray(r.gate?.unresolved_risks) ? r.gate.unresolved_risks : []);
+        return h("span", {}, r.rationale || "—", prov("AI"),
+          (r.objections || []).length ? h("small", { class: "air-muted", style: "display:block" }, `Objections: ${r.objections.join("; ")}`) : null,
+          checked.length ? h("small", { class: "air-muted", style: "display:block" }, `Objections checked: ${checked.join("; ")}`) : null,
+          unresolved.length ? h("small", { class: "air-neg", style: "display:block" }, `Unresolved risks: ${unresolved.join("; ")}`) : null);
+      } },
+      { key: "source", label: "Source / Model", render: (r) => [r.provider, r.model].filter(Boolean).join(" / ") || r.source || "—" },
     ], reports) : stateMsg("empty", `No 5-specialist decision on record for ${symbol} yet. Use Analyse to queue one.`),
     h("h3", { class: "air-sec-h" }, "Recent Research Runs"),
     table([
@@ -432,7 +483,8 @@ async function tabAiReviews(body, latestDecision) {
       { key: "state", label: "State", render: (r) => badge(r.state) },
       { key: "mode", label: "Mode" },
       { key: "created", label: "Started", render: (r) => fmtTime(r.created) },
-    ], mine, { empty: `No research runs for ${symbol} yet.` }));
+    ], mine, { empty: `No research runs for ${symbol} yet.` }),
+  ].filter(Boolean));
 }
 
 function activeTab() {
