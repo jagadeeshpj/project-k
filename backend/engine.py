@@ -17,7 +17,7 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from typing import Any, Literal
 
-from backend.ai_providers import ENDPOINTS, ProviderError, config_for
+from backend.ai_providers import ENDPOINTS, ProviderError, config_for, local_inference
 from backend.activity import publish
 from backend.cash_equity_costs import adverse_price
 from backend.core import execute, precheck_paper_costs, utcnow
@@ -46,7 +46,7 @@ ROLES = {
     "Quantitative": "Evaluate volatility, volume, costs, order-flow edge and strategy eligibility.",
     "Critical Review": "Independently challenge risks and contradictions. Never emit a neutral approval; APPROVE only with "
                        "objections_checked and empty unresolved_risks. Return flag_reviews per red flag "
-                       "(id, evidence, assessment, RESOLVED/UNRESOLVED); state oldest input age.",
+                       "(code matching the flag's id, issue, evidence, assessment, status: RESOLVED/UNRESOLVED); state oldest input age.",
 }
 REVIEW_REQUEST_SLOTS = len(ROLES) + 2
 REQUIRED_EVIDENCE = {"Momentum": "market", "News": "news", "Fundamental Research": "fundamental",
@@ -559,7 +559,7 @@ class Engine:
                         self.router.assignments[role] = dict(cached_route)
                     return cached_parsed, round((monotonic() - started) * 1000), None
 
-            if self.router and (session_id or research_id):
+            if self.router is not None:
                 from backend.external_evidence import cloud_bundle, research_backup_bundle
                 preferred = model or config_for(store, provider).model
                 policy = engine_config(store)
@@ -601,6 +601,8 @@ class Engine:
                                                        external_output_schema=review_schema(projection["evidence"], may_approve, base) if projection else None,
                                                        max_tokens=((420 if critical else 260) if session_id else 320) + (min(240, 60 * flag_count) if critical else 0),
                                                        **scope)
+            elif not local_inference(provider, config_for(store, provider)):
+                return None, round((monotonic() - started) * 1000), "Router required for cloud inference"
             else:
                 async with asyncio.timeout(timeout):
                     options = {"session_id": session_id, "agent": role, "work": work} if session_id else {}
@@ -866,16 +868,17 @@ class Engine:
                                                          evidence, config.timeout, config.agent_models.get(role), session_id,
                                                          identifier) for role in ready_roles))
             verdicts = dict(zip(ready_roles, reports))
-            # MR-50: seal each report as submitted; the News policy below edits a copy, never the sealed vote.
-            sealed = [seal({"agent": role, "state": item[0].decision, "objections": item[0].objections, "evidence": item[0].evidence},
-                           owner=identifier, symbol=symbol, snapshot=snapshot, attempt=identifier)
-                      for role, item in verdicts.items() if item[0]]
         visible = self.visible.pop("Critical Review", None)
         downgraded = []
         if "News" in verdicts and verdicts["News"][0]:
             adjusted, downgraded = apply_news_policy({role: item[0] for role, item in verdicts.items()}, evidence["evidence"])
             if downgraded:
                 verdicts["News"] = (adjusted["News"], *verdicts["News"][1:])
+        if not blocked:
+            # MR-50: seal each report after apply_news_policy so the sealed record matches the final consensus vote.
+            sealed = [seal({"agent": role, "state": item[0].decision, "objections": item[0].objections, "evidence": item[0].evidence},
+                           owner=identifier, symbol=symbol, snapshot=snapshot, attempt=identifier)
+                      for role, item in verdicts.items() if item[0]]
         votes = {role: item[0].decision for role, item in verdicts.items() if item[0]}
         if config.clarification_rounds and "APPROVE" in votes.values() and len(set(votes.values())) > 1:
             role = "Critical Review"
@@ -884,7 +887,40 @@ class Engine:
                 store, role, config.agent_providers.get(role, config.provider),
                 {**evidence, "contradictions": votes}, config.timeout, config.agent_models.get(role), session_id, identifier + ":clarification",
             )
-            self.visible.pop("Critical Review", None)
+            clarification_visible = self.visible.pop("Critical Review", None)
+            if clarification is not None:
+                rank = {"APPROVE": 0, "HOLD": 1, "REJECT": 2}
+                initial_entry = verdicts.get(role)
+                initial = initial_entry[0] if initial_entry else None
+                updated = False
+                if initial is None:
+                    if clarification.decision in ("HOLD", "REJECT"):
+                        verdicts[role] = (clarification, latency, None)
+                        if clarification_visible is not None:
+                            visible = clarification_visible
+                        updated = True
+                else:
+                    new_objections = [o for o in clarification.objections if o not in initial.objections]
+                    new_risks = [r for r in clarification.unresolved_risks if r not in initial.unresolved_risks]
+                    stricter = rank[clarification.decision] > rank[initial.decision]
+                    if stricter or new_objections or new_risks:
+                        final_decision = (clarification.decision if stricter else
+                                          "HOLD" if initial.decision == "APPROVE" and new_risks else initial.decision)
+                        merged = initial.model_copy(update={
+                            "decision": final_decision,
+                            "objections": [*initial.objections, *new_objections][:6],
+                            "unresolved_risks": [*initial.unresolved_risks, *new_risks][:6],
+                            "rationale": clarification.rationale if stricter else initial.rationale,
+                            "limitations": clarification.limitations if stricter else initial.limitations,
+                        })
+                        verdicts[role] = (merged, latency if latency is not None else initial_entry[1], None)
+                        updated = True
+                if updated and not blocked:
+                    sealed = [r for r in sealed if r.get("agent") != role]
+                    sealed.append(seal({"agent": role, "state": verdicts[role][0].decision,
+                                        "objections": verdicts[role][0].objections, "evidence": verdicts[role][0].evidence},
+                                       owner=identifier, symbol=symbol, snapshot=snapshot, attempt=identifier + ":clarification"))
+                    votes = {r_name: item[0].decision for r_name, item in verdicts.items() if item[0]}
             store.audit("clarification_completed", {"candidate": identifier, "symbol": symbol,
                                                     "latency_ms": latency, "rationale": clarification.rationale if clarification else error})
         gate = forced = None

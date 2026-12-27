@@ -177,12 +177,13 @@ def test_hybrid_cached_ai_verdicts_zero_llm_wait(tmp_path, monkeypatch):
     }
 
     async def _run():
-        r1, lat1, err1 = await engine.review(store, "Momentum", "groq", ev, timeout=5)
+        # Task A3 requires a router for cloud inference; use local provider to exercise HYBRID AI role cache without bypassing A3.
+        r1, lat1, err1 = await engine.review(store, "Momentum", "ollama", ev, timeout=5)
         assert err1 is None and r1.decision == "APPROVE"
         assert calls == 1
 
         t0 = perf_counter()
-        r2, lat2, err2 = await engine.review(store, "Momentum", "groq", ev, timeout=5)
+        r2, lat2, err2 = await engine.review(store, "Momentum", "ollama", ev, timeout=5)
         hit_ms = (perf_counter() - t0) * 1000.0
         print(f"\n[BENCH] HYBRID AI role cache hit: miss_ms={lat1} hit_ms={hit_ms:.3f}")
         assert err2 is None and r2.decision == "APPROVE"
@@ -195,7 +196,7 @@ def test_hybrid_cached_ai_verdicts_zero_llm_wait(tmp_path, monkeypatch):
             "evidence": {"market": {"return_pct": -1.5, "relative_volume": 2.4}},
             "investor_analysis": {"red_flags": []},
         }
-        r3, _, err3 = await engine.review(store, "Momentum", "groq", ev_changed, timeout=5)
+        r3, _, err3 = await engine.review(store, "Momentum", "ollama", ev_changed, timeout=5)
         assert err3 is None and r3.decision == "APPROVE"
         assert calls == 2
 
