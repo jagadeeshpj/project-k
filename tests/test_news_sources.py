@@ -128,3 +128,26 @@ def test_url_change_resets_verification_and_fetch_state(store):  # I4
     assert state["status"] == "UNVERIFIED" and state["etag"] is None and state["last_modified"] is None
     with store.connect() as conn:
         assert conn.execute("SELECT COUNT(*) FROM news_seen WHERE source='livemint'").fetchone()[0] == 0
+
+
+def test_verify_source_records_http_status(store):
+    import json
+    robots_ok = serve(200, body=b"User-agent: *\nAllow: /rss/")
+
+    report = verify_source(store, "moneycontrol", serve(403, body=b"Access Denied"), robots_ok)
+    assert report["status"] == "FAILED:unreachable"
+    assert report["reachable"] is False
+    assert report["http_status"] == 403
+    saved = json.loads(feed_state(store, "moneycontrol")["verify_report"])
+    assert saved["http_status"] == 403
+
+    report_ok = verify_source(store, "livemint", serve(200, body=feed(1)), robots_ok)
+    assert report_ok["status"] == "VERIFIED"
+    assert report_ok["http_status"] == 200
+
+    def boom(url, headers):
+        raise OSError("network down")
+
+    report_err = verify_source(store, "livemint", boom, robots_ok)
+    assert report_err["status"] == "FAILED:unreachable"
+    assert report_err["http_status"] is None

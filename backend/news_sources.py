@@ -109,6 +109,8 @@ SOURCES = {s.key: s for s in (
           "https://www.business-standard.com/rss/markets-106.rss"),
     _spec("livemint", "Mint markets", "credible_media", ["www.livemint.com", "livemint.com"],
           "https://www.livemint.com/rss/markets"),
+    # Note: business.xml is stale (newest item 2024-04-23) and Moneycontrol RSS returns
+    # Akamai HTTP 403 to non-browser clients; do not spoof a browser UA or swap unverified URLs.
     _spec("moneycontrol", "Moneycontrol business", "credible_media",
           ["www.moneycontrol.com", "moneycontrol.com"], "https://www.moneycontrol.com/rss/business.xml"),
 )}
@@ -261,7 +263,7 @@ def verify_source(store, source, fetch, robots_fetch):
     url = feed_state(store, source)["url"] or spec.candidate_url
     now = int(time())
     report = {"url": url, "checked_at": now, "reachable": None, "robots_allowed": None,
-              "parsed": None, "newest_item_at": None, "age_days": None, "item_count": None}
+              "http_status": None, "parsed": None, "newest_item_at": None, "age_days": None, "item_count": None}
     status = None
     parts = urlsplit(url)
     try:
@@ -283,6 +285,7 @@ def verify_source(store, source, fetch, robots_fetch):
             code, _, body = fetch(url, {})
         except Exception:
             code, body = None, b""
+        report["http_status"] = code
         report["reachable"] = code == 200
         if code != 200:
             status = "FAILED:unreachable"
