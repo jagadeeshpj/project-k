@@ -261,7 +261,7 @@ def test_10_sqlite_consistency_indexes_and_schema_version(tmp_path):
     store = Store(str(tmp_path / "cons.db"))
     store.audit("scanner_test_event", {"ok": True})
     with store.connect() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 17
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 18
         assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         assert conn.execute("PRAGMA foreign_key_check").fetchone() is None
         assert conn.execute("PRAGMA synchronous").fetchone()[0] == 2  # FULL
@@ -483,7 +483,7 @@ def test_20_migration_keeps_audit_append_only_trigger(tmp_path):
         conn.execute("PRAGMA user_version=15")
     reopened = Store(store.path)
     with reopened.connect() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 17
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 18
         assert verify_audit_chain(conn, reopened.checkpoint_dir)["ok"]
         with pytest.raises(sqlite3.IntegrityError, match="append-only"):
             conn.execute("UPDATE audit_log SET event='tampered' WHERE id=1")

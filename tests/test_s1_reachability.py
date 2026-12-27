@@ -143,7 +143,7 @@ def test_lifespan_workers_never_reach_order_code():
     text = inspect.getsource(server.lifespan)
     workers = ["scan_worker", "engine.scanner", "engine.protection_worker", "discovery.run", "desktop_worker",
                "intelligence.run(", "intelligence.run_market", "sessions.worker", "buddy.worker", "activity_worker",
-               "research.worker", "research.reopen_worker", "ipo_worker", "shortlist.worker"]
+               "research.worker", "research.reopen_worker", "ipo_worker", "shortlist.worker", "EventLoopLagMonitor"]
     assert all(name in text for name in workers)
     assert text.count("create_task(") == len(workers)  # a new worker forces this list to be reviewed
     assert not re.search(r"real_broker|place_order|real_orders|real_confirm", text)
@@ -160,7 +160,8 @@ def test_lifespan_workers_never_reach_order_code():
         return found
 
     reach, todo = set(), ["engine", "activity", "activity_routes", "market_intelligence", "intelligence_sources", "intelligence",
-                          "session_routes", "buddy", "research", "investment", "shortlist_pipeline", "upstox", "upstox_algo_data", "shortlist_data"]
+                          "session_routes", "buddy", "research", "investment", "shortlist_pipeline", "upstox", "upstox_algo_data", "shortlist_data",
+                          "hop_timing", "dq_gate", "recorder"]
     while todo:
         module = todo.pop()
         if module in reach or module == "app" or not (BACKEND / f"{module}.py").exists():
