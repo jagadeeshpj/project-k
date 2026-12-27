@@ -155,6 +155,28 @@ class Store:
             CREATE TABLE IF NOT EXISTS managed_positions (symbol TEXT PRIMARY KEY, stop REAL NOT NULL, target REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS decisions (id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT NOT NULL, score REAL NOT NULL, action TEXT NOT NULL, reports TEXT NOT NULL, created_at TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, event TEXT NOT NULL, detail TEXT NOT NULL, created_at TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS candidate_outcomes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                symbol TEXT NOT NULL,
+                candidate_id TEXT NOT NULL,
+                state_at_decision TEXT,
+                strategy TEXT,
+                horizon TEXT,
+                reference_price REAL,
+                evaluated_at INTEGER,
+                ret_15m_pct REAL,
+                ret_30m_pct REAL,
+                ret_60m_pct REAL,
+                ret_close_pct REAL,
+                ret_1d_pct REAL,
+                mfe_pct REAL,
+                mae_pct REAL,
+                data_source TEXT,
+                net_ret_1d_pct REAL,
+                cost_pct REAL,
+                labeled_at INTEGER NOT NULL,
+                UNIQUE(candidate_id, symbol)
+            );
             """)
             c.executescript(INTEL_SCHEMA)
             c.executescript(LIFECYCLE_SCHEMA)
