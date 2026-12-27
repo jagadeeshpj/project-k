@@ -159,6 +159,40 @@ def test_discovery_search_disambiguates_and_preserves_listing_symbols():
     assert symbols_for("What if I hold this for five years?", [], ["PENNY"], listings)[0] == ["PENNY"]
 
 
+def test_discovery_exchange_param_scopes_coverage_without_mutating_policy(tmp_path):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from backend.discovery_policy import discovery_router, policy_for, synchronize
+
+    store = Store(tmp_path / "disc.db")
+    market = UpstoxMarket()
+    with store.connect() as conn:
+        synchronize(conn, {
+            "INFY": {"instrument_key": "NSE_EQ|INE009A01021", "autonomous_eligible": True},
+            "RESTRICT": {"instrument_key": "NSE_EQ|INE999A01001", "autonomous_eligible": False},
+            "BSE:TCS": {"instrument_key": "BSE_EQ|INE467B01029", "autonomous_eligible": True},
+        }, "2026-12-27")
+        conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES ('market_discovery_policy','{\"exchange\":\"NSE\"}')")
+    app = FastAPI()
+    app.include_router(discovery_router(lambda: store, market))
+    client = TestClient(app, base_url="http://localhost")
+
+    nse = client.get("/api/discovery?exchange=NSE").json()["coverage"]
+    assert nse["exchange"] == "NSE" and nse["universe"] == 3 and nse["scope_universe"] == 2
+    assert nse["eligible"] == 2 and nse["eligible_tradable_universe"] == 1
+    assert nse["catalog_by_exchange"] == {"BSE": 1, "NSE": 2}
+    assert nse["eligible_by_exchange"] == {"BSE": 1, "NSE": 1}
+
+    bse = client.get("/api/discovery?exchange=BSE").json()["coverage"]
+    assert bse["exchange"] == "BSE" and bse["scope_universe"] == 1 and bse["eligible"] == 1
+    assert bse["eligible_tradable_universe"] == 1
+
+    both = client.get("/api/discovery?exchange=BOTH").json()["coverage"]
+    assert both["exchange"] == "BOTH" and both["scope_universe"] == 3 and both["eligible"] == 3
+    with store.connect() as conn:
+        assert policy_for(conn).exchange == "NSE"
+
+
 def test_buddy_resolves_tata_power_and_values_stated_holding_without_ai(tmp_path, monkeypatch):
     store = Store(tmp_path / "tata.db")
     monkeypatch.setenv("NEXUS_MARKET_MODE", "fixture")

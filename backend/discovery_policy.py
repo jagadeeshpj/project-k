@@ -204,13 +204,15 @@ def _db_identity(conn) -> str:
         return ""
 
 
-def coverage(conn, market, now=None):
+def coverage(conn, market, now=None, *, exchange=None):
     now = int(time()) if now is None else int(now)
     today = day_key(now)
     db_id = _db_identity(conn)
     record = conn.execute("SELECT * FROM discovery_checkpoints WHERE day=?", (today,)).fetchone()
     policy = policy_for(conn)
-    policy_json = policy.model_dump_json()
+    effective_exchange = exchange if exchange in VALID_EXCHANGES else policy.exchange
+    effective_policy = policy if effective_exchange == policy.exchange else policy.model_copy(update={"exchange": effective_exchange})
+    policy_json = effective_policy.model_dump_json()
     cur = conn.cursor()
     cur.row_factory = None
     cat_row = cur.execute(
@@ -225,14 +227,14 @@ def coverage(conn, market, now=None):
         priority = dict(getattr(market, "stream_reasons", {}))
         changes = list(getattr(market, "subscription_changes", []))
         venue_status = [market.segments.get(venue + "_EQ") for venue in ("NSE", "BSE")
-                        if policy.exchange in (venue, "BOTH")]
+                        if effective_policy.exchange in (venue, "BOTH")]
     cat_key = (db_id, id(market), id(m_catalog_ref), m_catalog_len, m_days, cat_count, cat_last_seen, policy_json) if db_id else None
     cached_cat = None
     if cat_key is not None:
         with _COV_LOCK:
             cached_cat = _CATALOG_CACHE.get(cat_key)
     if cached_cat is not None:
-        companies, known_keys, selected, eligible, execution = cached_cat
+        companies, known_keys, selected, eligible, execution, catalog_by_exchange, eligible_by_exchange, scope_universe = cached_cat
     else:
         totals_companies = cur.execute(
             "SELECT COUNT(DISTINCT substr(instrument_key,instr(instrument_key,'|')+1)) FROM discovery_catalog WHERE active=1"
@@ -242,15 +244,32 @@ def coverage(conn, market, now=None):
         with market.lock:
             known.update(market.catalog)
         known_keys = frozenset(known)
-        selected = roster(conn, known, policy)
-        execution = primary_listings(selected, policy.exchange)
+        catalog_by_exchange = {}
+        eligible_by_exchange = {}
+        for item in known.values():
+            key = item.get("instrument_key") or ""
+            ex = key.split("_", 1)[0] if "_EQ|" in key else "UNKNOWN"
+            catalog_by_exchange[ex] = catalog_by_exchange.get(ex, 0) + 1
+            if item.get("autonomous_eligible", True):
+                eligible_by_exchange[ex] = eligible_by_exchange.get(ex, 0) + 1
+        catalog_by_exchange = dict(sorted(catalog_by_exchange.items()))
+        eligible_by_exchange = dict(sorted(eligible_by_exchange.items()))
+        scope_universe = (
+            sum(catalog_by_exchange.values()) if effective_policy.exchange == "BOTH"
+            else catalog_by_exchange.get(effective_policy.exchange, 0)
+        )
+        selected = roster(conn, known, effective_policy)
+        execution = primary_listings(selected, effective_policy.exchange)
         eligible = {item["instrument_key"] for item in selected.values()}
         companies = totals_companies or None
         if cat_key is not None:
             with _COV_LOCK:
                 if len(_CATALOG_CACHE) >= 8:
                     _CATALOG_CACHE.clear()
-                _CATALOG_CACHE[cat_key] = (companies, known_keys, selected, eligible, execution)
+                _CATALOG_CACHE[cat_key] = (
+                    companies, known_keys, selected, eligible, execution,
+                    catalog_by_exchange, eligible_by_exchange, scope_universe,
+                )
     subscribed = sum(1 for name in m_subscribed_set if name in known_keys)
     checkpoint = record or conn.execute("SELECT * FROM discovery_checkpoints WHERE updated>0 ORDER BY day DESC LIMIT 1").fetchone()
     snapshot_day = checkpoint["day"] if checkpoint else today
@@ -312,7 +331,9 @@ def coverage(conn, market, now=None):
     market_phase = "MARKET_OPEN" if "NORMAL_OPEN" in venue_status else "MARKET_CLOSED" if all(venue_status) else "MARKET_STATUS_UNKNOWN"
     fresh, illiquid, feed_stale, unavailable = counts.values()
     universe = max(cat_count or len(known_keys), limit)  # eligible is drawn from `known` (DB catalogue plus live market catalogue), so the universe can never be smaller
-    out = {"day": today, "universe": universe, "companies": companies,
+    out = {"day": today, "exchange": effective_exchange, "universe": universe, "scope_universe": scope_universe,
+            "companies": companies, "catalog_by_exchange": catalog_by_exchange,
+            "eligible_by_exchange": eligible_by_exchange,
             "eligible": limit, "subscribed": subscribed, "scanned": visited, "unscanned": remaining,
             "coverage_pct": round(100 * visited / limit, 2) if limit else None, "fresh": fresh, "stale": illiquid + feed_stale,
             "unavailable": unavailable, "candidates": candidates, "batch": json.loads(record["batch"]) if record else [],
@@ -340,11 +361,11 @@ def discovery_router(current_store, market):
     router = APIRouter(prefix="/api/discovery")
 
     @router.get("")
-    def status(request: Request):
+    def status(request: Request, exchange: Literal["BOTH", "NSE", "BSE"] | None = None):
         localhost_settings(request)
         store = current_store()
         with store.connect() as conn:
-            return {"policy": policy_for(conn), "coverage": coverage(conn, market),
+            return {"policy": policy_for(conn), "coverage": coverage(conn, market, exchange=exchange),
                     "watchlists": [dict(row) for row in conn.execute("SELECT id,name FROM watchlists ORDER BY name")],
                     "quota": market.status(load_settings(store))["read_budget"]}
 
