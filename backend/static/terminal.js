@@ -1285,6 +1285,11 @@ async function refreshUpstox(fill) {
     state.upstoxReady = true;
   }
   $("upstox-token").placeholder = status.credential_saved ? "Credential saved · enter only to replace" : "Paste token";
+  const stampIst = (v) => v ? `${stamp(v)} IST` : "—";
+  const catalogBreakdown = status.catalog_by_exchange && typeof status.catalog_by_exchange === "object"
+    ? Object.entries(status.catalog_by_exchange).sort(([a], [b]) => a.localeCompare(b)).map(([ex, n]) => `${ex} ${n}`).join(" · ")
+    : "";
+  const tokenStatusLabel = (status.token_status ?? "UNKNOWN").replaceAll("_", " ");
   definitions("upstox-status", [
     ["Credential", status.credential_saved ? "Stored with Windows DPAPI" : "Missing"],
     ["Remaining validity", status.remaining_seconds == null ? (status.remaining_days == null ? "Unknown · Set expiry" : status.remaining_days + " days") : `${Math.ceil(status.remaining_seconds / 60)} min`],
@@ -1292,21 +1297,21 @@ async function refreshUpstox(fill) {
     ["WebSocket", status.websocket],
     ["Full depth / LTPC subscriptions", `${status.full_depth_subscriptions ?? 0} / ${status.subscriptions - (status.full_depth_subscriptions ?? 0)}`],
     ["WebSocket reconnects / unreadable frames", `${status.reconnect_count ?? 0} / ${status.invalid_frames ?? 0}`],
-    ["Catalog entries loaded", status.catalog_size],
+    ["Catalog entries loaded", catalogBreakdown ? `${status.catalog_size} (${catalogBreakdown})` : status.catalog_size],
     ["Rate-limit responses", status.rate_limit_count],
     ["Rate-limit cooldown", status.retry_after_seconds ? status.retry_after_seconds + " s" : "None"],
     ["Ticks received", status.tick_count],
-    ["Last tick", status.last_tick ? stamp(status.last_tick * 1000) : "—"],
+    ["Last tick", status.last_tick ? stampIst(status.last_tick * 1000) : "—"],
     ["Feed age", status.feed_age_seconds == null ? "—" : status.feed_age_seconds + " s"],
     ["Market frame age", status.frame_age_seconds == null ? "—" : status.frame_age_seconds + " s"],
     ["Duplicate / out-of-order ticks discarded", `${status.duplicates ?? 0} / ${status.out_of_order ?? 0}`],
     ["Last API latency", status.api_latency_ms == null ? "—" : status.api_latency_ms + " ms"],
     ["API latency p50 / p95", status.api_p50_ms == null ? "—" : `${status.api_p50_ms} / ${status.api_p95_ms} ms`],
-    ["Last successful connection test", stamp(status.last_test)],
-    ["Last REST quote", status.last_rest_quote_at ? stamp(status.last_rest_quote_at * 1000) : "—"],
-    ["Token status", (status.token_status ?? "UNKNOWN").replaceAll("_", " ")],
-    ["Token issuance", status.created || (status.issued_at ? stamp(status.issued_at * 1000) : "Unknown")],
-    ["Token expiry", status.expires || (status.expires_at ? stamp(status.expires_at * 1000) : "Unknown · Set expiry")],
+    ["Last successful connection test", stampIst(status.last_test)],
+    ["Last REST quote", status.last_rest_quote_at ? stampIst(status.last_rest_quote_at * 1000) : "—"],
+    ["Token status", status.token_status === "EXPIRING_SOON" ? `${tokenStatusLabel} (Upstox OAuth resets daily at 03:30 IST)` : tokenStatusLabel],
+    ["Token issuance", status.created || (status.issued_at ? stampIst(status.issued_at * 1000) : "Unknown")],
+    ["Token expiry", status.expires || (status.expires_at ? stampIst(status.expires_at * 1000) : "Unknown · Set expiry")],
     ["Market permissions", "Read-only GET + V3 feed"],
     ["Account permissions", status.static_ip_registered ? "Local IP gate enabled · Upstox enforces whitelist" : "Disabled"],
   ]);
