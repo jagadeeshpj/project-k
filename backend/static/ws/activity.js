@@ -56,14 +56,16 @@ async function renderNewsInfluence(box, ni) {
   const stories = await Promise.all(given.slice(0, 10).map(async (id) => (await safeRead(`news/stories/${id}`)).data ?? { id, missing: true }));
   const safeUrl = (u) => /^https?:\/\//i.test(u || "") && !/\s/.test(u);
   box.replaceChildren(
-    h("dl", { class: "act-kv" },
-      h("dt", {}, "Items given to the News specialist"), h("dd", {}, String(given.length)),
-      h("dt", {}, "Downgraded by unverified news"), h("dd", {}, ni.downgraded ? "yes" : "no"),
-      h("dt", {}, "Blocked by a news risk"), h("dd", {}, ni.risk_block != null ? `yes (risk #${ni.risk_block})` : "no")),
-    given.length ? h("ul", { style: "margin:4px 0 0;padding-left:18px;font-size:12px" }, stories.map((s) => (s.missing
-      ? h("li", {}, `Story #${s.id}: details unavailable`)
-      : h("li", {}, s.title, ` (${String(s.best_class ?? "unclassified").replaceAll("_", " ")}) `,
-        ...(s.items || []).filter((i) => safeUrl(i.link)).slice(0, 2).map((i) => h("a", { href: i.link, target: "_blank", rel: "noopener noreferrer", style: "color:var(--accent)" }, ` ${i.source || "link"} `)))))) : null);
+    ...[
+      h("dl", { class: "act-kv" },
+        h("dt", {}, "Items given to the News specialist"), h("dd", {}, String(given.length)),
+        h("dt", {}, "Downgraded by unverified news"), h("dd", {}, ni.downgraded ? "yes" : "no"),
+        h("dt", {}, "Blocked by a news risk"), h("dd", {}, ni.risk_block != null ? `yes (risk #${ni.risk_block})` : "no")),
+      given.length ? h("ul", { style: "margin:4px 0 0;padding-left:18px;font-size:12px" }, stories.map((s) => (s.missing
+        ? h("li", {}, `Story #${s.id}: details unavailable`)
+        : h("li", {}, s.title, ` (${String(s.best_class ?? "unclassified").replaceAll("_", " ")}) `,
+          ...(s.items || []).filter((i) => safeUrl(i.link)).slice(0, 2).map((i) => h("a", { href: i.link, target: "_blank", rel: "noopener noreferrer", style: "color:var(--accent)" }, ` ${i.source || "link"} `)))))) : null,
+    ].filter(Boolean));
 }
 
 async function renderDecisionDetail(host, id) {
@@ -86,12 +88,12 @@ async function renderDecisionDetail(host, id) {
         h("span", { class: "act-muted" }, `Score ${d.score ?? "—"} · ${fmtTime(d.created_at)}`),
         h("button", { type: "button", class: "act-btn", style: "margin-left:auto", onclick: () => { selectSymbol(d.symbol); location.hash = "#ai-research"; } }, "Open in AI Research"))),
     h("div", { class: "act-sec" }, h("h3", {}, "Five Specialist Reviews"),
-      table([
+      h("div", { class: "act-table-wrap" }, table([
         { key: "agent", label: "Specialist" },
         { key: "verdict", label: "Verdict", render: (r) => badge(r.verdict, r.verdict === "BUY" ? "pos" : "warn") },
         { key: "rationale", label: "Rationale" },
         { key: "source", label: "Source" },
-      ], d.reports || [], { empty: "No specialist reviews recorded." })),
+      ], d.reports || [], { empty: "No specialist reviews recorded." }))),
     h("div", { class: "act-sec" }, h("h3", {}, "Evidence & Missing Data"),
       h("dl", { class: "act-kv" },
         h("dt", {}, "Available"), h("dd", {}, cd.evidence_available?.join(", ") || "not recorded"),
@@ -328,18 +330,20 @@ async function render(host) {
   const paintMaster = () => {
     const rows = sortedItems(S.items);
     if (!rows.length) { listHost.replaceChildren(stateMsg("empty", S.items.length ? "No records match your search." : `No ${S.filter.replaceAll("-", " ")} records yet.`)); return; }
-    listHost.replaceChildren(h("table", { class: "ws-table" },
-      h("thead", {}, h("tr", {}, ["Time", "Symbol", "Item", "Status", "Summary"].map((t) => h("th", { scope: "col" }, t)))),
-      h("tbody", {}, rows.map((it) => h("tr", {
-        class: "act-row",
-        "aria-selected": S.selectedId === it.id ? "true" : null,
-        onclick: () => { S.selectedId = it.id; paintMaster(); paintDetail(it); },
-      },
-        h("td", {}, it.ts ? fmtTime(it.ts) : "—"),
-        h("td", {}, h("button", { type: "button", class: "act-link", onclick: (e) => { e.stopPropagation(); S.selectedId = it.id; paintMaster(); paintDetail(it); } }, it.symbol || "—")),
-        h("td", {}, it.title || "—"),
-        h("td", {}, badge(it.status || "—", it.severity >= 3 ? "neg" : it.severity === 2 ? "warn" : "")),
-        h("td", { style: "max-width:240px;overflow-wrap:anywhere" }, it.subtitle || "—"))))));
+    listHost.replaceChildren(
+      h("p", { class: "act-scroll-hint" }, "Scroll horizontally to view all columns →"),
+      h("table", { class: "ws-table act-table" },
+        h("thead", {}, h("tr", {}, ["Time", "Symbol", "Item", "Status", "Summary"].map((t) => h("th", { scope: "col" }, t)))),
+        h("tbody", {}, rows.map((it) => h("tr", {
+          class: "act-row",
+          "aria-selected": S.selectedId === it.id ? "true" : null,
+          onclick: () => { S.selectedId = it.id; paintMaster(); paintDetail(it); },
+        },
+          h("td", { class: "act-time" }, it.ts ? fmtTime(it.ts) : "—"),
+          h("td", {}, h("button", { type: "button", class: "act-link", onclick: (e) => { e.stopPropagation(); S.selectedId = it.id; paintMaster(); paintDetail(it); } }, it.symbol || "—")),
+          h("td", {}, it.title || "—"),
+          h("td", {}, badge(it.status || "—", it.severity >= 3 ? "neg" : it.severity === 2 ? "warn" : "")),
+          h("td", { class: "act-summary" }, it.subtitle || "—"))))));
   };
   paintMaster();
 }
