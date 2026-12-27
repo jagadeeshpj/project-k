@@ -755,8 +755,12 @@ def paper_order(order: OrderRequest, request: Request):
     request_id = str(order.request_id) if order.request_id else None
     try:
         if not fixture_mode() and order.side.upper() == "BUY" and not order.emergency_exit_confirmed:
+            from backend.paper_execution import pending_reserved_paise
+            from backend.rotation import cash_reserved
+
             with store.connect() as conn:
                 rows = dict(conn.execute("SELECT key,value FROM settings WHERE key IN ('emergency_stop','cash')").fetchall())
+                reserved_p = cash_reserved(conn) + pending_reserved_paise(conn)
                 now_s = float(conn.execute("SELECT unixepoch()").fetchone()[0])
                 plan_expires = now_s + 30.0
                 if order.plan_id:
@@ -764,7 +768,7 @@ def paper_order(order: OrderRequest, request: Request):
                     if pr is not None:
                         plan_expires = float(pr[0])
             stop_on = rows.get("emergency_stop") == "true"
-            available_cash = float(rows.get("cash") or 0.0)
+            available_cash = max(0.0, float(rows.get("cash") or 0.0) - reserved_p / 100.0)
             quote_age = max(0.0, now_s - float(observed)) if isinstance(observed, (int, float)) else 0.0
             ok_prop, prop_reasons = revalidate_manual_proposal(
                 {"side": "BUY", "qty": order.quantity, "expires_at": plan_expires},
