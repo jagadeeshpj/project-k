@@ -2,17 +2,23 @@
 
 Free-only settings, hard caps, dedup by evidence fingerprint. Never touches orders, positions or decisions."""
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from backend import research_state
 from backend.lifecycle import IST
 from backend.research_state import ResearchSettings
+from backend.shortlist_config import ShortlistSettings
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS shortlist_research(
+VALID_STATES = ("QUEUED", "DISPATCHED", "DONE", "DROPPED", "FAILED", "EXPIRED_UNRUN")
+DEFAULT_TTL_SECONDS = dict(ShortlistSettings().ttl_seconds)
+
+_SHORTLIST_RESEARCH_DDL = """CREATE TABLE IF NOT EXISTS {name}(
   id INTEGER PRIMARY KEY, symbol TEXT, horizon TEXT, fingerprint TEXT, trigger_key TEXT, research_id TEXT,
-  state TEXT CHECK(state IN ('QUEUED','DISPATCHED','DONE','DROPPED','FAILED')),
-  queued_at INT, dispatched_at INT, completed_at INT, outcome TEXT, UNIQUE(symbol,horizon,fingerprint));
+  state TEXT CHECK(state IN ('QUEUED','DISPATCHED','DONE','DROPPED','FAILED','EXPIRED_UNRUN')),
+  queued_at INT, dispatched_at INT, completed_at INT, outcome TEXT, expires_at INTEGER,
+  UNIQUE(symbol,horizon,fingerprint))"""
+
+SCHEMA = f"""{_SHORTLIST_RESEARCH_DDL.format(name="shortlist_research")};
 -- append-only: every run this dispatcher started, so requeues (research_id=NULL) never hide spent calls from the daily cap (C23)
 CREATE TABLE IF NOT EXISTS shortlist_research_runs(research_id TEXT PRIMARY KEY, day TEXT NOT NULL, created_at INT);
 """
@@ -61,20 +67,101 @@ def result_contract(s, f) -> tuple[str, dict]:
         "summary": f["summary"] if f else None}
 
 
+def next_ist_trading_day_boundary(ts: int) -> int:
+    """Return Unix epoch of the next IST 09:15:00 trading-day boundary (skipping Sat/Sun)."""
+    dt = datetime.fromtimestamp(ts, IST)
+    today_open = dt.replace(hour=9, minute=15, second=0, microsecond=0)
+    if dt.weekday() < 5 and dt < today_open:
+        return int(today_open.timestamp())
+    d = dt.date() + timedelta(days=1)
+    while d.weekday() >= 5:
+        d += timedelta(days=1)
+    return int(datetime(d.year, d.month, d.day, 9, 15, 0, tzinfo=IST).timestamp())
+
+
+def _row_ttl_s(horizon: str | None, ttl_s: int | None = None) -> int:
+    if ttl_s is not None:
+        return int(ttl_s)
+    return int(DEFAULT_TTL_SECONDS.get(horizon or "", DEFAULT_TTL_SECONDS["swing"]))
+
+
+def _ensure_schema(conn) -> None:
+    conn.executescript(SCHEMA)
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(shortlist_research)")}
+    if "expires_at" not in cols:
+        conn.execute("ALTER TABLE shortlist_research ADD COLUMN expires_at INTEGER")
+    ddl_row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='shortlist_research'"
+    ).fetchone()
+    if ddl_row and "EXPIRED_UNRUN" not in (ddl_row[0] or ""):
+        conn.execute("DROP TABLE IF EXISTS shortlist_research_new")
+        conn.execute(_SHORTLIST_RESEARCH_DDL.format(name="shortlist_research_new"))
+        conn.execute(
+            """INSERT INTO shortlist_research_new(
+                id, symbol, horizon, fingerprint, trigger_key, research_id,
+                state, queued_at, dispatched_at, completed_at, outcome, expires_at
+            ) SELECT
+                id, symbol, horizon, fingerprint, trigger_key, research_id,
+                state, queued_at, dispatched_at, completed_at, outcome, expires_at
+            FROM shortlist_research"""
+        )
+        conn.execute("DROP TABLE shortlist_research")
+        conn.execute("ALTER TABLE shortlist_research_new RENAME TO shortlist_research")
+
+
+def expire_stale(conn, now: int) -> int:
+    """Transition expired QUEUED rows to EXPIRED_UNRUN without deleting history."""
+    now = int(now)
+    outcome = json.dumps({"reason": "expired_unrun", "expired_at": now})
+    cur = conn.execute(
+        "UPDATE shortlist_research SET state='EXPIRED_UNRUN', outcome=? "
+        "WHERE state='QUEUED' AND expires_at IS NOT NULL AND expires_at<=?",
+        (outcome, now),
+    )
+    expired = cur.rowcount
+    legacy = conn.execute(
+        "SELECT id, horizon, queued_at FROM shortlist_research "
+        "WHERE state='QUEUED' AND expires_at IS NULL AND queued_at IS NOT NULL"
+    ).fetchall()
+    legacy_ids = [
+        (outcome, row[0])
+        for row in legacy
+        if int(row[2]) + _row_ttl_s(row[1]) <= now
+    ]
+    if legacy_ids:
+        conn.executemany(
+            "UPDATE shortlist_research SET state='EXPIRED_UNRUN', outcome=? WHERE id=? AND state='QUEUED'",
+            legacy_ids,
+        )
+        expired += len(legacy_ids)
+    return expired
+
+
+def oldest_queued_age_s(conn, now: int) -> int | None:
+    """Age in seconds of the oldest QUEUED row, or None when the queue is empty."""
+    row = conn.execute(
+        "SELECT MIN(queued_at) FROM shortlist_research WHERE state='QUEUED' AND queued_at IS NOT NULL"
+    ).fetchone()
+    if not row or row[0] is None:
+        return None
+    return max(0, int(now) - int(row[0]))
+
+
 class ResearchDispatcher:
     def __init__(self, store, *, begin=research_state.begin):
         self.store, self.begin = store, begin
         with store.connect() as conn:
-            conn.executescript(SCHEMA)
+            _ensure_schema(conn)
 
     def enqueue(self, conn, dossier, *, trigger_key: str | None, now: int, ttl_s: int | None = None) -> int | None:
-        """Dedup by evidence; a DROPPED/FAILED row, or a DONE row older than ttl_s, is re-queued (I6)."""
-        cur = conn.execute("""INSERT INTO shortlist_research(symbol,horizon,fingerprint,trigger_key,state,queued_at)
-            VALUES(?,?,?,?,'QUEUED',?) ON CONFLICT(symbol,horizon,fingerprint) DO UPDATE SET state='QUEUED',
-            trigger_key=excluded.trigger_key,queued_at=excluded.queued_at,research_id=NULL,dispatched_at=NULL,
-            completed_at=NULL,outcome=NULL
-            WHERE state IN ('DROPPED','FAILED') OR (state='DONE' AND ? IS NOT NULL AND completed_at<=?)""",
-                           (dossier.symbol, dossier.horizon, dossier.fingerprint, trigger_key, now, ttl_s,
+        """Dedup by evidence; a DROPPED/FAILED/EXPIRED_UNRUN row, or a DONE row older than ttl_s, is re-queued (I6)."""
+        expires_at = min(next_ist_trading_day_boundary(now), int(now) + _row_ttl_s(dossier.horizon, ttl_s))
+        cur = conn.execute("""INSERT INTO shortlist_research(symbol,horizon,fingerprint,trigger_key,state,queued_at,expires_at)
+            VALUES(?,?,?,?,'QUEUED',?,?) ON CONFLICT(symbol,horizon,fingerprint) DO UPDATE SET state='QUEUED',
+            trigger_key=excluded.trigger_key,queued_at=excluded.queued_at,expires_at=excluded.expires_at,
+            research_id=NULL,dispatched_at=NULL,completed_at=NULL,outcome=NULL
+            WHERE state IN ('DROPPED','FAILED','EXPIRED_UNRUN') OR (state='DONE' AND ? IS NOT NULL AND completed_at<=?)""",
+                           (dossier.symbol, dossier.horizon, dossier.fingerprint, trigger_key, now, expires_at, ttl_s,
                             now - (ttl_s or 0)))
         if not cur.rowcount:
             return None
@@ -92,13 +179,18 @@ class ResearchDispatcher:
         res = {k: getattr(settings, k, v) for k, v in RESERVE_DEFAULTS.items()}
         with self.store.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            expire_stale(conn, now)
             jobs = self._outstanding(conn)
             slots = settings.outstanding_ai_jobs - jobs
             if window == "market":
                 slots = min(slots, settings.market_ai_per_cycle - cycle_dispatched)
             # hard daily cap: assume every in-flight job spends its full allowance
             free = settings.ai_daily_calls - self.usage_today(conn, now=now)["calls"] - jobs * CALLS_PER_JOB
-            queued = conn.execute("SELECT id,symbol,trigger_key,queued_at FROM shortlist_research WHERE state='QUEUED'").fetchall()
+            queued = conn.execute(
+                "SELECT id,symbol,trigger_key,queued_at FROM shortlist_research "
+                "WHERE state='QUEUED' AND (expires_at IS NULL OR expires_at>?)",
+                (int(now),),
+            ).fetchall()
             # One review set serves every horizon of a symbol (same focused job, research cache): rows of a symbol that
             # already has an open job join it for free, siblings queued together share one slot, and never-researched symbols go before refreshes, and groups with more
             # horizons go first (more finished rows per model-second). Position/risk triggers still come first.
