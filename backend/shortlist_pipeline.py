@@ -792,7 +792,12 @@ class ShortlistPipeline:
 
     # ------------------------------------------------------------ R3: gaps (U3 hybrid; network only if allowed)
     async def _gap_recovery(self, store, ctx, trigger):
-        if "broad_fetch" not in ctx.work or ctx.estop:
+        if ctx.estop:
+            return
+        if "broad_fetch" not in ctx.work:
+            plan = {"sessions": [], "examined": 0, "deferred_network": True, "reason": "no_broad_fetch_in_window"}
+            await run_in_threadpool(mark_recovered, store, plan, now=ctx.now)
+            self._event("gap", **plan)
             return
         self._status["current"] = "gap analysis"
         today = datetime.fromtimestamp(ctx.now, IST).date()

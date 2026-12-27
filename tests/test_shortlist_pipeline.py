@@ -682,3 +682,25 @@ def test_consolidate_ranks_from_pool_candidate_score(tmp_path, template):
     with store.connect() as c:
         rows = ss.published(c, "intraday")["rows"]
     assert [(r["symbol"], r["rank"]) for r in rows] == [("ONE", 1), ("TWO", 2)]
+
+
+def test_gap_recovery_marks_deferred_when_no_broad_fetch_but_respects_estop(tmp_path, template):
+    u, store = make(tmp_path, template)
+    p, _, _ = pipeline(u)
+    with store.connect() as c:
+        ensure_schema(c)
+        ss.record_gap(c, from_at=NOW - 60, to_at=NOW - 10, kind="UNEXPECTED_STOP")
+    # Under Emergency Stop: gap remains unrecovered.
+    ctx_stop = sp._Cycle("c1", "overnight", frozenset({"positions"}), True, ShortlistSettings(), NOW, {}, pool=None)
+    asyncio.run(p._gap_recovery(store, ctx_stop, "startup"))
+    with store.connect() as c:
+        assert c.execute("SELECT recovered_at FROM shortlist_gaps").fetchone()[0] is None
+    # Clean overnight startup (no broad_fetch, no estop): gap recorded as recovered with deferred_network metadata.
+    ctx_ok = sp._Cycle("c2", "overnight", frozenset({"positions", "stage1", "stage3", "stage4"}), False,
+                       ShortlistSettings(), NOW, {}, pool=None)
+    asyncio.run(p._gap_recovery(store, ctx_ok, "startup"))
+    with store.connect() as c:
+        rec_at, rec_json = c.execute("SELECT recovered_at, recovery FROM shortlist_gaps").fetchone()
+    assert rec_at == NOW
+    rec = json.loads(rec_json)
+    assert rec["deferred_network"] is True and rec["reason"] == "no_broad_fetch_in_window"
