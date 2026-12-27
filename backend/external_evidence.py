@@ -93,7 +93,23 @@ def cloud_bundle(bundle):
     source = bundle.get("evidence", {})
     target = result["evidence"]
     if "market" in source:
-        metrics = numeric(source["market"].get("indicators", {}), ("return_pct", "bar_volatility_pct", "relative_volume", "completed_bars"))
+        indicators = source["market"].get("indicators", {})
+        metrics = numeric(indicators, ("return_pct", "bar_volatility_pct", "relative_volume", "completed_bars"))
+        det_raw = indicators.get("deterministic_metrics") if isinstance(indicators, dict) else None
+        if isinstance(det_raw, dict):
+            det_clean = {
+                **numeric(det_raw, ("atr_pct", "rs_vs_index_pct", "cost_to_target_pct", "completed_bar_count")),
+            }
+            for field, allowed in (
+                ("trend_state", {"UP", "DOWN", "FLAT"}),
+                ("vwap_side", {"ABOVE", "BELOW", "AT"}),
+                ("market_regime", {"BROAD_ADVANCE", "BROAD_DECLINE", "MIXED", "NEUTRAL", "TRENDING", "CHOPPY"}),
+            ):
+                picked = choice(det_raw.get(field), allowed)
+                if picked is not None:
+                    det_clean[field] = picked
+            if det_clean:
+                metrics["deterministic_metrics"] = det_clean
         if metrics:
             target["market"] = metrics
     if "news" in source:

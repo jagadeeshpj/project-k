@@ -398,6 +398,9 @@ def company_findings(store, symbol):
     return {"historical": historical, "session_review": trade, "active": active}
 
 
+SWR_MAX_ENTRIES = 256
+
+
 def board_router(market, current_store):
     from threading import Lock, Thread
     from time import monotonic
@@ -409,12 +412,21 @@ def board_router(market, current_store):
     soft_ttl = 2.0
     hard_ttl = 60.0
 
+    def _store_swr(key: tuple, value: dict, now: float) -> None:
+        expired = [k for k, (_soft_exp, hard_exp, _val) in swr_cache.items() if now >= hard_exp]
+        for k in expired:
+            swr_cache.pop(k, None)
+        swr_cache.pop(key, None)
+        swr_cache[key] = (now + soft_ttl, now + hard_ttl, value)
+        while len(swr_cache) > SWR_MAX_ENTRIES:
+            swr_cache.pop(next(iter(swr_cache)), None)
+
     def _refresh(key, store, view, q_s, exchange, offset, limit, sector):
         try:
             fresh = board(store, market, view, q_s, exchange, offset, limit, sector)
             now = monotonic()
             with swr_lock:
-                swr_cache[key] = (now + soft_ttl, now + hard_ttl, fresh)
+                _store_swr(key, fresh, now)
         except Exception:
             pass
         finally:
@@ -445,7 +457,7 @@ def board_router(market, current_store):
         data = board(store, market, view, q_s, exchange, offset, limit, sector)
         now = monotonic()
         with swr_lock:
-            swr_cache[key] = (now + soft_ttl, now + hard_ttl, data)
+            _store_swr(key, data, now)
         return data
 
     @router.get("/company/{symbol}")

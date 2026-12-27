@@ -19,9 +19,10 @@ CREATE TABLE IF NOT EXISTS shortlist_dossiers(
   sources TEXT, PRIMARY KEY(symbol, horizon));
 """
 NEEDS_FUNDAMENTALS = ("long_term", "multibagger")
+MIN_FUNDAMENTAL_COVERAGE = 0.50
 _ABSENT = {"financials": lambda isin: None, "events": lambda symbol, isin: [], "news": lambda symbol: [],
            "risk_block": lambda symbol, isin: None, "red_flags": lambda isin: [], "gate": lambda symbol, isin: [],
-           "setup": lambda symbol: None}
+           "setup": lambda symbol: None, "analysis": lambda isin: None}
 
 
 @dataclass
@@ -33,6 +34,8 @@ class EvidenceSources:
     red_flags: Callable = _ABSENT["red_flags"]
     gate: Callable = _ABSENT["gate"]
     setup: Callable = _ABSENT["setup"]
+    analysis: Callable = _ABSENT["analysis"]
+    stale_after_days: int = 135
 
 
 @dataclass
@@ -48,6 +51,8 @@ class Dossier:
     parts: EvidenceParts
     fingerprint: str
     computed_at: int = 0
+    factor_coverage: float = 1.0
+    ai_eligible: bool = True
 
 
 def init(conn) -> None:
@@ -91,8 +96,13 @@ def default_sources(store) -> EvidenceSources:
     """Cache and local DB reads only. Never refreshes, never touches the network."""
     from backend.intelligence import canonical_symbol
     from backend.investment import financial_series
-    from backend.investor_gate import latest_verdict
+    from backend.investor_gate import latest_verdict, load_gate_settings
     from backend.investor_routes import _cache_row, build_analysis
+
+    try:
+        stale_days = load_gate_settings(store).stale_after_days
+    except sqlite3.OperationalError:
+        stale_days = 135
 
     def issuer_symbols(symbol, isin):
         out = {symbol.upper()}
@@ -149,6 +159,18 @@ def default_sources(store) -> EvidenceSources:
             return []
         return (built or {}).get("analysis", {}).get("red_flags", [])
 
+    def analysis(isin):
+        if not isin:
+            return None
+        try:
+            built = build_analysis(store, f"NSE_EQ|{isin}")  # fetch=None: cache only
+        except sqlite3.OperationalError:
+            return None
+        if not isinstance(built, dict):
+            return None
+        raw = built.get("analysis") or {}
+        return {"earnings_view": raw.get("earnings"), "red_flags": raw.get("red_flags", [])}
+
     def gate(symbol, isin):
         out = []
         try:
@@ -156,13 +178,28 @@ def default_sources(store) -> EvidenceSources:
                 for s in issuer_symbols(symbol, isin):
                     r = latest_verdict(conn, s)
                     if r is not None:
-                        out.append({"id": r["id"], "symbol": r["symbol"], "verdict": r["verdict"]})
+                        out.append({"id": r["id"], "symbol": r["symbol"], "verdict": r["verdict"],
+                                    "data_state": r["data_state"], "expires_at": r["expires_at"]})
         except sqlite3.OperationalError:
             pass
         return out
 
     # ponytail: setup() stays absent by default (collect_setup needs a market client); wire it in Task 12 from cached bars.
-    return EvidenceSources(financials=financials, events=events, news=news, risk_block=risk_block, red_flags=red, gate=gate)
+    return EvidenceSources(financials=financials, events=events, news=news, risk_block=risk_block, red_flags=red,
+                           gate=gate, analysis=analysis, stale_after_days=stale_days)
+
+
+def evaluate_deterministic_gate(analysis_data, red_flags_list=None, *, stale_after_days: int = 135) -> dict:
+    """Hint-only deterministic investor gate re-evaluation from cached/local analysis.
+    Never writes to investor_gate_verdicts and never changes execution-time require_investor_gate()."""
+    from backend.investor_gate import evaluate_gate
+    if not isinstance(analysis_data, dict):
+        return evaluate_gate({}, None, set(), stale_after_days=stale_after_days)
+    ev = analysis_data.get("earnings_view")
+    flags = analysis_data.get("red_flags")
+    if flags is None:
+        flags = list(red_flags_list or [])
+    return evaluate_gate({"earnings_view": ev, "red_flags": flags}, None, set(), stale_after_days=stale_after_days)
 
 
 def _sha(obj):
@@ -186,22 +223,62 @@ def build_dossier(candidate, features, *, quote, sources: EvidenceSources, setti
     fund = sources.financials(isin)
     events, news = sources.events(sym, isin), sources.news(sym)
     hold, flags, gate = sources.risk_block(sym, isin), sources.red_flags(isin), sources.gate(sym, isin)
+    analysis_wired = sources.analysis is not _ABSENT["analysis"]
+    analysis_data = sources.analysis(isin) if analysis_wired else None
+    if not flags and isinstance(analysis_data, dict) and isinstance(analysis_data.get("red_flags"), list):
+        flags = list(analysis_data["red_flags"])
     setup = sources.setup(sym)
 
     pts, factors, reason = rank_score(hz, metrics, quote=quote, fundamentals=fund, settings=settings)
-    checks.update(score_factors=factors, setup=setup, quote="UNAVAILABLE" if quote is None else "AVAILABLE",
+    factor_coverage = (
+        float(factors["factor_coverage"]) if isinstance(factors, dict) and "factor_coverage" in factors
+        else (0.0 if pts is None else 1.0)
+    )
+    ai_eligible = True
+    checks.update(score_factors=factors, factor_coverage=factor_coverage, setup=setup,
+                  quote="UNAVAILABLE" if quote is None else "AVAILABLE",
                   fundamentals="AVAILABLE" if fund else "UNAVAILABLE", news_items=len(news), events=len(events))
     if pts is None:
         blockers.append(reason or "Score unavailable")
         status = "INCOMPLETE" if (hz in NEEDS_FUNDAMENTALS and not fund) or (reason or "").endswith("unavailable") else "BLOCKED"
     if hz in NEEDS_FUNDAMENTALS and not fund:
         blockers, status = ["Fundamentals unavailable"], "INCOMPLETE"  # never scored as zero-risk
+        ai_eligible = False
+    elif hz in NEEDS_FUNDAMENTALS and pts is not None and factor_coverage < MIN_FUNDAMENTAL_COVERAGE:
+        ai_eligible = False
+        blockers.append(f"Fundamental factor coverage below {MIN_FUNDAMENTAL_COVERAGE:.2f}")
+        status = "INCOMPLETE"
     hard = []
     if hold:
         hard.append(f"Risk block: {hold.get('reason') or hold.get('source') or 'active'}")
     for g in gate:
         if g.get("verdict") == "HOLD":  # issuer-wide: a HOLD on any venue blocks every listing
             hard.append(f"Investor gate HOLD on {g.get('symbol')}")
+    has_gate_hold = any(g.get("verdict") == "HOLD" for g in gate)
+    has_fresh_pass = any(
+        g.get("verdict") == "PASS" and (g.get("expires_at") is None or g["expires_at"] > now)
+        for g in gate
+    )
+    det_gate = None
+    if analysis_wired and not has_gate_hold and (not gate or not has_fresh_pass):
+        det_gate = evaluate_deterministic_gate(analysis_data, flags, stale_after_days=sources.stale_after_days)
+        checks["deterministic_gate"] = {
+            "verdict": det_gate["verdict"],
+            "data_state": det_gate["data_state"],
+            "reasons": det_gate["reasons"],
+            "source": "DETERMINISTIC_REEVAL",
+        }
+        if det_gate["verdict"] == "INSUFFICIENT_DATA":
+            if hz in NEEDS_FUNDAMENTALS:
+                ai_eligible = False
+                if "INVESTOR_GATE_INSUFFICIENT_DATA" not in blockers:
+                    blockers.append("INVESTOR_GATE_INSUFFICIENT_DATA")
+                if status == "PASS":
+                    status = "INCOMPLETE"
+        elif det_gate["verdict"] == "HOLD":
+            ai_eligible = False
+            for r in det_gate["reasons"] or ["deterministic gate HOLD"]:
+                hard.append(f"Investor gate deterministic HOLD: {r}")
     crit = [f for f in flags if f.get("severity") == "CRITICAL"]
     hard += [f"Critical red flag: {f.get('code')}" for f in crit]
     checks["red_flags"] = {"critical": len(crit), "warning": sum(f.get("severity") == "WARNING" for f in flags)}
@@ -218,6 +295,8 @@ def build_dossier(candidate, features, *, quote, sources: EvidenceSources, setti
         blockers = list(dict.fromkeys(hard + blockers))
         status = "BLOCKED"
     passes = status == "PASS" and not blockers
+    if not passes:
+        ai_eligible = False
 
     parts = EvidenceParts(
         symbol=sym, horizon=hz, ref_date=features.session_date, close_bucket=_bucket(metrics.get("close")),
@@ -227,18 +306,21 @@ def build_dossier(candidate, features, *, quote, sources: EvidenceSources, setti
         risk_hash=_sha([sorted(f.get("code", "") for f in flags), hold]) if flags or hold else None, policy_digest=policy_digest)
     src = {"financials": "AVAILABLE" if fund else "UNAVAILABLE", "events": len(events), "news": len(news),
            "gate": len(gate), "risk_block": bool(hold), "setup": "AVAILABLE" if setup else "UNAVAILABLE"}
+    if det_gate is not None:
+        src["deterministic_gate"] = det_gate["verdict"]
     if news:  # third-party headlines: display/evidence only, rendered via textContent, never instructions
         src["headlines"] = {"untrusted": True, "items": [
             {k: n.get(k) for k in ("title", "publisher", "verified", "item_class", "story_id", "published_at")}
             for n in news[:5] if isinstance(n, dict)]}
     return Dossier(sym, hz, passes, status, pts, checks, blockers, src, parts,
-                   fingerprint(parts), now)
+                   fingerprint(parts), now, factor_coverage=factor_coverage, ai_eligible=ai_eligible)
 
 
 def save_dossier(conn, d: Dossier) -> bool:
     """Upsert. True when the evidence fingerprint is new or changed."""
     prior = conn.execute("SELECT fingerprint FROM shortlist_dossiers WHERE symbol=? AND horizon=?", (d.symbol, d.horizon)).fetchone()
-    blob = {"sources": d.sources, "parts": asdict(d.parts), "status": d.status}
+    blob = {"sources": d.sources, "parts": asdict(d.parts), "status": d.status,
+            "factor_coverage": d.factor_coverage, "ai_eligible": d.ai_eligible}
     conn.execute("INSERT OR REPLACE INTO shortlist_dossiers VALUES(?,?,?,?,?,?,?,?,?)",
                  (d.symbol, d.horizon, d.computed_at, d.fingerprint, int(d.passes), d.score, json.dumps(d.checks, default=str),
                   json.dumps(d.blockers), json.dumps(blob, default=str)))
@@ -253,4 +335,6 @@ def load_dossier(conn, symbol: str, horizon: str) -> Dossier | None:
         return None
     blob = json.loads(r[5])
     return Dossier(symbol, horizon, bool(r[1]), blob["status"], r[2], json.loads(r[3]), json.loads(r[4]), blob["sources"],
-                   EvidenceParts(**blob["parts"]), r[0], r[6])
+                   EvidenceParts(**blob["parts"]), r[0], r[6],
+                   factor_coverage=float(blob.get("factor_coverage", 1.0)),
+                   ai_eligible=bool(blob.get("ai_eligible", True)))

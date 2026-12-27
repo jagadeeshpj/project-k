@@ -3,6 +3,7 @@
 from hashlib import sha256
 from heapq import nsmallest
 import json
+import logging
 import re
 import threading
 from time import time
@@ -14,6 +15,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from backend.lifecycle import UNIVERSE_SYMBOL, day_key
 from backend.upstox import load_settings
 from backend.upstox_routes import localhost_settings
+
+log = logging.getLogger(__name__)
+VALID_EXCHANGES = ("NSE", "BSE", "BOTH")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS discovery_catalog (
@@ -57,9 +61,49 @@ class Focus(BaseModel):
 def active_exchange(conn) -> str:
     """Return active exchange focus ('NSE' | 'BSE' | 'BOTH'), falling back to policy.exchange."""
     row = conn.execute("SELECT value FROM settings WHERE key='exchange_focus'").fetchone()
-    if row and row[0] in ("NSE", "BSE", "BOTH"):
+    if row and row[0] in VALID_EXCHANGES:
         return row[0]
     return policy_for(conn).exchange
+
+
+def set_active_exchange(store, exchange: str, *, actor: str = "user", source: str = "api") -> str:
+    """Normalize, validate, and atomically sync active exchange across all settings layers with audit."""
+    normalized = str(exchange or "").strip().upper()
+    if normalized not in VALID_EXCHANGES:
+        raise ValueError(f"Unsupported exchange: {exchange!r}. Expected one of NSE, BSE, BOTH.")
+    with store.connect() as conn:
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+        conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES ('exchange_focus',?)", (normalized,))
+        policy_row = conn.execute("SELECT value FROM settings WHERE key='market_discovery_policy'").fetchone()
+        policy = DiscoveryPolicy.model_validate_json(policy_row[0]) if policy_row else DiscoveryPolicy()
+        if not policy_row or policy.exchange != normalized:
+            conn.execute(
+                "INSERT OR REPLACE INTO settings(key,value) VALUES ('market_discovery_policy',?)",
+                (policy.model_copy(update={"exchange": normalized}).model_dump_json(),),
+            )
+        up_row = conn.execute("SELECT value FROM settings WHERE key='upstox_market'").fetchone()
+        if up_row:
+            try:
+                up_cfg = json.loads(up_row[0])
+            except ValueError:
+                log.warning("upstox_market setting is not valid JSON; leaving it unchanged while syncing exchange=%s", normalized)
+                up_cfg = None
+            if isinstance(up_cfg, dict) and up_cfg.get("exchange") != normalized:
+                up_cfg["exchange"] = normalized
+                conn.execute(
+                    "INSERT OR REPLACE INTO settings(key,value) VALUES ('upstox_market',?)",
+                    (json.dumps(up_cfg),),
+                )
+        else:
+            from backend.upstox import MarketSettings
+
+            conn.execute(
+                "INSERT OR REPLACE INTO settings(key,value) VALUES ('upstox_market',?)",
+                (MarketSettings(exchange=normalized).model_dump_json(),),
+            )
+        store.audit("exchange_focus_updated", {"exchange": normalized, "source": source}, conn, actor=actor)
+    return normalized
 
 
 def policy_for(conn):
@@ -308,11 +352,14 @@ def discovery_router(current_store, market):
     def save(body: DiscoveryPolicy, request: Request):
         localhost_settings(request)
         store = current_store()
+        if body.watchlist_id:
+            with store.connect() as conn:
+                if not conn.execute("SELECT 1 FROM watchlists WHERE id=?", (body.watchlist_id,)).fetchone():
+                    raise HTTPException(422, "Select an existing watchlist")
+        set_active_exchange(store, body.exchange, actor="user", source="discovery_policy")
         with store.connect() as conn:
-            if body.watchlist_id and not conn.execute("SELECT 1 FROM watchlists WHERE id=?", (body.watchlist_id,)).fetchone():
-                raise HTTPException(422, "Select an existing watchlist")
             conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES ('market_discovery_policy',?)", (body.model_dump_json(),))
-            store.audit("discovery_policy_saved", body.model_dump(mode="json"), conn)
+            store.audit("discovery_policy_saved", body.model_dump(mode="json"), conn, actor="user")
         return body
 
     @router.post("/focus")

@@ -173,7 +173,7 @@ class IncrementalIndicators:
                     rs = self.avg_gain / self.avg_loss
                     self.rsi = 100.0 - (100.0 / (1.0 + rs))
             tr = max(high - low, abs(high - self.last_close), abs(low - self.last_close))
-            self.atr = ((self.atr or tr) * (self.atr_period - 1) + tr) / self.atr_period
+            self.atr = tr if self.atr is None else (self.atr * (self.atr_period - 1) + tr) / self.atr_period
             if close > self.last_close:
                 self.obv += volume
             elif close < self.last_close:
@@ -206,7 +206,8 @@ class CacheEntry:
 class VersionedEvidenceCache:
     """In-memory versioned cache with selective invalidation and strict expiry."""
 
-    def __init__(self) -> None:
+    def __init__(self, max_entries: int = 2048) -> None:
+        self.max_entries = max(1, int(max_entries))
         self._entries: dict[tuple, CacheEntry] = {}
         self.hits = 0
         self.misses = 0
@@ -216,11 +217,18 @@ class VersionedEvidenceCache:
             source: str, data_version: str, validation_status: str = "VALID",
             now: float | None = None) -> None:
         ts = time() if now is None else now
+        expired_keys = [k for k, entry in self._entries.items() if ts >= entry.expires_at]
+        for k in expired_keys:
+            del self._entries[k]
+        if key in self._entries:
+            del self._entries[key]
         self._entries[key] = CacheEntry(
             value=value, source=source, retrieved_at=ts,
             expires_at=ts + max(0.0, ttl_seconds),
             data_version=data_version, validation_status=validation_status,
         )
+        while len(self._entries) > self.max_entries:
+            del self._entries[next(iter(self._entries))]
 
     def get(self, key: tuple, *, now: float | None = None) -> CacheEntry | None:
         entry = self._entries.get(key)
@@ -392,8 +400,56 @@ def deterministic_five_review(symbol: str, evidence: dict, cache: VersionedEvide
                               *, data_version: str = "v1") -> dict:
     """Zero-LLM deterministic 5-module evaluator (Momentum, News, Fundamental Research, Quantitative, Critical Review).
 
+    Supports both the real nested Engine.evidence() layout and flat test dicts.
     Fails closed (INCOMPLETE / HOLD) on missing or stale evidence. Never bypasses Risk Guardian or consensus.
     """
+    adverse_tags = {"governance", "legal", "adverse", "negative"}
+    adverse_words = (
+        "downgrade", "penalty", "fraud", "lawsuit", "litigation", "default",
+        "resigns", "resignation", "show cause", "sebi order", "whistleblower",
+        "forensic audit", "auditor qualif", "pledge invoc",
+    )
+
+    def _block_state(rk: str, block: object) -> str | None:
+        if not block or not isinstance(block, dict):
+            return "MISSING"
+        if rk == "fundamental":
+            earnings = block.get("earnings")
+            if isinstance(earnings, dict) and earnings.get("data_state") is not None:
+                return str(earnings.get("data_state")).upper()
+        state = block.get("data_state")
+        return str(state).upper() if state is not None else None
+
+    def _is_adverse_article(article: object) -> bool:
+        if not isinstance(article, dict):
+            return False
+        if article.get("material_adverse"):
+            return True
+        tags = {str(t).lower() for t in (article.get("tags") or []) if isinstance(t, str)}
+        if adverse_tags & tags:
+            return True
+        title_cf = str(article.get("title") or article.get("headline") or "").casefold()
+        if "rating" in tags and "downgrade" in title_cf:
+            return True
+        if article.get("important") and any(w in title_cf for w in adverse_words):
+            return True
+        return False
+
+    def _has_adverse_red_flag() -> bool:
+        flags = evidence.get("red_flags")
+        if not isinstance(flags, list):
+            return False
+        for flag in flags:
+            if not isinstance(flag, dict):
+                continue
+            if (
+                flag.get("evidence_key") == "news"
+                or str(flag.get("code") or "").upper() in {"GOVERNANCE", "LEGAL"}
+                or str(flag.get("severity") or "").upper() == "CRITICAL"
+            ):
+                return True
+        return False
+
     required = {
         "Momentum": "market",
         "News": "news",
@@ -406,30 +462,49 @@ def deterministic_five_review(symbol: str, evidence: dict, cache: VersionedEvide
     for role, req_key in required.items():
         def _eval(r=role, rk=req_key):
             block = evidence.get(rk)
-            if not block or (isinstance(block, dict) and block.get("data_state") in {"MISSING", "STALE"}):
+            state = _block_state(rk, block)
+            if not block or not isinstance(block, dict) or state == "MISSING" or (r != "Fundamental Research" and state == "STALE"):
                 return {"agent": r, "decision": "INCOMPLETE", "reason": f"Missing or stale {rk} evidence", "objections_checked": [], "unresolved_risks": [f"missing_{rk}"]}
             if r == "Momentum":
-                ret = float(block.get("return_pct") or 0.0)
-                rvol = float(block.get("relative_volume") or 0.0)
+                ind = block.get("indicators") if isinstance(block.get("indicators"), dict) else {}
+                ret_raw = ind.get("return_pct") if ind.get("return_pct") is not None else block.get("return_pct")
+                rvol_raw = ind.get("relative_volume") if ind.get("relative_volume") is not None else block.get("relative_volume")
+                ret = float(ret_raw or 0.0)
+                rvol = float(rvol_raw or 0.0)
                 dec = "APPROVE" if ret > 0 and rvol >= 1.2 else "HOLD"
                 return {"agent": r, "decision": dec, "reason": f"ret={ret}, rvol={rvol}"}
             if r == "News":
-                if block.get("material_adverse"):
+                articles = block.get("articles") if isinstance(block.get("articles"), list) else []
+                material_adverse = bool(block.get("material_adverse")) or any(_is_adverse_article(a) for a in articles) or _has_adverse_red_flag()
+                if material_adverse:
                     return {"agent": r, "decision": "REJECT", "reason": "Material adverse news"}
-                if block.get("has_verified_article"):
+                has_verified = bool(block.get("has_verified_article")) or any(
+                    isinstance(a, dict) and (bool(a.get("verified")) or a.get("kind") == "filing")
+                    for a in articles
+                )
+                if has_verified:
                     return {"agent": r, "decision": "APPROVE", "reason": "Verified positive/clear news"}
                 return {"agent": r, "decision": "INCOMPLETE", "reason": "No verified instrument articles"}
             if r == "Fundamental Research":
-                if block.get("data_state") == "FRESH":
+                if state == "FRESH":
                     return {"agent": r, "decision": "APPROVE", "reason": "Fresh fundamentals verified"}
+                if state == "STALE":
+                    return {"agent": r, "decision": "HOLD", "reason": "Fundamentals stale"}
                 return {"agent": r, "decision": "HOLD", "reason": "Fundamentals incomplete"}
             if r == "Quantitative":
-                vol = float(block.get("volatility_pct") or 0.0)
+                ind = block.get("indicators") if isinstance(block.get("indicators"), dict) else {}
+                vol_raw = ind.get("bar_volatility_pct") if ind.get("bar_volatility_pct") is not None else block.get("volatility_pct")
+                vol = float(vol_raw or 0.0)
                 dec = "APPROVE" if 0.0 < vol <= 6.0 else "HOLD"
                 return {"agent": r, "decision": dec, "reason": f"vol={vol}"}
             # Critical Review: stricter-only structured checks
             checked = ["freshness_check", "evidence_completeness_check"]
-            unresolved = [k for k in ("market", "news", "fundamental") if not evidence.get(k) or (isinstance(evidence.get(k), dict) and evidence[k].get("data_state") in {"MISSING", "STALE"})]
+            unresolved = [
+                k for k in ("market", "news", "fundamental")
+                if not evidence.get(k)
+                or not isinstance(evidence.get(k), dict)
+                or _block_state(k, evidence.get(k)) in {"MISSING", "STALE"}
+            ]
             dec = "APPROVE" if not unresolved else "HOLD"
             return {"agent": r, "decision": dec, "reason": "Deterministic risk check", "objections_checked": checked, "unresolved_risks": unresolved}
 

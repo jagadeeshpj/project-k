@@ -331,7 +331,8 @@ function activeColumns() {
         if (!b) return "—";
         const parts = [];
         if (b.distance_pct != null) parts.push(`${fmtNum(b.distance_pct, 2)}% dist`);
-        if (b.invalidation != null) parts.push(`inv ${fmtNum(b.invalidation)}`);
+        const inv = b.invalidation_level ?? b.invalidation;
+        if (inv != null) parts.push(`inv ${fmtNum(inv)}`);
         if (b._excluded) parts.push("excluded");
         return h("span", { class: "disc-muted" }, parts.join(" · ") || "—");
       } },

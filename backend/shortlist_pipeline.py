@@ -1084,7 +1084,7 @@ class ShortlistPipeline:
             save_dossier(conn, dossier)
             prior = research_view(_latest_done(conn, dossier.symbol, h))
             since = trig.since(conn, dossier.symbol, int(prior["completed_at"] or 0)) if prior else 0
-            if dossier.passes and "stage4" in ctx.work and not ctx.estop and self._in_ai(ctx, cand):
+            if dossier.passes and getattr(dossier, "ai_eligible", True) and "stage4" in ctx.work and not ctx.estop and self._in_ai(ctx, cand):
                 ok, _why = trig.reusable(
                     prior if prior and prior.get("status") == "COMPLETE" and prior.get("completed_at") else None,
                     fingerprint=dossier.fingerprint, now=self._now(), price=price, triggers_since=since, horizon=h,
@@ -1095,6 +1095,60 @@ class ShortlistPipeline:
             conn.commit()
         self._consolidate(store, ctx, cand, dossier, prior, price, since)
         return queued
+
+    def _maybe_reeval_gate_hint(self, gates, isin: str | None, symbol: str, now: int):
+        """Hint-only Stage-5 deterministic gate re-evaluation when a stored PASS is missing or expired.
+        Never writes to investor_gate_verdicts, never overrides a HOLD, and never weakens require_investor_gate()."""
+        if any(v.get("verdict") == "HOLD" for v in gates.verdicts):
+            return gates
+        all_fresh_pass = bool(gates.verdicts) and all(
+            v.get("verdict") == "PASS" and (v.get("expires_at") or 0) > now
+            for v in gates.verdicts
+        )
+        if all_fresh_pass:
+            return gates
+        sources = getattr(self, "_sources", None)
+        if sources is None or sources.analysis is detail._ABSENT["analysis"]:
+            return gates
+        try:
+            analysis_data = sources.analysis(isin)
+        except Exception:  # noqa: BLE001 - cache read failure stays fail-closed
+            return gates
+        if not isinstance(analysis_data, dict):
+            return gates
+        det = detail.evaluate_deterministic_gate(analysis_data, None, stale_after_days=sources.stale_after_days)
+        if det["verdict"] == "PASS":
+            if gates.verdicts:
+                updated = [
+                    {**v, "expires_at": now + 1, "source": "DETERMINISTIC_REEVAL"}
+                    if v.get("verdict") == "PASS" and (v.get("expires_at") or 0) <= now
+                    else v
+                    for v in gates.verdicts
+                ]
+            else:
+                updated = [{
+                    "id": None, "symbol": symbol, "verdict": "PASS",
+                    "data_state": det["data_state"], "expires_at": now + 1,
+                    "source": "DETERMINISTIC_REEVAL",
+                }]
+            return brain.GateReads(
+                verdicts=updated, news_block=gates.news_block, news_checked=gates.news_checked,
+                intel_hold=gates.intel_hold, session=gates.session, entry_cutoff=gates.entry_cutoff,
+                emergency_stop=gates.emergency_stop, paper_mode=gates.paper_mode, authorized=gates.authorized,
+            )
+        if det["verdict"] == "HOLD":
+            hold_entry = {
+                "id": None, "symbol": symbol, "verdict": "HOLD",
+                "data_state": det["data_state"], "expires_at": now,
+                "source": "DETERMINISTIC_REEVAL", "reasons": det["reasons"],
+            }
+            return brain.GateReads(
+                verdicts=list(gates.verdicts) + [hold_entry], news_block=gates.news_block,
+                news_checked=gates.news_checked, intel_hold=gates.intel_hold, session=gates.session,
+                entry_cutoff=gates.entry_cutoff, emergency_stop=gates.emergency_stop,
+                paper_mode=gates.paper_mode, authorized=gates.authorized,
+            )
+        return gates
 
     def _consolidate(self, store, ctx, cand, dossier, view, price, since):
         h, now = cand.horizon, self._now()
@@ -1108,14 +1162,18 @@ class ShortlistPipeline:
                     fresh = "UNAVAILABLE"
                 else:
                     fresh = data.data_freshness(conn, [cand.instrument_key], session=ctx.reference.get(venue, ""))[cand.instrument_key]
+            gate_read_failed = False
             try:  # news risk is wired by default (news_risk.blocking, issuer-wide); a test may inject its own
                 gates = brain.read_gates(conn, store, dossier.symbol, cand.isin, now=now,
                                          news_block=self.news_block or brain.news_block(conn))
             except sqlite3.OperationalError as e:  # gate tables absent: no verdict, so never ALERT or ENGINE_ELIGIBLE
                 self._delay(_db_code(e), e)
                 gates = brain.GateReads()
+                gate_read_failed = True
             if ctx.estop:
                 gates.emergency_stop = True
+            if not gate_read_failed and not gates.emergency_stop and not gates.intel_hold and not gates.news_block:
+                gates = self._maybe_reeval_gate_hint(gates, cand.isin, dossier.symbol, now)
             outcome = brain.consolidate(dossier, view, gates, freshness=fresh, now=now)
             brain.record_outcome(conn, outcome, dossier.fingerprint, now=now)  # upsert: latest verdict wins
             conn.commit()

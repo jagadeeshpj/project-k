@@ -8,7 +8,7 @@ from uuid import uuid4
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from backend.backtest import Candle, rounded
+from backend.backtest import Candle, detect_unadjusted_actions, rounded
 from backend.cash_equity_costs import BrokeragePlan, NSE_2026, UPSTOX_TARIFF, adverse_price, affordable_shares, brokerage_for, equity_charges
 from backend.lifecycle import IST, paise
 from backend.upstox import load_settings
@@ -41,6 +41,7 @@ class WalkForwardRequest(BaseModel):
     min_trades: int = Field(8, ge=2, le=300)
     min_regimes: int = Field(2, ge=1, le=3)
     max_drawdown_pct: int = Field(12, ge=1, le=70)
+    corporate_action_dates: list[str] | None = None
 
 
 def estimated_delivery_charges(turnover, sell):
@@ -127,13 +128,15 @@ def walk_forward(bars, config):
         fails.append("Net expectancy or validation stability was insufficient")
     if holdout["drawdown_pct"] > config.max_drawdown_pct or holdout["net_return_pct"] <= champion["net_return_pct"]:
         fails.append("Drawdown or benchmark comparison failed")
+    data_warnings, unadjusted_dates = detect_unadjusted_actions(bars, config.corporate_action_dates)
     return {"study": "SMA cash-equity shadow evaluation", "development_through": bars[development_end-1].time,
             "holdout_from": bars[holdout_start].time, "folds": folds, "champion": champion, "challenger": holdout,
             "result": "SHADOW_REJECTED" if fails else "SHADOW_ELIGIBLE_FOR_REVIEW", "reasons": fails,
             "cost_source": UPSTOX_TARIFF,
             "cost_assumptions": ("Dated NSE exchange rates" if config.use_dated_exchange_rates else "Current NSE tariff normalization")
                                 + ", configured delivery brokerage, spread, slippage and next-open fills",
-            "provenance_limit": "Single-instrument study. Point-in-time universe and delisting history still need verification."}
+            "provenance_limit": "Single-instrument study. Point-in-time universe and delisting history still need verification.",
+            "data_warnings": data_warnings, "unadjusted_dates": unadjusted_dates}
 
 
 def strategy_router(current_store, market):

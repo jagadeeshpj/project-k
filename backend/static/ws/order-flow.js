@@ -45,8 +45,7 @@ const meter = (val, kind = "info") => {
 
 const openTicket = (sym) => {
   selectSymbol(sym);
-  window.dispatchEvent(new CustomEvent("nexus:trade-ticket", { detail: { symbol: sym } }));
-  location.hash = "#guardian";
+  window.dispatchEvent(new CustomEvent("nexus:open-paper-ticket", { detail: { symbol: sym, side: "BUY" } }));
 };
 const openProfile = (sym) => { st.symbol = sym; location.hash = "#order-flow/profile"; };
 const openBlocks = (sym) => { st.symbol = sym; location.hash = "#order-flow/blocks"; };

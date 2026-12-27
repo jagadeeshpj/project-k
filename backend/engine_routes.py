@@ -1,11 +1,12 @@
 import asyncio
 import ctypes
 import json
+import logging
 import os
 from pathlib import Path
 import shutil
 import subprocess
-from time import monotonic
+from time import monotonic, time
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
@@ -15,9 +16,12 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from backend.ai_providers import ENDPOINTS, ProviderConfig, ProviderError, config_for, endpoint_for, load_rate_limits, local_inference
 from backend.ai_router import COMPLEX, RouterSettings, settings_for
+from backend.decision_routes import is_legacy_synthetic_decision
 from backend.engine import ROLES, EngineConfig, engine_config, local_evidence_required, save_engine
 from backend.lifecycle import active_session
 from backend.upstox_routes import localhost_settings
+
+log = logging.getLogger(__name__)
 
 
 class RouterProbe(BaseModel):
@@ -63,6 +67,74 @@ def _percentile(values, pct):
     ordered = sorted(values)
     idx = min(len(ordered) - 1, int(len(ordered) * pct))
     return round(ordered[idx])
+
+
+def _ai_spend_usd(store) -> float:
+    """Compute real USD AI spend excluding INR-denominated gemini_paid rows."""
+    usage_usd = 0.0
+    req_usd = 0.0
+    try:
+        with store.connect() as conn:
+            row = conn.execute(
+                "SELECT COALESCE(SUM(CASE WHEN typeof(cost) IN ('integer','real') AND cost > 0 THEN cost ELSE 0.0 END), 0.0) "
+                "FROM ai_usage WHERE provider != 'gemini_paid'"
+            ).fetchone()
+            usage_usd = float(row[0] or 0.0) if row else 0.0
+            try:
+                rrow = conn.execute(
+                    "SELECT COALESCE(SUM(CASE WHEN typeof(estimated_microusd) IN ('integer','real') "
+                    "AND estimated_microusd > 0 THEN estimated_microusd ELSE 0 END), 0) FROM ai_requests"
+                ).fetchone()
+                req_usd = float(rrow[0] or 0) / 1_000_000.0 if rrow else 0.0
+            except Exception as exc:  # noqa: BLE001
+                log.warning("ai_requests USD spend lookup failed: %s", exc)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("ai_usage USD spend lookup failed: %s", exc)
+    return round(max(usage_usd, req_usd), 4)
+
+
+def _news_approvability(store, policy) -> dict:
+    """Diagnose whether the News specialist can currently issue BUY approvals."""
+    provider = policy.agent_providers.get("News", policy.provider)
+    env_llm = (os.environ.get("NEXUS_LLM_ENABLED") or "").strip().lower()
+    llm_off = (not policy.llm_enabled) or env_llm in {"0", "false", "no"}
+    is_local = local_inference(provider, config_for(store, provider))
+    verified_recent = 0
+    try:
+        now_ts = int(time())
+        cut_72 = now_ts - 72 * 3600
+        with store.connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM news_items WHERE item_class IN ('exchange_filing', 'regulatory') "
+                "AND published_at >= ? AND published_at <= ?",
+                (cut_72, now_ts + 300),
+            ).fetchone()
+            verified_recent = int(row[0] or 0) if row else 0
+    except Exception as exc:  # noqa: BLE001
+        log.warning("news_approvability recent filing lookup failed: %s", exc)
+
+    reasons: list[str] = []
+    if llm_off:
+        route_mode = "DETERMINISTIC"
+        approvals_possible = verified_recent > 0
+        if not approvals_possible:
+            reasons.append("No recent verified exchange_filing or regulatory articles in last 72h")
+    elif not is_local:
+        route_mode = "CLOUD_PROJECTED"
+        approvals_possible = False
+        reasons.append("Cloud projection strips headline/article text; News specialist cannot verify full article content for BUY approval")
+    else:
+        route_mode = "LOCAL"
+        approvals_possible = verified_recent > 0
+        if not approvals_possible:
+            reasons.append("No recent verified exchange_filing or regulatory articles in last 72h")
+    return {
+        "approvals_possible": approvals_possible,
+        "approvable": approvals_possible,
+        "reasons": reasons,
+        "route_mode": route_mode,
+        "verified_articles_recent": verified_recent,
+    }
 
 
 def engine_router(engine, providers, current_store, ai_router):
@@ -214,11 +286,15 @@ def engine_router(engine, providers, current_store, ai_router):
         now_m = monotonic()
         from backend.split_key_router import SplitKeyRoleRouter
         split_status = SplitKeyRoleRouter().status(store)
+        spend_usd = _ai_spend_usd(store)
+        news_app = _news_approvability(store, policy)
         if readiness_cache["key"] == cache_key and now_m < readiness_cache["expires"] and readiness_cache["payload"] is not None:
             readiness_cache["hits"] += 1
             cached = {**readiness_cache["payload"], "paid_budget_locked": split_status["paid_budget_locked"],
                       "shared_key_warning": split_status["shared_key_warning"],
-                      "split_key_routing": split_status}
+                      "split_key_routing": split_status,
+                      "ai_spend_usd": spend_usd,
+                      "news_approvability": news_app}
             return JSONResponse(cached, headers={"Cache-Control": "no-store"})
         readiness_cache["misses"] += 1
 
@@ -283,18 +359,23 @@ def engine_router(engine, providers, current_store, ai_router):
                    "suggestion": suggestion, "local_inference_available": local, "ollama_reachable": reachable,
                    "paid_budget_locked": split_status["paid_budget_locked"],
                    "shared_key_warning": split_status["shared_key_warning"],
-                   "split_key_routing": split_status}
+                   "split_key_routing": split_status,
+                   "ai_spend_usd": spend_usd,
+                   "news_approvability": news_app}
         readiness_cache["key"] = cache_key
         readiness_cache["expires"] = now_m + READINESS_CACHE_TTL_SECONDS
         readiness_cache["payload"] = payload
         return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
     @router.get("/metrics/research")
-    def research_metrics(request: Request):
+    def research_metrics(request: Request, since: str | None = None, include_legacy: bool = False):
         localhost_settings(request)
         store = current_store()
+        policy = engine_config(store)
         with store.connect() as conn:
             rows = conn.execute("SELECT action, reports, created_at FROM decisions").fetchall()
+            epoch_row = conn.execute("SELECT value FROM settings WHERE key='metrics_epoch'").fetchone()
+            metrics_epoch = (since or (epoch_row[0] if epoch_row and epoch_row[0] else None) or "2026-12-22T06:12:00")
             news_sources_rows = []
             news_matching = {"total_items": 0, "matched_items": 0, "unmatched_items": 0,
                              "match_rate_pct": 0.0, "fresh_72h_items": 0, "stale_72h_items": 0,
@@ -304,10 +385,10 @@ def engine_router(engine, providers, current_store, ai_router):
                     {"source": r[0], "enabled": bool(r[1]), "status": r[2], "last_ok_at": r[3], "newest_item_at": r[4]}
                     for r in conn.execute("SELECT source, enabled, status, last_ok_at, newest_item_at FROM news_feed_state ORDER BY source")
                 ]
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001
+                log.warning("news_feed_state lookup failed in research_metrics: %s", exc)
             try:
-                now_ts = int(__import__("time").time())
+                now_ts = int(time())
                 cut_72 = now_ts - 72 * 3600
                 tot_i = conn.execute("SELECT COUNT(*) FROM news_items").fetchone()[0]
                 mat_i = conn.execute("SELECT COUNT(DISTINCT item_id) FROM news_item_issuers").fetchone()[0]
@@ -325,18 +406,25 @@ def engine_router(engine, providers, current_store, ai_router):
                     "missing_or_null_dates": null_d,
                     "future_dated_items": fut_d,
                 }
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001
+                log.warning("news_items matching stats failed in research_metrics: %s", exc)
         actions = {}
         role_stats = {}
         all_five_complete = 0
-        total_decisions = len(rows)
+        legacy_excluded_count = 0
         e2e_parallel_ms = []
         e2e_total_ms = []
-        v222_split = "2026-12-22T06:12:00"
+        v222_split = metrics_epoch
         split_stats = {"pre_v222": {"total": 0, "all_five_complete": 0, "news_incomplete": 0},
                        "post_v222": {"total": 0, "all_five_complete": 0, "news_incomplete": 0}}
-        for action, raw_reports, created_at in rows:
+        filtered_rows = []
+        for row in rows:
+            if not include_legacy and is_legacy_synthetic_decision({"reports": row[1]}):
+                legacy_excluded_count += 1
+                continue
+            filtered_rows.append(row)
+        total_decisions = len(filtered_rows)
+        for action, raw_reports, created_at in filtered_rows:
             bucket = split_stats["post_v222"] if str(created_at or "") >= v222_split else split_stats["pre_v222"]
             bucket["total"] += 1
             actions[action] = actions.get(action, 0) + 1
@@ -416,17 +504,24 @@ def engine_router(engine, providers, current_store, ai_router):
                     if prof.complex:
                         complex_rem += rem_m
             complete_reviews_rem = min(complex_rem // 2, total_rem // 5)
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001
+            log.warning("router quota lookup failed in research_metrics: %s", exc)
         rc_hits = readiness_cache["hits"]
         rc_misses = readiness_cache["misses"]
+        from backend.split_key_router import SplitKeyRoleRouter
+        split_status = SplitKeyRoleRouter().status(store)
         return {
             "total_decisions": total_decisions,
+            "legacy_excluded_count": legacy_excluded_count,
             "all_five_complete": all_five_complete,
             "all_five_completion_rate_pct": round(all_five_complete / max(1, total_decisions) * 100, 1),
             "complete_reviews_remaining_today": complete_reviews_rem,
             "wasted_calls_today": wasted_by_provider,
+            "ai_spend_usd": _ai_spend_usd(store),
+            "news_approvability": _news_approvability(store, policy),
+            "split_key_routing": split_status,
             "v222_split_utc": v222_split,
+            "metrics_epoch": v222_split,
             "decisions_by_era": split_stats,
             "actions": actions,
             "decision_latency_ms": {

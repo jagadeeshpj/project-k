@@ -369,13 +369,14 @@ async function tabOrderFlow(body) {
     return;
   }
   const vp = vpRes.data || {};
+  const vpSource = vp.bar_source || vp.profile?.source || vp.data_source || "UNAVAILABLE";
   const p = vp.profile || {};
   const bins = (p.bins || []).slice(-18);
-  const maxBin = Math.max(1, ...bins.map((b) => Number(b.total || b.volume || 0)));
+  const maxBin = Math.max(1, ...bins.map((b) => Number(b.volume ?? b.total ?? 0)));
   const myBlocks = [...(blkRes.data?.active || []), ...(blkRes.data?.excluded || [])].filter((b) => String(b.symbol || "").toUpperCase() === symBase);
 
   body.replaceChildren(
-    h("p", { class: "rt-note" }, badge("NSE F&O ORDER FLOW", "info"), " Data source: ", badge(vp.data_source || "UNAVAILABLE", /LIVE/i.test(vp.data_source) ? "pos" : "warn"), " · Signals never override 5-specialist consensus or Risk Guardian."),
+    h("p", { class: "rt-note" }, badge("NSE F&O ORDER FLOW", "info"), " Data source: ", badge(vpSource, /LIVE/i.test(vpSource) ? "pos" : "warn"), " · Signals never override 5-specialist consensus or Risk Guardian."),
     h("div", { class: "rt-metrics" },
       metric("POC", fig(p.poc, "C", fmtNum(p.poc))),
       metric("VAH / VAL (70%)", p.vah != null && p.val != null ? `${fmtNum(p.vah)} / ${fmtNum(p.val)}` : "—"),
@@ -383,11 +384,14 @@ async function tabOrderFlow(body) {
       metric("Buy / Sell Vol", p.buy_volume != null ? `${Math.round(p.buy_volume).toLocaleString("en-IN")} / ${Math.round(p.sell_volume || 0).toLocaleString("en-IN")}` : "—"),
       metric("Coverage %", p.coverage_pct != null ? `${p.coverage_pct}%` : "—")),
     bins.length ? h("div", { class: "air-vp-bars" }, bins.map((b) => {
-      const tot = Number(b.total || b.volume || 0);
+      const tot = Number(b.volume ?? b.total ?? 0);
+      const buyVol = Number(b.buy_volume ?? b.buy ?? 0);
+      const sellVol = Number(b.sell_volume ?? b.sell ?? 0);
+      const unkVol = Number(b.unknown_volume ?? b.unknown ?? Math.max(0, tot - buyVol - sellVol));
       const isPoc = p.poc != null && Math.abs(Number(b.price) - Number(p.poc)) < 1e-6;
-      const buyW = (100 * Number(b.buy || 0)) / maxBin;
-      const sellW = (100 * Number(b.sell || 0)) / maxBin;
-      const unkW = (100 * Number(b.unknown || Math.max(0, tot - (b.buy || 0) - (b.sell || 0)))) / maxBin;
+      const buyW = (100 * buyVol) / maxBin;
+      const sellW = (100 * sellVol) / maxBin;
+      const unkW = (100 * unkVol) / maxBin;
       return h("div", { class: "air-vp-row" },
         h("span", { class: isPoc ? "air-vp-poc" : "air-muted" }, `${fmtNum(b.price)}${isPoc ? " POC" : ""}`),
         h("div", { class: "air-vp-track" },
@@ -402,7 +406,7 @@ async function tabOrderFlow(body) {
       { key: "status", label: "Status", render: (b) => badge(b.status, b.status === "IN_ZONE" ? "pos" : b.status === "MITIGATED" ? "neg" : "warn") },
       { key: "zone", label: "Zone", render: (b) => `${fmtNum(b.zone_low)} – ${fmtNum(b.zone_high)}` },
       { key: "distance_pct", label: "Dist %", num: true, render: (b) => (b.distance_pct == null ? "—" : `${fmtNum(b.distance_pct, 2)}%`) },
-      { key: "invalidation", label: "Invalidation", num: true, render: (b) => fmtNum(b.invalidation) },
+      { key: "invalidation_level", label: "Invalidation", num: true, render: (b) => fmtNum(b.invalidation_level ?? b.invalidation) },
     ], myBlocks, { empty: `No active or recent order blocks detected for ${symbol}.` }));
 }
 

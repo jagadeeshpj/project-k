@@ -204,3 +204,100 @@ def target_envelope(cash, mark, target, spread_bps, fees):
             "gross_target_movement_paise": gross, "modeled_friction_paise": friction, "charges_paise": charges,
             "safety_buffer_paise": safety, "net_target_scenario_paise": net, "conclusion": "REVIEW" if net > 0 else "WAIT",
             "reason": None if net > 0 else "Configured target fails to cover modeled costs and buffer"}
+
+
+def horizon_cost_feasibility(horizon: str, price_paise: int, budget_paise: int, spread_bps: int, *,
+                             stop_pct: float, target_pct: float, min_reward_risk: float = 1.5,
+                             plan: BrokeragePlan | None = None, slippage_bps: int = 5, impact_bps: int = 5,
+                             exchange: str = "NSE", day: str = "2026-12-27") -> dict:
+    """Deterministically screen whether a horizon's stop/target plan clears net R:R after costs."""
+    if price_paise <= 0:
+        raise ValueError("price_paise must be positive")
+    if budget_paise < 0:
+        raise ValueError("budget_paise cannot be negative")
+    if stop_pct <= 0 or stop_pct >= 100 or target_pct <= 0:
+        raise ValueError("stop_pct must be in (0, 100) and target_pct must be positive")
+    trade_day = date.fromisoformat(day) if isinstance(day, str) else day
+    product: Product = "intraday" if horizon == "intraday" else "delivery"
+    active_plan = BASIC if plan is None else plan
+    floor = max(Decimal("1.5"), Decimal(str(min_reward_risk)))
+    friction = {"spread_bps": spread_bps, "slippage_bps": slippage_bps, "impact_bps": impact_bps}
+    entry_fill = adverse_price(price_paise, "BUY", **friction)
+    raw_stop = nearest_paise(Decimal(price_paise) * (Decimal(1) - Decimal(str(stop_pct)) / Decimal(100)))
+    raw_target = nearest_paise(Decimal(price_paise) * (Decimal(1) + Decimal(str(target_pct)) / Decimal(100)))
+    if raw_stop <= 0:
+        raise ValueError("Computed stop price must be positive")
+    stop_fill = adverse_price(raw_stop, "SELL", **friction)
+    target_fill = adverse_price(raw_target, "SELL", **friction)
+
+    def fees(side: str, gross: int) -> Charges:
+        return equity_charges(gross, day=trade_day, product=product, side=side, exchange=exchange, plan=active_plan)
+
+    qty = affordable_shares(budget_paise, entry_fill, lambda gross: fees("BUY", gross))
+    base = {
+        "horizon": horizon,
+        "product": product,
+        "exchange": exchange,
+        "day": trade_day.isoformat(),
+        "price_paise": price_paise,
+        "budget_paise": budget_paise,
+        "spread_bps": spread_bps,
+        "slippage_bps": slippage_bps,
+        "impact_bps": impact_bps,
+        "stop_pct": stop_pct,
+        "target_pct": target_pct,
+        "min_reward_risk": float(floor),
+        "qty": qty,
+        "entry_fill_paise": entry_fill,
+        "stop_paise": raw_stop,
+        "target_paise": raw_target,
+        "stop_fill_paise": stop_fill,
+        "target_fill_paise": target_fill,
+    }
+    if qty < 1:
+        return {
+            **base,
+            "gross_paise": 0,
+            "buy_fee_paise": 0,
+            "sell_fee_paise": 0,
+            "stop_sell_fee_paise": 0,
+            "slip_impact_spread_paise": 0,
+            "round_trip_cost_paise": 0,
+            "round_trip_cost_pct": 0.0,
+            "net_risk_paise": 0,
+            "net_reward_paise": 0,
+            "net_reward_risk": 0.0,
+            "feasible": False,
+            "reason": "COST_INFEASIBLE",
+        }
+
+    gross_paise = qty * price_paise
+    buy_fee_paise = fees("BUY", qty * entry_fill).total
+    sell_fee_paise = fees("SELL", qty * target_fill).total
+    stop_sell_fee_paise = fees("SELL", qty * stop_fill).total
+    slip_impact_spread_paise = qty * ((entry_fill - price_paise) + (raw_target - target_fill))
+    round_trip_cost_paise = buy_fee_paise + sell_fee_paise + slip_impact_spread_paise
+    round_trip_cost_pct = round(round_trip_cost_paise / gross_paise * 100, 4)
+
+    gross_risk_paise = (entry_fill - stop_fill) * qty
+    gross_reward_paise = (target_fill - entry_fill) * qty
+    net_risk_paise = gross_risk_paise + buy_fee_paise + stop_sell_fee_paise
+    net_reward_paise = gross_reward_paise - buy_fee_paise - sell_fee_paise
+    ratio = Decimal(net_reward_paise) / Decimal(net_risk_paise) if net_risk_paise > 0 else Decimal(0)
+    feasible = bool(net_risk_paise > 0 and ratio >= floor)
+
+    return {
+        **base,
+        "gross_paise": gross_paise,
+        "buy_fee_paise": buy_fee_paise,
+        "sell_fee_paise": sell_fee_paise,
+        "stop_sell_fee_paise": stop_sell_fee_paise,
+        "slip_impact_spread_paise": slip_impact_spread_paise,
+        "round_trip_cost_paise": round_trip_cost_paise,
+        "round_trip_cost_pct": round_trip_cost_pct,
+        "net_risk_paise": net_risk_paise,
+        "net_reward_paise": net_reward_paise,
+        "net_reward_risk": float(ratio),
+        "feasible": feasible,
+        "reason": None if feasible else "COST_INFEASIBLE",
+    }

@@ -244,11 +244,13 @@ def test_shortlist_worker_keeps_scanning_during_slow_research(tmp_path, monkeypa
 def test_agent_fails_closed_on_timeout_unavailable_and_invalid_output(tmp_path):
     database = Store(str(tmp_path / "agents.db"))
 
+    current = {"mode": None}
+
     class Models:
-        async def complete(self, _store, name, *args):
-            if name == "timeout":
+        async def complete(self, _store, _provider, *args):
+            if current["mode"] == "timeout":
                 await asyncio.sleep(1)
-            if name == "unavailable":
+            if current["mode"] == "unavailable":
                 raise ProviderError("Provider unavailable")
             return "invalid JSON"
 
@@ -256,8 +258,10 @@ def test_agent_fails_closed_on_timeout_unavailable_and_invalid_output(tmp_path):
     evidence = {"symbol": "INFY", "evidence": {"news": {}}}
 
     async def scenario():
+        # Task A3 requires a router for cloud inference; exercise timeout/error/invalid via local provider.
         for name, expected in [("timeout", "deadline"), ("unavailable", "unavailable"), ("invalid", "structured")]:
-            report, _, error = await engine.review(database, "News", name, evidence, .01)
+            current["mode"] = name
+            report, _, error = await engine.review(database, "News", "ollama", evidence, .01)
             assert report is None and expected in error
 
     asyncio.run(scenario())

@@ -11,7 +11,9 @@ npm ci
 .\.venv\Scripts\python.exe -m uvicorn backend.app:app --host 127.0.0.1 --port 8001
 ```
 
-Open http://127.0.0.1:8001. API documentation is at `/docs`. Scroll to the blotter and ticket in Command centre, or open Portfolio & orders. Ctrl+K searches for an instrument or workspace.
+Open http://127.0.0.1:8001. The workstation uses a five-workspace vanilla-JS interface: **HOME** (`#home`), **DISCOVER** (`#discover`), **AI RESEARCH** (`#ai-research`), **PORTFOLIO** (`#portfolio`), and **ACTIVITY** (`#activity`), plus **Settings** (`#settings`). API documentation is at `/docs`. Ctrl+K searches for an instrument or workspace.
+
+Settings and mutation routes (including `PUT /api/preferences` and `POST /api/backtests`) enforce the `localhost_settings` guard. Real broker execution remains permanently locked (`REAL_ORDERS_PERMITTED=False`, `live_execution_enabled=False`).
 
 Open **Upstox market data** to enter the Analytics Token and test the connection. Use **AI integrations** to enable inference and **Autonomous engine** to start in Monitor only. See the [API integration guide](API_INTEGRATION_GUIDE.md) and [agent guide](AGENT_CONFIGURATION_GUIDE.md).
 

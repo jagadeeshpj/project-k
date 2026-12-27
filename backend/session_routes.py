@@ -162,7 +162,7 @@ class SessionService:
         cache_hits = cache_usage.get("hit", 0)
         cache_calls = cache_hits + cache_usage.get("miss", 0)
         return {
-            "defaults": SessionSettings.model_validate_json(baseline[0]) if baseline else SessionSettings(),
+            "defaults": (SessionSettings.model_validate_json(baseline[0]) if baseline else SessionSettings()).model_dump(mode="json"),
             "active": {**current, "entry_cutoff": entry_cutoff(current), "settings": json.loads(current["settings"])}
             if current else None, "recent": past, "state": ("WIND_DOWN" if current["state"] == "ACTIVE" and
             now >= entry_cutoff(current) else current["state"]) if current else "IDLE",
@@ -314,7 +314,9 @@ def session_router(service, current_store, fixture):
     def update_recovery(config: RecoverySettings, request: Request):
         localhost_settings(request)
         store = current_store()
-        store.set_setting("recovery_config", config.model_dump_json())
+        with store.connect() as conn:
+            conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES ('recovery_config',?)", (config.model_dump_json(),))
+            store.audit("recovery_settings_updated", config.model_dump(mode="json"), conn)
         return config
 
     @router.post("/api/recovery/backup")

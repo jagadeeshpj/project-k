@@ -275,7 +275,9 @@ def investment_router(market, current_store):
     @router.put("/settings")
     def save_investment_settings(settings: IPOSettings, request: Request):
         localhost_settings(request)
-        current_store().set_setting("ipo_research_preferences", settings.model_dump_json())
+        store = current_store()
+        store.set_setting("ipo_research_preferences", settings.model_dump_json())
+        store.audit("investment_settings_updated", settings.model_dump(), actor="user")
         return {"settings": settings}
 
     @router.post("/earnings-scenario")

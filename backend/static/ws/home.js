@@ -95,16 +95,17 @@ function buildSessionDrawer() {
   f.mode = h("select", { id: "hs-mode", onchange: syncDrawerMode },
     h("option", { value: "monitor" }, "Monitor only"),
     h("option", { value: "paper" }, "Autonomous paper"));
-  f.duration = h("select", { id: "hs-duration", onchange: syncDrawerMode },
-    [["15", "15 minutes"], ["30", "30 minutes"], ["60", "1 hour"], ["120", "2 hours"],
+  f.duration = h("select", { id: "hs-duration", required: true, onchange: syncDrawerMode },
+    [["", "Select duration…"], ["15", "15 minutes"], ["30", "30 minutes"], ["60", "1 hour"], ["120", "2 hours"],
       ["180", "3 hours"], ["custom", "Custom"], ["manual", "Until manually stopped"], ["market_close", "Until market close"]]
       .map(([v, l]) => h("option", { value: v }, l)));
-  f.custom_minutes = h("input", { id: "hs-custom_minutes", type: "number", min: 15, max: 720, value: 60 });
+  f.custom_minutes = h("input", { id: "hs-custom_minutes", type: "number", min: 15, max: 720, placeholder: "Server default" });
   f.customWrap = field("Custom minutes", f.custom_minutes, "hs-custom-wrap");
-  f.winddown_minutes = h("input", { id: "hs-winddown_minutes", type: "number", min: 0, max: 30, required: true, value: 5 });
-  f.capital_rupees = h("input", { id: "hs-capital_rupees", type: "number", min: 100, max: 10000, required: true, value: 10000 });
-  f.max_daily_loss_rupees = h("input", { id: "hs-max_daily_loss_rupees", type: "number", min: 1, max: 2500, required: true, value: 500 });
+  f.winddown_minutes = h("input", { id: "hs-winddown_minutes", type: "number", min: 0, max: 30, required: true, placeholder: "Server default" });
+  f.capital_rupees = h("input", { id: "hs-capital_rupees", type: "number", min: 100, max: 10000, required: true, placeholder: "Server default" });
+  f.max_daily_loss_rupees = h("input", { id: "hs-max_daily_loss_rupees", type: "number", min: 1, max: 2500, required: true, placeholder: "Server default" });
   f.strategy = h("select", { id: "hs-strategy" }, h("option", { value: "verified-momentum" }, "Verified momentum"));
+  f.strategyNote = h("p", { id: "hs-strategy-note", class: "hsd-note" }, "");
   f.end_policy = h("select", { id: "hs-end_policy" },
     [["manual_review", "Require manual position review"], ["monitor", "Pause entries and retain monitoring"],
       ["retain_delivery", "Retain eligible delivery holdings"], ["close_intraday", "Close managed intraday positions"]]
@@ -116,12 +117,12 @@ function buildSessionDrawer() {
     h("label", { class: "hsd-check" }, f.manual_buy, "Allow paper buys"),
     h("label", { class: "hsd-check" }, f.manual_sell, "Allow sales from the manual paper ledger"));
 
-  // Collapsed advanced limits & schedule
-  f.max_position_risk_rupees = h("input", { id: "hs-max_position_risk_rupees", type: "number", min: 1, max: 250, required: true, value: 100 });
-  f.ai_calls = h("input", { id: "hs-ai_calls", type: "number", min: 0, max: 500, required: true, value: 60 });
-  f.ai_paid_usd = h("input", { id: "hs-ai_paid_usd", type: "number", min: 0, max: 50, step: ".0001", required: true, value: 0 });
-  f.ai_daily_usd = h("input", { id: "hs-ai_daily_usd", type: "number", min: 0, max: 100, step: ".0001", required: true, value: 0 });
-  f.ai_monthly_usd = h("input", { id: "hs-ai_monthly_usd", type: "number", min: 0, max: 500, step: ".0001", required: true, value: 0 });
+  // Collapsed advanced limits & schedule (values populated from GET /api/sessions defaults)
+  f.max_position_risk_rupees = h("input", { id: "hs-max_position_risk_rupees", type: "number", min: 1, max: 250, required: true, placeholder: "Server default" });
+  f.ai_calls = h("input", { id: "hs-ai_calls", type: "number", min: 0, max: 2000, required: true, placeholder: "Server default" });
+  f.ai_paid_usd = h("input", { id: "hs-ai_paid_usd", type: "number", min: 0, max: 50, step: ".0001", required: true, placeholder: "Server default" });
+  f.ai_daily_usd = h("input", { id: "hs-ai_daily_usd", type: "number", min: 0, max: 100, step: ".0001", required: true, placeholder: "Server default" });
+  f.ai_monthly_usd = h("input", { id: "hs-ai_monthly_usd", type: "number", min: 0, max: 500, step: ".0001", required: true, placeholder: "Server default" });
   f.symbols = h("input", { id: "hs-symbols", type: "text", placeholder: "INFY, RELIANCE, BSE:HDFCBANK" });
   f.intraday_entry_end = h("input", { id: "hs-intraday_entry_end", type: "time" });
   f.intraday_square_off = h("input", { id: "hs-intraday_square_off", type: "time" });
@@ -183,6 +184,7 @@ function buildSessionDrawer() {
         field("Strategy", f.strategy),
         field("At session end", f.end_policy)),
       f.manualSet,
+      f.strategyNote,
       f.advanced,
       h("p", { class: "hsd-note" }, "Every session enforces existing backend authorization gates, capital/loss caps, and stops at verified market close. Real broker execution remains permanently locked."),
       f.msg),
@@ -208,10 +210,19 @@ async function openSessionDrawer() {
       fetch("/api/sessions", { cache: "no-store" }).then((r) => r.json()),
       fetch("/api/strategies", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)),
     ]);
-    if (stratRes.status === "fulfilled" && Array.isArray(stratRes.value?.strategies)) {
-      const enabled = stratRes.value.strategies.filter((s) => s.enabled !== false);
-      if (enabled.length) {
-        drawerFields.strategy.replaceChildren(...enabled.map((s) => h("option", { value: s.id }, s.name || s.id)));
+    if (stratRes.status === "fulfilled" && stratRes.value?.strategies) {
+      const raw = stratRes.value.strategies;
+      const list = Array.isArray(raw) ? raw : Object.entries(raw || {}).map(([horizon, s]) => ({ horizon, ...s }));
+      if (Array.isArray(raw)) {
+        const enabled = list.filter((s) => s.enabled !== false && s.authorized !== false);
+        if (enabled.length) {
+          drawerFields.strategy.replaceChildren(...enabled.map((s) => h("option", { value: s.id }, s.name || s.id)));
+        }
+      } else {
+        const authorized = list.filter((s) => s.authorized === true).map((s) => String(s.horizon || "").replaceAll("_", " "));
+        drawerFields.strategyNote.textContent = authorized.length
+          ? `Authorized horizons: ${authorized.join(", ")}.`
+          : "No horizons authorized in Settings -> Strategies (session uses verified-momentum).";
       }
     }
     if (viewRes.status === "fulfilled" && viewRes.value?.defaults) {
@@ -224,10 +235,10 @@ async function openSessionDrawer() {
       syncDrawerMode();
       drawerFields.msg.textContent = "";
     } else {
-      drawerFields.msg.textContent = "Using form defaults (could not load server defaults).";
+      drawerFields.msg.textContent = "Could not load server session defaults. Reload before starting a session.";
     }
   } catch {
-    drawerFields.msg.textContent = "Using form defaults (could not load server defaults).";
+    drawerFields.msg.textContent = "Could not load server session defaults. Reload before starting a session.";
   }
 }
 
@@ -649,13 +660,25 @@ async function paintResearchHealth() {
     const wastedText = wastedEntries.length
       ? wastedEntries.map(([p, s]) => `${p}: ${s.wasted}/${s.total} wasted`).join(" · ")
       : "none today";
+    const rawSpend = r.ai_spend_usd ?? m.ai_spend_usd;
+    const spendText = rawSpend != null && Number.isFinite(Number(rawSpend)) ? `$${Number(rawSpend).toFixed(2)}` : "—";
     const rows = [
       h("p", { class: "mission-note" },
         `5/5 completion rate: ${m.all_five_completion_rate_pct ?? 0}% (${m.all_five_complete ?? 0}/${m.total_decisions ?? 0}) · ` +
         `Complete reviews remaining today (estimate): ${m.complete_reviews_remaining_today ?? 0} · ` +
         `Eligible models: ${r.eligible_models ?? 0}/${r.registered_models ?? 0}`),
-      h("p", { class: "mission-note" }, `Wasted AI calls today: ${wastedText} · AI spend: $0.00`),
+      h("p", { class: "mission-note" }, `Wasted AI calls today: ${wastedText} · AI spend: ${spendText}`),
     ];
+    const newsApp = r.news_approvability ?? m.news_approvability;
+    if (newsApp && typeof newsApp === "object") {
+      const ok = Boolean(newsApp.approvals_possible ?? newsApp.approvable ?? newsApp.ok ?? newsApp.allowed);
+      const firstReason = Array.isArray(newsApp.reasons) && newsApp.reasons.length
+        ? String(newsApp.reasons[0])
+        : (newsApp.reason ? String(newsApp.reason) : "");
+      rows.push(h("div", { class: "home-telemetry-grid", "data-testid": "home-news-approvability" },
+        h("span", { class: `home-telemetry-pill ${ok ? "pos" : "warn"}` },
+          `News approvable: ${ok ? "Yes" : "No"}${firstReason ? ` (${firstReason})` : ""}`)));
+    }
     if (fp || hy) {
       const su = fp?.latency?.state_update;
       const latTxt = su?.n ? `state p50=${su.p50_us}µs p95=${su.p95_us}µs` : "waiting ticks";

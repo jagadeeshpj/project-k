@@ -197,10 +197,33 @@ function renderHoldsSection(host, holdsData, risksData) {
     ], holdsData.gate_blocks || [], { empty: "No Investor Gate blocks recorded." })));
 }
 
+const REF_CATEGORIES = [
+  ["announcement", "Corporate announcements"],
+  ["results", "Financial results"],
+  ["rating", "Credit ratings"],
+  ["governance", "Governance and regulatory"],
+  ["contracts", "Government contracts"],
+  ["deals", "Bulk and block deals"],
+  ["insider", "Promoter / director disclosures"],
+  ["institutional", "Institutional ownership"],
+  ["promoter", "Promoter holdings and pledges"],
+  ["acquisition", "Acquisitions and mergers"],
+  ["earnings_call", "Earnings calls"],
+  ["earnings_surprise", "Earnings surprises"],
+  ["expansion", "Business outlook and expansion"],
+  ["legal", "Court and regulatory records"],
+  ["sector", "Sector developments"],
+  ["macro", "Global economic developments"],
+  ["news", "Company news"],
+];
+
 function attestationForm() {
   const sym = h("input", { id: "att-sym", type: "text", placeholder: "Symbol (e.g. INFY)", required: true });
+  const category = h("select", { id: "att-category", "aria-label": "Reference category", required: true },
+    REF_CATEGORIES.map(([v, label]) => h("option", { value: v, selected: v === "announcement" ? "" : null }, label)));
   const title = h("input", { id: "att-title", type: "text", placeholder: "Public filing / reference title", required: true });
   const url = h("input", { id: "att-url", type: "url", placeholder: "https://...", required: true });
+  const publicAuthorized = h("input", { id: "att-public-authorized", type: "checkbox" });
   const msg = h("span", { class: "act-muted", role: "status" });
   return h("details", { class: "act-details", id: "act-attestation" },
     h("summary", {}, "Public Reference Attestation Form (Manual — Outside Automated Analysis)"),
@@ -209,14 +232,39 @@ function attestationForm() {
       onsubmit: async (e) => {
         e.preventDefault();
         try {
-          const res = await fetch("/api/intelligence/references", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ symbol: sym.value.trim(), title: title.value.trim(), url: url.value.trim() }) });
+          const res = await fetch("/api/intelligence/references", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              symbol: sym.value.trim(),
+              category: category.value || "announcement",
+              title: title.value.trim(),
+              url: url.value.trim(),
+              public_authorized: publicAuthorized.checked,
+            }),
+          });
           const j = await res.json().catch(() => ({}));
           if (!res.ok) throw new Error(typeof j.detail === "string" ? j.detail : "Attestation rejected");
-          msg.textContent = "Reference recorded.";
-          sym.value = ""; title.value = ""; url.value = "";
+          msg.textContent = j.status === "QUARANTINED"
+            ? "Unconfirmed reference quarantined (compliance hold placed)."
+            : j.status === "DISCARDED"
+              ? "Unconfirmed reference discarded."
+              : j.status === "UNCHANGED"
+                ? "Reference already recorded."
+                : "Reference recorded.";
+          sym.value = ""; title.value = ""; url.value = ""; publicAuthorized.checked = false;
         } catch (err) { msg.textContent = err.message; }
       },
-    }, sym, title, url, h("button", { type: "submit", class: "act-btn primary" }, "Record reference"), msg));
+    },
+    sym,
+    category,
+    title,
+    url,
+    h("label", { for: "att-public-authorized", class: "act-muted", style: "display:inline-flex;align-items:center;gap:4px" },
+      publicAuthorized,
+      "I confirm this is public and authorized (unchecked submissions are quarantined)"),
+    h("button", { type: "submit", class: "act-btn primary" }, "Record reference"),
+    msg));
 }
 
 async function render(host) {

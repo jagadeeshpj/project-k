@@ -155,6 +155,28 @@ class Store:
             CREATE TABLE IF NOT EXISTS managed_positions (symbol TEXT PRIMARY KEY, stop REAL NOT NULL, target REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS decisions (id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT NOT NULL, score REAL NOT NULL, action TEXT NOT NULL, reports TEXT NOT NULL, created_at TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, event TEXT NOT NULL, detail TEXT NOT NULL, created_at TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS candidate_outcomes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                symbol TEXT NOT NULL,
+                candidate_id TEXT NOT NULL,
+                state_at_decision TEXT,
+                strategy TEXT,
+                horizon TEXT,
+                reference_price REAL,
+                evaluated_at INTEGER,
+                ret_15m_pct REAL,
+                ret_30m_pct REAL,
+                ret_60m_pct REAL,
+                ret_close_pct REAL,
+                ret_1d_pct REAL,
+                mfe_pct REAL,
+                mae_pct REAL,
+                data_source TEXT,
+                net_ret_1d_pct REAL,
+                cost_pct REAL,
+                labeled_at INTEGER NOT NULL,
+                UNIQUE(candidate_id, symbol)
+            );
             """)
             c.executescript(INTEL_SCHEMA)
             c.executescript(LIFECYCLE_SCHEMA)
@@ -401,7 +423,7 @@ class EmergencyStopConfirmRequired(Exception):
 
 class RiskEngine:
     def validate(self, conn: sqlite3.Connection, symbol: str, side: str, quantity: int, price: float, *, protective=False,
-                 fees=None, emergency_exit=False) -> tuple[bool, str]:
+                 fees=None, emergency_exit=False, exempt_pending_id: str | None = None) -> tuple[bool, str]:
         if not protective and not (emergency_exit and side == "SELL") and conn.execute("SELECT value FROM settings WHERE key='emergency_stop'").fetchone()[0] == "true": return False, "Emergency stop is active"
         if not symbol or len(symbol) > 80: return False, "Instrument is not eligible"
         if side not in {"BUY", "SELL"}: return False, "Invalid side"
@@ -409,12 +431,72 @@ class RiskEngine:
         if not isfinite(price) or price <= 0: return False, "Invalid price"
         position = conn.execute("SELECT quantity FROM positions WHERE symbol=?", (symbol,)).fetchone()
         if side == "BUY":
+            from backend.paper_execution import pending_reserved_paise
+            from backend.rotation import cash_reserved
+
             gross = paise(price) * quantity
             cost = gross + (legacy_charges(gross).total if fees is None else fees)
-            if cost > paise(conn.execute("SELECT value FROM settings WHERE key='cash'").fetchone()[0]): return False, "Insufficient paper cash"
+            cash = paise(conn.execute("SELECT value FROM settings WHERE key='cash'").fetchone()[0])
+            reserved = cash_reserved(conn) + pending_reserved_paise(conn, except_id=exempt_pending_id)
+            if cost > cash - reserved: return False, "Insufficient paper cash (accounting for reservations)"
             if cost > PAPER_BUY_CAP * 100: return False, "Per-trade risk cap of ₹2,500 exceeded"
-        elif not position or position["quantity"] < quantity: return False, "Cannot sell more than held quantity"
+        else:
+            from backend.paper_execution import pending_sell_reserved_qty
+
+            reserved_qty = pending_sell_reserved_qty(conn, symbol, except_id=exempt_pending_id) if not protective else 0
+            if not position or position["quantity"] - reserved_qty < quantity:
+                return False, "Cannot sell more than held (available after pending reservations)"
         return True, "Approved"
+
+
+def pre_trade_buy_guard(conn: sqlite3.Connection, symbol: str, *, now: int, price_paise: int,
+                        total_cost_paise: int, issuer: str | None = None, session=None,
+                        require_manual_authorization: bool = False, require_trade_plan: bool = False,
+                        trade_plan_id: str | None = None, quantity: int | None = None, terms=None,
+                        autonomous: bool = False, candidate_id: str | None = None,
+                        exempt_pending_id: str | None = None, check_position_cap: bool = False,
+                        check_daily_loss: bool = True, check_investor: bool = True) -> dict | None:
+    """Shared deterministic pre-trade BUY guard used by /api/orders, /api/paper-orders,
+    evaluate_pending_orders, and rotations. Raises ValueError / DailyLossBlocked on failure."""
+    from backend.investor_gate import require_investor_gate
+    from backend.paper_execution import pending_reserved_paise
+    from backend.rotation import cash_reserved
+
+    estop = conn.execute("SELECT value FROM settings WHERE key='emergency_stop'").fetchone()
+    if estop and estop[0] == "true":
+        raise ValueError("Emergency stop is active")
+    paused = conn.execute("SELECT value FROM settings WHERE key='shutdown_prepared'").fetchone()
+    if paused and paused[0] == "true":
+        raise ValueError("New entries are locked for shutdown")
+    if require_manual_authorization:
+        guard_manual_order(conn, session, symbol, "BUY", now)
+    if check_daily_loss:
+        verdict = daily_loss.check_buy(conn, "paper", now, marks={symbol: price_paise})
+        if not verdict["ok"]:
+            raise daily_loss.DailyLossBlocked(verdict)
+    accepted_plan = None
+    if require_trade_plan:
+        from backend.trade_plan import verified_plan
+
+        accepted_plan = verified_plan(conn, trade_plan_id, session, symbol, price_paise, quantity, now, terms)
+    if intelligence_hold(conn, symbol, issuer):
+        raise ValueError("Corporate intelligence compliance hold pending review")
+    if check_position_cap:
+        positions = conn.execute("SELECT COUNT(*) FROM positions").fetchone()[0]
+        if positions >= 3:
+            raise ValueError("Autonomous portfolio exposure limit")
+    cash = paise(conn.execute("SELECT value FROM settings WHERE key='cash'").fetchone()[0])
+    reserved = cash_reserved(conn) + pending_reserved_paise(conn, except_id=exempt_pending_id)
+    if total_cost_paise > cash - reserved:
+        raise ValueError("Insufficient paper cash (accounting for pending BUY reservations)")
+    if total_cost_paise > PAPER_BUY_CAP * 100:
+        raise ValueError(f"Per-trade risk cap of ₹{PAPER_BUY_CAP:,} exceeded")
+    if unresolved := reconcile(conn)["unresolved"]:
+        raise ValueError(f"Local order reconciliation is blocked ({unresolved} unresolved ledger issue(s))")
+    if check_investor:
+        require_investor_gate(conn, symbol, "BUY", protective=False, autonomous=autonomous, now=now,
+                              issuer=issuer, candidate_id=candidate_id)
+    return accepted_plan
 
 
 def size_managed_buy(conn, session, config, ticks, stop_ticks, volume, terms, day, *, rotation=None, requested=None,
@@ -435,7 +517,8 @@ def size_managed_buy(conn, session, config, ticks, stop_ticks, volume, terms, da
         open_loss += max(0, row["cost_paise"] - stop_value)
         if stop_value > 0:
             open_loss += paper_charges(conn, stored_terms(conn, row["symbol"]), day, "SELL", stop_value).total
-    reserved = cash_reserved(conn, rotation["id"] if rotation else None)
+    from backend.paper_execution import pending_reserved_paise
+    reserved = cash_reserved(conn, rotation["id"] if rotation else None) + pending_reserved_paise(conn)
     available = min(cash, config.capital_rupees * 100 - committed) - reserved
     if rotation:
         available = min(available, rotation["reserved_paise"])
@@ -499,7 +582,7 @@ def execute(store: Store, symbol: str, side: str, quantity: int | None, price: f
             *, managed: tuple[float, float] | None = None, protective=False, issuer=None,
             session_id=None, liquidation=False, require_manual_authorization=False, sizing_volume=None, instrument=None,
             quote_observed_at=None, trade_plan_id=None, require_trade_plan=False, execution_book=None, strategy=None,
-            emergency_exit: bool | None = None) -> dict:
+            emergency_exit: bool | None = None, exempt_pending_id: str | None = None) -> dict:
     """emergency_exit: None for engine paths (E-Stop refuses as before); the manual route passes False/True for Sell-or-Hold."""
     if not isfinite(price) or price <= 0:
         raise ValueError("Invalid price")
@@ -512,7 +595,8 @@ def execute(store: Store, symbol: str, side: str, quantity: int | None, price: f
     try:
         return commit_paper_order(store, symbol, side, quantity, ticks, request_id, managed,
                                   protective, issuer, session_id, liquidation, require_manual_authorization, sizing_volume, instrument,
-                                  quote_observed_at, trade_plan_id, require_trade_plan, execution_book, strategy, emergency_exit)
+                                  quote_observed_at, trade_plan_id, require_trade_plan, execution_book, strategy, emergency_exit,
+                                  exempt_pending_id=exempt_pending_id)
     except ValueError as error:
         if str(error).startswith("Investor gate:"):  # fresh connection: the commit transaction rolled back
             store.audit("investor_gate_order_blocked", {"symbol": symbol, "side": side, "request_id": request_id,
@@ -531,7 +615,8 @@ def execute(store: Store, symbol: str, side: str, quantity: int | None, price: f
 
 def commit_paper_order(store, symbol, side, quantity, ticks, request_id, managed, protective, issuer,
                        session_id, liquidation, require_manual_authorization, sizing_volume, instrument, quote_observed_at,
-                       trade_plan_id, require_trade_plan, execution_book=None, strategy=None, emergency_exit=None):
+                       trade_plan_id, require_trade_plan, execution_book=None, strategy=None, emergency_exit=None,
+                       exempt_pending_id=None):
     with store.connect() as c:
         c.execute("BEGIN IMMEDIATE")
         return commit_paper_fill(store, c, symbol, side, quantity, ticks, request_id, managed=managed,
@@ -539,14 +624,14 @@ def commit_paper_order(store, symbol, side, quantity, ticks, request_id, managed
                                  require_manual_authorization=require_manual_authorization, sizing_volume=sizing_volume,
                                  instrument=instrument, quote_observed_at=quote_observed_at,
                                  trade_plan_id=trade_plan_id, require_trade_plan=require_trade_plan, execution_book=execution_book,
-                                 strategy=strategy, emergency_exit=emergency_exit)
+                                 strategy=strategy, emergency_exit=emergency_exit, exempt_pending_id=exempt_pending_id)
 
 
 def commit_paper_fill(store, c, symbol, side, quantity, ticks, request_id, *, managed=None, protective=False,
                       issuer=None, session_id=None, liquidation=False, require_manual_authorization=False,
                       sizing_volume=None, instrument=None, quote_observed_at=None, trade_plan_id=None,
                       require_trade_plan=False, rotation=None, approved_quote_paise=None, execution_book=None, strategy=None,
-                      emergency_exit=None):
+                      emergency_exit=None, exempt_pending_id=None):
     """Write a simulated fill inside the caller's immediate SQLite transaction."""
     from backend.rotation import guard_book
 
@@ -688,10 +773,11 @@ def commit_paper_fill(store, c, symbol, side, quantity, ticks, request_id, *, ma
     if exit_held and not emergency_exit:
         raise EmergencyStopConfirmRequired(symbol, quantity, held[0])
     ok, reason = RiskEngine().validate(c, symbol, side, quantity, price, protective=protective, fees=charge,
-                                       emergency_exit=bool(exit_held))
+                                       emergency_exit=bool(exit_held), exempt_pending_id=exempt_pending_id)
     if not ok:
         raise ValueError(reason)
-    guard_book(store, c, symbol, side, quantity, gross + charge, now, protective=protective, rotation=rotation)
+    guard_book(store, c, symbol, side, quantity, gross + charge, now, protective=protective, rotation=rotation,
+               exempt_pending_id=exempt_pending_id)
     cash = paise(c.execute("SELECT value FROM settings WHERE key='cash'").fetchone()[0])
     if side == "SELL" and cash + gross < charge:
         raise ValueError("Settlement charges exceed paper cash and proceeds")

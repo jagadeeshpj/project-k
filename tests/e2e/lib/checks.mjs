@@ -1,7 +1,8 @@
 import { mkdir } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
-const root = resolve(import.meta.dirname, "..", "..", "..");
+const SCREENSHOT_ROOT = process.env.NEXUS_E2E_SCREENSHOT_DIR || join(tmpdir(), "nexus-e2e-screenshots");
 
 export const VIEWPORTS = {
   "1366x768": { width: 1366, height: 768 },
@@ -37,7 +38,7 @@ export async function assertNoOverflow(page) {
 
 export async function shot(page, wave, lane, name, viewport) {
   if (!ALL_VIEWPORTS[viewport]) throw new Error(`shot: unknown viewport key ${JSON.stringify(viewport)}; use one of ${Object.keys(ALL_VIEWPORTS).join(", ")}`);
-  const dir = join(root, "docs", "redesign", "screenshots", wave, lane);
+  const dir = join(SCREENSHOT_ROOT, wave, lane);
   await mkdir(dir, { recursive: true });
   const path = join(dir, `${name}-${viewport}.png`);
   await page.screenshot({ path });

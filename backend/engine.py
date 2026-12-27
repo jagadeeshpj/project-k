@@ -17,16 +17,16 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from typing import Any, Literal
 
-from backend.ai_providers import ENDPOINTS, ProviderError, config_for
+from backend.ai_providers import ENDPOINTS, ProviderError, config_for, local_inference
 from backend.activity import publish
-from backend.cash_equity_costs import adverse_price
+from backend.cash_equity_costs import adverse_price, horizon_cost_feasibility
 from backend.core import execute, precheck_paper_costs, utcnow
 from backend.execution_trace import managed_candidate, record_stage
 from backend.investor_gate import FlagReview, evaluate_gate, forced_override, load_gate_settings, record_verdict
 from backend.investment import financial_series, ratio_values
 from backend.investor_analysis import earnings_view, investor_summary, ownership_view, red_flags, tag_news
 from backend.market_intelligence import collect, validate_candidate
-from backend.upstox import INDEX_KEYS, MarketError, load_settings
+from backend.upstox import DEFAULT_TICK_SIZE, INDEX_KEYS, MarketError, load_settings, normalize_tick_size, round_to_tick
 from backend.intelligence import (SUSPECT, canonical_symbol, claim_research, events as intelligence_events,
                                   held as intelligence_hold, preferences as intel_settings, public_url, research_evidence, set_hold)
 from backend.lifecycle import (IST, active_session, cached, checkpoint, claim, day_key, digest, enqueue, entry_cutoff, expire_claim, held_ai_calls, memories,
@@ -46,7 +46,7 @@ ROLES = {
     "Quantitative": "Evaluate volatility, volume, costs, order-flow edge and strategy eligibility.",
     "Critical Review": "Independently challenge risks and contradictions. Never emit a neutral approval; APPROVE only with "
                        "objections_checked and empty unresolved_risks. Return flag_reviews per red flag "
-                       "(id, evidence, assessment, RESOLVED/UNRESOLVED); state oldest input age.",
+                       "(code matching the flag's id, issue, evidence, assessment, status: RESOLVED/UNRESOLVED); state oldest input age.",
 }
 REVIEW_REQUEST_SLOTS = len(ROLES) + 2
 REQUIRED_EVIDENCE = {"Momentum": "market", "News": "news", "Fundamental Research": "fundamental",
@@ -83,6 +83,7 @@ class EngineConfig(BaseModel):
     allow_cloud_research_review: bool = False
     research_cloud_backup: bool = False
     evidence_failure_limit: int = Field(3, ge=1, le=20)  # MR-32: consecutive failed evidence fetches before admission pauses
+    cost_feasibility_prescreen: bool = False  # Task B5: opt-in skip AI when horizon net R:R < floor after costs
     llm_enabled: bool = True  # Set False or NEXUS_LLM_ENABLED=false for zero-LLM deterministic fast path
 
 
@@ -559,7 +560,7 @@ class Engine:
                         self.router.assignments[role] = dict(cached_route)
                     return cached_parsed, round((monotonic() - started) * 1000), None
 
-            if self.router and (session_id or research_id):
+            if self.router is not None:
                 from backend.external_evidence import cloud_bundle, research_backup_bundle
                 preferred = model or config_for(store, provider).model
                 policy = engine_config(store)
@@ -601,6 +602,8 @@ class Engine:
                                                        external_output_schema=review_schema(projection["evidence"], may_approve, base) if projection else None,
                                                        max_tokens=((420 if critical else 260) if session_id else 320) + (min(240, 60 * flag_count) if critical else 0),
                                                        **scope)
+            elif not local_inference(provider, config_for(store, provider)):
+                return None, round((monotonic() - started) * 1000), "Router required for cloud inference"
             else:
                 async with asyncio.timeout(timeout):
                     options = {"session_id": session_id, "agent": role, "work": work} if session_id else {}
@@ -711,6 +714,37 @@ class Engine:
                             "bar_volatility_pct": round(100 * pstdev(returns), 4),
                             "relative_volume": round(complete[-1]["volume"] / volume_baseline, 3) if volume_baseline else None,
                             "completed_bars": len(complete)}
+                # Task B2a: additive deterministic metrics (never alters existing scoring weights or gates).
+                ret_pct = computed["return_pct"]
+                trend_state = "UP" if ret_pct > 0.1 else "DOWN" if ret_pct < -0.1 else "FLAT"
+                tot_vol = sum(max(0.0, float(bar.get("volume") or 0.0)) for bar in complete)
+                has_ohlc = all("high" in bar and "low" in bar and "close" in bar for bar in complete)
+                vwap_val = (
+                    sum(((float(bar["high"]) + float(bar["low"]) + float(bar["close"])) / 3.0) * float(bar.get("volume") or 0.0)
+                        for bar in complete) / tot_vol
+                    if has_ohlc and tot_vol > 0 else None
+                )
+                last_close = float(closes[-1])
+                vwap_side = (
+                    ("ABOVE" if last_close > vwap_val * 1.0005 else "BELOW" if last_close < vwap_val * 0.9995 else "AT")
+                    if vwap_val and vwap_val > 0 else None
+                )
+                trs = []
+                if has_ohlc:
+                    for prev_b, cur_b in zip(complete[:-1], complete[1:]):
+                        pc = float(prev_b["close"])
+                        trs.append(max(float(cur_b["high"]) - float(cur_b["low"]),
+                                       abs(float(cur_b["high"]) - pc), abs(float(cur_b["low"]) - pc)))
+                atr_pct = round(fmean(trs) / last_close * 100.0, 4) if trs and last_close > 0 else None
+                computed["deterministic_metrics"] = {
+                    "trend_state": trend_state,
+                    "vwap_side": vwap_side,
+                    "atr_pct": atr_pct,
+                    "rs_vs_index_pct": None,
+                    "market_regime": row.get("market_regime"),
+                    "cost_to_target_pct": None,
+                    "completed_bar_count": len(complete),
+                }
                 refs["market"] = {"received": now, "source": "Upstox intraday", "quote": row.get("price"),
                                   "bars": complete[-8:], "indicators": computed}
             else:
@@ -856,7 +890,31 @@ class Engine:
         reviews_started = monotonic()
         if blocked:
             store.audit("risk_rejected", {"symbol": symbol, "candidate": identifier, "reason": "Information compliance hold"})
-        if not blocked:
+        horizon = row.get("strategy", "intraday")
+        cost_feas = None
+        with store.connect() as conn:
+            plan_for_feas = strategy_book.load(conn).strategies.get(horizon)
+        if plan_for_feas and row.get("price") and float(row["price"]) > 0 and plan_for_feas.capital_rupees > 0:
+            try:
+                cost_feas = horizon_cost_feasibility(
+                    horizon, paise(row["price"]), plan_for_feas.capital_rupees * 100, 0,
+                    stop_pct=plan_for_feas.stop_pct, target_pct=plan_for_feas.target_pct,
+                    min_reward_risk=plan_for_feas.min_reward_risk,
+                    slippage_bps=config.paper_slippage_bps, impact_bps=config.paper_impact_bps,
+                )
+                with store.connect() as conn:
+                    candidate_details(conn, identifier, cost_feasibility=cost_feas)
+            except (ValueError, KeyError, TypeError):
+                cost_feas = None
+        early_cost_skip = bool(not blocked and config.cost_feasibility_prescreen and cost_feas is not None and not cost_feas["feasible"])
+        early_missing_financials = False
+        if not blocked and not early_cost_skip and available and "investor_analysis" in evidence:
+            ia = evidence.get("investor_analysis")
+            earnings_blk = ia.get("earnings") if isinstance(ia, dict) else None
+            if isinstance(earnings_blk, dict) and earnings_blk.get("data_state") == "MISSING":
+                early_missing_financials = True
+        prescreen_skip = early_cost_skip or early_missing_financials
+        if not blocked and not prescreen_skip:
             ready_roles = [role for role, source in REQUIRED_EVIDENCE.items() if source in available]
             with store.connect() as conn:
                 candidate_details(conn, identifier, required_ai_roles=ready_roles)
@@ -866,16 +924,17 @@ class Engine:
                                                          evidence, config.timeout, config.agent_models.get(role), session_id,
                                                          identifier) for role in ready_roles))
             verdicts = dict(zip(ready_roles, reports))
-            # MR-50: seal each report as submitted; the News policy below edits a copy, never the sealed vote.
-            sealed = [seal({"agent": role, "state": item[0].decision, "objections": item[0].objections, "evidence": item[0].evidence},
-                           owner=identifier, symbol=symbol, snapshot=snapshot, attempt=identifier)
-                      for role, item in verdicts.items() if item[0]]
         visible = self.visible.pop("Critical Review", None)
         downgraded = []
         if "News" in verdicts and verdicts["News"][0]:
             adjusted, downgraded = apply_news_policy({role: item[0] for role, item in verdicts.items()}, evidence["evidence"])
             if downgraded:
                 verdicts["News"] = (adjusted["News"], *verdicts["News"][1:])
+        if not blocked:
+            # MR-50: seal each report after apply_news_policy so the sealed record matches the final consensus vote.
+            sealed = [seal({"agent": role, "state": item[0].decision, "objections": item[0].objections, "evidence": item[0].evidence},
+                           owner=identifier, symbol=symbol, snapshot=snapshot, attempt=identifier)
+                      for role, item in verdicts.items() if item[0]]
         votes = {role: item[0].decision for role, item in verdicts.items() if item[0]}
         if config.clarification_rounds and "APPROVE" in votes.values() and len(set(votes.values())) > 1:
             role = "Critical Review"
@@ -884,7 +943,40 @@ class Engine:
                 store, role, config.agent_providers.get(role, config.provider),
                 {**evidence, "contradictions": votes}, config.timeout, config.agent_models.get(role), session_id, identifier + ":clarification",
             )
-            self.visible.pop("Critical Review", None)
+            clarification_visible = self.visible.pop("Critical Review", None)
+            if clarification is not None:
+                rank = {"APPROVE": 0, "HOLD": 1, "REJECT": 2}
+                initial_entry = verdicts.get(role)
+                initial = initial_entry[0] if initial_entry else None
+                updated = False
+                if initial is None:
+                    if clarification.decision in ("HOLD", "REJECT"):
+                        verdicts[role] = (clarification, latency, None)
+                        if clarification_visible is not None:
+                            visible = clarification_visible
+                        updated = True
+                else:
+                    new_objections = [o for o in clarification.objections if o not in initial.objections]
+                    new_risks = [r for r in clarification.unresolved_risks if r not in initial.unresolved_risks]
+                    stricter = rank[clarification.decision] > rank[initial.decision]
+                    if stricter or new_objections or new_risks:
+                        final_decision = (clarification.decision if stricter else
+                                          "HOLD" if initial.decision == "APPROVE" and new_risks else initial.decision)
+                        merged = initial.model_copy(update={
+                            "decision": final_decision,
+                            "objections": [*initial.objections, *new_objections][:6],
+                            "unresolved_risks": [*initial.unresolved_risks, *new_risks][:6],
+                            "rationale": clarification.rationale if stricter else initial.rationale,
+                            "limitations": clarification.limitations if stricter else initial.limitations,
+                        })
+                        verdicts[role] = (merged, latency if latency is not None else initial_entry[1], None)
+                        updated = True
+                if updated and not blocked:
+                    sealed = [r for r in sealed if r.get("agent") != role]
+                    sealed.append(seal({"agent": role, "state": verdicts[role][0].decision,
+                                        "objections": verdicts[role][0].objections, "evidence": verdicts[role][0].evidence},
+                                       owner=identifier, symbol=symbol, snapshot=snapshot, attempt=identifier + ":clarification"))
+                    votes = {r_name: item[0].decision for r_name, item in verdicts.items() if item[0]}
             store.audit("clarification_completed", {"candidate": identifier, "symbol": symbol,
                                                     "latency_ms": latency, "rationale": clarification.rationale if clarification else error})
         gate = forced = None
@@ -920,17 +1012,23 @@ class Engine:
         consensus = (unanimous({role: item[0] for role, item in verdicts.items()})
                      and sealed_quorum(sealed, symbol, evidence_snapshot(symbol, evidence["evidence"])))
         gated = bool(consensus and gate and gate["verdict"] != "PASS")
-        approved = bool(consensus and gate and gate["verdict"] == "PASS")
-        action = "BUY" if approved else "INCOMPLETE" if self.discovery and len(votes) < len(ROLES) else "HOLD"
+        approved = bool(not prescreen_skip and consensus and gate and gate["verdict"] == "PASS")
+        action = "BUY" if approved else "INCOMPLETE" if self.discovery and not prescreen_skip and len(votes) < len(ROLES) else "HOLD"
         missing = [EVIDENCE_LABELS[key] for key in EVIDENCE_LABELS if key not in available]
         failed = [role for role, (result, _, _) in verdicts.items() if not result]
         objections = [role for role, item in verdicts.items() if item[0] and (item[0].decision != "APPROVE" or item[0].objections)]
-        reason = ("Information compliance hold" if blocked else "Missing " + ", ".join(missing) if missing else
+        reason = ("Information compliance hold" if blocked else
+                  "Cost-feasibility prescreen: net R:R below floor after modeled costs" if early_cost_skip else
+                  "Investor gate insufficient data: quarterly financials missing" if early_missing_financials else
+                  "Missing " + ", ".join(missing) if missing else
                   "Specialist review unavailable: " + ", ".join(failed) if failed else
                   "Approval withheld by " + ", ".join(objections) if objections else
                   "Investor gate: " + "; ".join(gate["reasons"]) if gated else None)
         failure_text = " ".join(error or "" for _, _, error in verdicts.values()).lower()
-        outcome = ("RISK_REJECTED" if blocked else "MISSING_EVIDENCE" if missing else
+        outcome = ("RISK_REJECTED" if blocked else
+                   "COST_INFEASIBLE" if early_cost_skip else
+                   "INVESTOR_GATE_INSUFFICIENT_DATA" if early_missing_financials else
+                   "MISSING_EVIDENCE" if missing else
                    "BUDGET_EXHAUSTED" if failed and ("budget" in failure_text or "reservation" in failure_text) else
                    "ROUTE_INELIGIBLE" if failed and "no eligible model" in failure_text else "PROVIDER_FAILED" if failed else
                    "STRATEGIC_REJECT" if "REJECT" in votes.values() or any(result and result.objections for result, _, _ in verdicts.values()) else
@@ -1050,7 +1148,13 @@ class Engine:
                         record_stage(conn, identifier, "RISK_VALIDATION", execution_quote or tick)
                     sizing_volume = int(min(bar["volume"] for bar in bars[-3:]))
                     instrument = self.market.fee_instrument(symbol, tick) if self.discovery else None
-                    managed = (price * (1 - plan.stop_pct / 100), price * (1 + plan.target_pct / 100))
+                    catalog = getattr(self.market, "catalog", None) if self.market is not None else None
+                    entry = catalog.get(symbol) if isinstance(catalog, dict) else None
+                    raw_tick = entry.get("tick_size") if isinstance(entry, dict) else None
+                    tick_size = normalize_tick_size(raw_tick)[0] if raw_tick is not None else DEFAULT_TICK_SIZE
+                    stop_p = round_to_tick(paise(price * (1 - plan.stop_pct / 100)), tick_size, "down")
+                    target_p = round_to_tick(paise(price * (1 + plan.target_pct / 100)), tick_size, "up")
+                    managed = (stop_p / 100, target_p / 100)
                     fill = await run_in_threadpool(execute, store, symbol, "BUY", None, price, identifier, managed=managed, strategy=horizon,
                                                    issuer=evidence.get("issuer"), session_id=session_id, sizing_volume=sizing_volume, instrument=instrument,
                                                    quote_observed_at=tick.get("trade_time"), execution_book=book)
