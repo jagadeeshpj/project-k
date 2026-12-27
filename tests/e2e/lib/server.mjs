@@ -40,7 +40,8 @@ export async function startServer({ port, db, demo = false, news = false, shortl
   for (const stream of [child.stdout, child.stderr]) stream.on("data", (c) => { logs = (logs + c).slice(-3500); });
   child.on("error", (e) => { failure = e; });
   const url = `http://127.0.0.1:${port}`;
-  const deadline = Date.now() + (shortlist ? 240000 : 30000); // seeding the synthetic universe takes a while
+  // seeding the synthetic universe takes a while; importing backend.app is slow under CPU contention: E2E_START_TIMEOUT_MS overrides
+  const deadline = Date.now() + Math.max(Number(process.env.E2E_START_TIMEOUT_MS) || 90000, shortlist ? 240000 : 0);
   while (Date.now() < deadline) {
     if (failure) throw failure;
     if (child.exitCode !== null) throw new Error("E2E server exited early\n" + logs);
