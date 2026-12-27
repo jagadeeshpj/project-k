@@ -72,7 +72,7 @@ def _row_outcome(row: dict) -> str:
     freshness = row.get("freshness")
     review_state = row.get("review_state")
     reason_low = (row.get("reason") or "").lower()
-    if (freshness in ("UNAVAILABLE", "STALE", "LAST_OBSERVED")
+    if (freshness in ("UNAVAILABLE", "STALE")
             or review_state in ("INCOMPLETE", "UNAVAILABLE")
             or (row.get("technical") is None and any(k in reason_low for k in _MISSING_KEYWORDS))):
         return "INSUFFICIENT_DATA"
@@ -80,6 +80,8 @@ def _row_outcome(row: dict) -> str:
             or review_state in ("REJECTED", "HELD", "FAILED")
             or (not row.get("qualified", True) and row.get("reason"))):
         return "REJECTED"
+    if freshness == "LAST_OBSERVED":
+        return "INSUFFICIENT_DATA"
     return "WATCHLIST"
 
 
@@ -120,6 +122,7 @@ HISTORICAL = """SELECT s.symbol,s.name,s.reason,s.at AS observed_at,CASE WHEN s.
     (SELECT COUNT(*) FROM json_each(f.reports) WHERE value->>'state' IN ('APPROVE','HOLD','REJECT')) AS valid_votes,
     (SELECT COUNT(*) FROM json_each(f.reports) WHERE value->>'state'='APPROVE' AND COALESCE(json_array_length(value->'objections'),0)=0) AS support,
     (SELECT COUNT(*) FROM json_each(f.evidence) WHERE type NOT IN ('null') AND (type<>'array' OR json_array_length(value)>0)) AS evidence_count,
+    (SELECT isec.sector FROM instrument_sectors isec WHERE isec.instrument_key=s.instrument_key) AS sector,
     s.state='RANKED' AS qualified, 'HISTORICAL' AS freshness, NULL AS composite_score
     FROM historical_screen s LEFT JOIN historical_findings f USING(run_id,symbol)
     WHERE s.run_id=? AND s.state<>'QUEUED'"""
@@ -148,7 +151,7 @@ LIVE = """SELECT m.symbol,m.symbol AS name,m.reason, CAST(m.quote->>'trade_time'
     (SELECT COUNT(DISTINCT value->>'agent') FROM json_each(d.reports)
         WHERE value->>'source'<>'Unavailable' AND value->>'verdict'='BUY' AND COALESCE(json_array_length(value->'objections'),0)=0) AS support,
     json_array_length(p.evidence_links) AS evidence_count,
-    (m.reason IS NULL AND m.quote->>'trade_time'>=?) AS qualified,
+    (m.reason IS NULL AND m.quote->>'trade_time'>=?) AS qualified, NULL AS sector,
     CASE WHEN m.quote->>'trade_time'>=? AND (CASE WHEN substr(m.symbol,1,4)='BSE:' THEN ? ELSE ? END) THEN 'LIVE'
          WHEN m.quote IS NOT NULL THEN 'LAST_OBSERVED' ELSE 'UNAVAILABLE' END AS freshness,d.score AS composite_score
     FROM market_observations m LEFT JOIN opportunity_records p ON p.id=(SELECT p2.id FROM opportunity_records p2

@@ -115,3 +115,34 @@ def test_approved_opportunities_require_five_distinct_votes_fresh_validation_and
                          (now, checked, identifier))
     rows = board(store, market, "approved", "", "BOTH", 0, 10)["rows"]
     assert [(row["symbol"], row["stage"]) for row in rows] == [("HIGH", "Paper eligible"), ("LOW", "Paper eligible")]
+
+
+def test_row_outcome_classifies_rejected_before_last_observed_and_preserves_insufficient():
+    from backend.market_board import _row_outcome
+
+    assert _row_outcome({"freshness": "LAST_OBSERVED", "review_state": "REJECTED", "risk_state": "BLOCKED"}) == "REJECTED"
+    assert _row_outcome({"freshness": "LAST_OBSERVED", "review_state": "HELD", "risk_state": "REVIEW_REQUIRED"}) == "REJECTED"
+    assert _row_outcome({"freshness": "LAST_OBSERVED", "review_state": "DISCOVERED", "risk_state": "REVIEW_REQUIRED"}) == "INSUFFICIENT_DATA"
+    assert _row_outcome({"freshness": "LAST_OBSERVED", "review_state": "INCOMPLETE", "risk_state": "BLOCKED"}) == "INSUFFICIENT_DATA"
+    assert _row_outcome({"freshness": "UNAVAILABLE", "review_state": "REJECTED", "risk_state": "BLOCKED"}) == "INSUFFICIENT_DATA"
+
+
+def test_historical_board_includes_stored_sector_only(tmp_path):
+    store = Store(tmp_path / "sector.db")
+    identifier = begin(store, ResearchSettings(mode="historical_screen"))
+    market = UpstoxMarket()
+    now = int(time())
+    with store.connect() as conn:
+        conn.execute("UPDATE research_runs SET calendar=? WHERE id=?", (json.dumps({"NSE": {"reference_date": "2026-12-04"}}), identifier))
+        conn.execute("INSERT INTO instrument_sectors(instrument_key,sector,updated_at) VALUES ('NSE_EQ|1','Information Technology',?)", (now,))
+        conn.execute("INSERT INTO historical_screen VALUES(?,?,?,?,?,?,?,?,?)",
+                     (identifier, "INFY", "NSE_EQ|1", "Infosys", "RANKED", now, 70,
+                      json.dumps({"close": 100, "median_daily_turnover": 5000000, "daily_change_pct": 1.0,
+                                  "return_pct": 10, "trend_distance_pct": 5, "bar_volatility_pct": 1}), None))
+        conn.execute("INSERT INTO historical_screen VALUES(?,?,?,?,?,?,?,?,?)",
+                     (identifier, "NOSEC", "NSE_EQ|2", "No Sector Co", "RANKED", now, 65,
+                      json.dumps({"close": 100, "median_daily_turnover": 5000000, "daily_change_pct": 0.5,
+                                  "return_pct": 5, "trend_distance_pct": 2, "bar_volatility_pct": 1}), None))
+    rows = {r["symbol"]: r for r in board(store, market, "preliminary", "", "BOTH", 0, 10)["rows"]}
+    assert rows["INFY"]["sector"] == "Information Technology"
+    assert rows["NOSEC"]["sector"] is None
