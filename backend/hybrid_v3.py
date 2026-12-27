@@ -7,6 +7,7 @@ Layers cleanly on top of backend/fast_path.py without modifying existing safety 
 - Missing, stale, or contradictory mandatory evidence fails closed.
 """
 
+from collections import Counter
 from dataclasses import dataclass, field
 from enum import Enum
 import math
@@ -144,8 +145,8 @@ def synthesize_hybrid(symbol: str, reports: dict, *,
     dissent = {r: d for r, d in decisions.items() if d in {"HOLD", "REJECT", "CHALLENGE", "BLOCK_RECOMMENDATION"}}
 
     # Correlated-evidence check: flag when >=3 roles cite identical single evidence key
-    cited_sets = [tuple(sorted(reports[r].get("evidence") or ())) for r in required_roles if r in reports and reports[r].get("evidence")]
-    correlated = bool(cited_sets and max(cited_sets.count(cs) for cs in set(cited_sets)) >= 3 and len(cited_sets[0]) == 1)
+    cited_sets = [tuple(sorted(set(reports[r].get("evidence") or ()))) for r in required_roles if r in reports and reports[r].get("evidence")]
+    correlated = any(len(cs) == 1 and count >= 3 for cs, count in Counter(cited_sets).items())
 
     cr = reports.get("Critical Review") or {}
     cr_blocked = cr.get("decision") in {"REJECT", "BLOCK_RECOMMENDATION"} or bool(cr.get("unresolved_risks"))

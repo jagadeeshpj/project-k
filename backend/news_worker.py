@@ -3,8 +3,11 @@
 No network here: `fetch(url, headers) -> (status, headers, body)` is injected. Nothing in this module places an order;
 re-evaluation only queues a research review through the existing research queue.
 """
+import inspect
 import re
 from types import SimpleNamespace
+
+import httpx2
 
 from backend import news_risk, news_sources, news_store, tracking
 from backend.activity import publish
@@ -26,11 +29,64 @@ MATERIAL = frozenset({"contracts", "expansion", "acquisition", "results", "earni
 _HTTP = re.compile(r"HTTP (\d{3})")
 
 
+def _is_default_download(download):
+    return (getattr(download, "__module__", None) == "backend.intelligence_sources"
+            and getattr(download, "__name__", None) == "download")
+
+
+def _conditional_get(url, headers):
+    req_headers = {"User-Agent": "NexusPro public corporate intelligence",
+                   "Accept": "application/rss+xml, application/xml, application/json",
+                   **headers}
+    with httpx2.Client(timeout=7, trust_env=False, follow_redirects=False) as client:
+        with client.stream("GET", url, headers=req_headers) as response:
+            reply = {k.lower(): v for k, v in response.headers.items()
+                     if k.lower() in ("etag", "last-modified", "retry-after")}
+            if response.status_code != 200:
+                return response.status_code, reply, b""
+            buffer = bytearray()
+            for chunk in response.iter_bytes():
+                buffer.extend(chunk)
+                if len(buffer) > 4_000_000:
+                    raise ValueError("Public response exceeded the local size limit")
+    return 200, reply, bytes(buffer)
+
+
 def bytes_fetch(download):
-    """Adapt intelligence_sources.download(url) -> bytes to the (status, headers, body) shape. Conditional headers are dropped."""
+    """Adapt download(url[, headers]) -> bytes (or (status, headers, body)) to (status, headers, body).
+
+    Forwards conditional headers (If-None-Match / If-Modified-Since) when supported (including via httpx2
+    for the default intelligence_sources.download helper) and returns HTTP 304 cleanly as (304, headers, b"").
+    """
+    try:
+        params = list(inspect.signature(download).parameters.values())
+    except (TypeError, ValueError):
+        params = []
+    has_varargs = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in params)
+    has_pos_second = (len(params) >= 2 and params[1].kind in (
+        inspect.Parameter.POSITIONAL_ONLY,
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+    ) and params[1].name != "contact")
+    has_kw_headers = any(
+        p.name == "headers" and p.kind == inspect.Parameter.KEYWORD_ONLY for p in params
+    )
+    default_dl = _is_default_download(download)
+
     def fetch(url, headers):
+        req_headers = {k: v for k, v in (headers or {}).items() if v}
         try:
-            return 200, {}, download(url)
+            if default_dl:
+                return _conditional_get(url, req_headers)
+            if has_kw_headers:
+                result = download(url, headers=req_headers)
+            elif has_pos_second or has_varargs:
+                result = download(url, req_headers)
+            else:
+                result = download(url)
+            if isinstance(result, tuple) and len(result) == 3:
+                status, reply, body = result
+                return int(status), dict(reply or {}), body if body is not None else b""
+            return 200, {}, result
         except MarketError as error:
             found = _HTTP.search(str(error))
             return (int(found.group(1)) if found else 599), {}, b""
@@ -218,9 +274,18 @@ def review_cycle(store, fetch, now, *, market=None):
     pages, down = {}, []
     for key in keys:
         spec = news_sources.SOURCES[key]
-        url = news_sources.feed_state(store, key)["url"] or spec.candidate_url
+        state = news_sources.feed_state(store, key)
+        url = state["url"] or spec.candidate_url
+        req_headers = {}
+        if state.get("etag"):
+            req_headers["If-None-Match"] = state["etag"]
+        if state.get("last_modified"):
+            req_headers["If-Modified-Since"] = state["last_modified"]
         try:
-            code, _, body = fetch(url, {})
+            code, _, body = fetch(url, req_headers)
+            if code == 304:
+                pages[key] = []
+                continue
             if code != 200:
                 raise ValueError(code)
             pages[key] = news_sources.parse_rss(body, spec)
