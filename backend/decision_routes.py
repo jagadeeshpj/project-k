@@ -78,8 +78,20 @@ def decision_router(current_store):
                 continue
             if len(out) >= limit:
                 continue
-            item["reports"] = [{"agent": label(r.get("agent")), "verdict": label(r.get("verdict")), "rationale": redacted(r.get("rationale")),
-                                "gate": r.get("gate")} for r in json.loads(row["reports"]) if isinstance(r, dict)]
+            reports = []
+            for r in json.loads(row["reports"]):
+                if not isinstance(r, dict):
+                    continue
+                entry = {"agent": label(r.get("agent")), "verdict": label(r.get("verdict")), "rationale": redacted(r.get("rationale")),
+                         "gate": r.get("gate")}
+                for field in ("source", "model"):
+                    if r.get(field) is not None:
+                        entry[field] = label(r.get(field))
+                for field in ("objections", "objections_checked", "unresolved_risks"):
+                    if isinstance(r.get(field), list):
+                        entry[field] = [redacted(v) if isinstance(v, str) else v for v in r[field]]
+                reports.append(entry)
+            item["reports"] = reports
             out.append(item)
         response.headers["X-Legacy-Excluded-Count"] = str(legacy_excluded_count)
         return out
