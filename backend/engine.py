@@ -26,7 +26,7 @@ from backend.investor_gate import FlagReview, evaluate_gate, forced_override, lo
 from backend.investment import financial_series, ratio_values
 from backend.investor_analysis import earnings_view, investor_summary, ownership_view, red_flags, tag_news
 from backend.market_intelligence import collect, validate_candidate
-from backend.upstox import INDEX_KEYS, MarketError, load_settings
+from backend.upstox import DEFAULT_TICK_SIZE, INDEX_KEYS, MarketError, load_settings, normalize_tick_size, round_to_tick
 from backend.intelligence import (SUSPECT, canonical_symbol, claim_research, events as intelligence_events,
                                   held as intelligence_hold, preferences as intel_settings, public_url, research_evidence, set_hold)
 from backend.lifecycle import (IST, active_session, cached, checkpoint, claim, day_key, digest, enqueue, entry_cutoff, expire_claim, held_ai_calls, memories,
@@ -1086,7 +1086,13 @@ class Engine:
                         record_stage(conn, identifier, "RISK_VALIDATION", execution_quote or tick)
                     sizing_volume = int(min(bar["volume"] for bar in bars[-3:]))
                     instrument = self.market.fee_instrument(symbol, tick) if self.discovery else None
-                    managed = (price * (1 - plan.stop_pct / 100), price * (1 + plan.target_pct / 100))
+                    catalog = getattr(self.market, "catalog", None) if self.market is not None else None
+                    entry = catalog.get(symbol) if isinstance(catalog, dict) else None
+                    raw_tick = entry.get("tick_size") if isinstance(entry, dict) else None
+                    tick_size = normalize_tick_size(raw_tick)[0] if raw_tick is not None else DEFAULT_TICK_SIZE
+                    stop_p = round_to_tick(paise(price * (1 - plan.stop_pct / 100)), tick_size, "down")
+                    target_p = round_to_tick(paise(price * (1 + plan.target_pct / 100)), tick_size, "up")
+                    managed = (stop_p / 100, target_p / 100)
                     fill = await run_in_threadpool(execute, store, symbol, "BUY", None, price, identifier, managed=managed, strategy=horizon,
                                                    issuer=evidence.get("issuer"), session_id=session_id, sizing_volume=sizing_volume, instrument=instrument,
                                                    quote_observed_at=tick.get("trade_time"), execution_book=book)

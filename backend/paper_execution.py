@@ -33,7 +33,7 @@ from backend.core import (
     paper_order_terms,
 )
 from backend.lifecycle import active as open_session, day_key, paise, reconcile, round_div
-from backend.upstox import STALE_SECONDS
+from backend.upstox import DEFAULT_TICK_SIZE, STALE_SECONDS, normalize_tick_size, validate_price_tick
 from backend.upstox_routes import localhost_settings
 
 OrderType = Literal["MARKET", "LIMIT", "STOP_LOSS", "TARGET"]
@@ -413,7 +413,17 @@ def evaluate_quote_execution(
             "quote_time": trade_time, "data_source": source}
 
 
-def _validate_req_prices(req: PaperOrderRequest) -> tuple[int | None, int | None, int | None, int | None]:
+def _symbol_tick_size(market, symbol: str) -> float:
+    catalog = getattr(market, "catalog", None) if market is not None else None
+    entry = catalog.get(symbol) if isinstance(catalog, dict) else None
+    raw = entry.get("tick_size") if isinstance(entry, dict) else None
+    if raw is None:
+        return DEFAULT_TICK_SIZE
+    tick_val, _ = normalize_tick_size(raw)
+    return tick_val
+
+
+def _validate_req_prices(req: PaperOrderRequest, *, tick_size: float | None = None) -> tuple[int | None, int | None, int | None, int | None]:
     lim_p = paise(req.limit_price) if req.limit_price is not None else None
     trg_p = paise(req.trigger_price) if req.trigger_price is not None else None
     stp_p = paise(req.stop_price) if req.stop_price is not None else None
@@ -424,6 +434,13 @@ def _validate_req_prices(req: PaperOrderRequest) -> tuple[int | None, int | None
         raise ValueError(f"{req.order_type} orders require a positive trigger_price")
     if stp_p is not None and tgt_p is not None and stp_p >= tgt_p:
         raise ValueError("Stop-loss price must be below target price")
+    if tick_size is not None:
+        for label_name, val in (("limit_price", lim_p), ("trigger_price", trg_p),
+                                ("stop_price", stp_p), ("target_price", tgt_p)):
+            if val is not None:
+                ok, err = validate_price_tick(val, tick_size)
+                if not ok:
+                    raise ValueError(f"Invalid {label_name}: {err}")
     return lim_p, trg_p, stp_p, tgt_p
 
 
@@ -478,7 +495,8 @@ def _extract_microstructure(tick: dict | None, segment_status: str | None, now: 
 def preview_paper_order(store, market, req: PaperOrderRequest, *, fixture: bool = False, now: float | None = None) -> dict:
     now = time() if now is None else now
     symbol = req.symbol.strip().upper()
-    lim_p, trg_p, stp_p, tgt_p = _validate_req_prices(req)
+    tick_size = _symbol_tick_size(market, symbol)
+    lim_p, trg_p, stp_p, tgt_p = _validate_req_prices(req, tick_size=tick_size)
     tick, seg_status, auth_err, holiday = _market_quote(market, symbol, fixture=fixture, now=now)
     ev = evaluate_quote_execution(
         side=req.side, order_type=req.order_type, remaining_qty=req.quantity,
@@ -631,7 +649,8 @@ def submit_paper_order(
     now_int = int(now)
     symbol = req.symbol.strip().upper()
     order_id = (req.request_id or str(uuid4())).strip()
-    lim_p, trg_p, stp_p, tgt_p = _validate_req_prices(req)
+    tick_size = _symbol_tick_size(market, symbol)
+    lim_p, trg_p, stp_p, tgt_p = _validate_req_prices(req, tick_size=tick_size)
 
     # Check idempotency before touching market or ledger
     with store.connect() as conn:

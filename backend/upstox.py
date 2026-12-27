@@ -8,6 +8,7 @@ from concurrent.futures import Future
 from contextlib import nullcontext
 import ctypes
 from datetime import UTC, date, datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from email.utils import parsedate_to_datetime
 from functools import partial
 import gzip
@@ -51,6 +52,108 @@ CHART_PERIODS = {"5D": (12, None), "1M": (31, "1d"), "3M": (92, "1d"), "6M": (18
 EQUITY_SERIES = {"NSE": {"EQ", "BE", "BZ", "SM", "ST"},
                  "BSE": {"EQ", "A", "B", "X", "XT", "T", "M", "MT", "MS", "Z", "ZP", "P", "TS"}}
 REGULAR_SERIES = {"NSE": {"EQ"}, "BSE": {"EQ", "A", "B", "X"}}
+DEFAULT_TICK_SIZE = 0.05
+DEFAULT_TICK_PAISE = 5
+_MAX_TICK_PAISE = 10_000  # ₹100.00 upper sanity bound for cash-equity ticks
+
+
+def _tick_to_paise(tick_size: float | int | Decimal = DEFAULT_TICK_SIZE) -> int:
+    """Convert a rupee tick size (e.g. 0.05, 0.01, 0.10, 1.0) to exact integer paise."""
+    if isinstance(tick_size, bool):
+        raise ValueError("tick_size must be a positive number")
+    try:
+        dec = Decimal(str(tick_size))
+    except (InvalidOperation, ValueError, TypeError):
+        raise ValueError(f"Invalid tick_size: {tick_size!r}") from None
+    if not dec.is_finite() or dec <= 0:
+        raise ValueError(f"tick_size must be positive and finite, got {tick_size!r}")
+    paise_dec = dec * 100
+    if paise_dec != paise_dec.to_integral_value():
+        raise ValueError(f"tick_size must align to whole paise, got {tick_size!r}")
+    paise_val = int(paise_dec)
+    if paise_val <= 0:
+        raise ValueError(f"tick_size must be at least 0.01, got {tick_size!r}")
+    return paise_val
+
+
+def _format_paise(price_paise: int) -> str:
+    return f"{price_paise // 100}.{price_paise % 100:02d}"
+
+
+def normalize_tick_size(raw) -> tuple[float, bool]:
+    """Normalize an instrument master tick_size value to rupees.
+
+    Upstox BOD JSON masters encode tick_size in paise (e.g. 5.0 for ₹0.05, 1.0 for ₹0.01),
+    while pre-normalized rows may pass rupees directly (e.g. 0.05, 0.01).
+    Returns ``(tick_size_rupees, tick_size_defaulted)``.
+    """
+    if raw is None or isinstance(raw, bool):
+        return DEFAULT_TICK_SIZE, True
+    try:
+        dec = Decimal(str(raw).strip()) if isinstance(raw, str) else Decimal(str(raw))
+    except (InvalidOperation, ValueError, TypeError):
+        return DEFAULT_TICK_SIZE, True
+    if not dec.is_finite() or dec <= 0:
+        return DEFAULT_TICK_SIZE, True
+    if dec < 1:
+        paise_dec = dec * 100
+        if paise_dec != paise_dec.to_integral_value():
+            return DEFAULT_TICK_SIZE, True
+        tick_paise = int(paise_dec)
+    else:
+        if dec != dec.to_integral_value():
+            return DEFAULT_TICK_SIZE, True
+        tick_paise = int(dec)
+    if not (1 <= tick_paise <= _MAX_TICK_PAISE):
+        return DEFAULT_TICK_SIZE, True
+    return float(Decimal(tick_paise) / Decimal(100)), False
+
+
+def validate_price_tick(price_paise: int, tick_size: float = DEFAULT_TICK_SIZE) -> tuple[bool, str | None]:
+    """Validate that an integer-paise price is a positive multiple of ``tick_size`` (rupees)."""
+    if isinstance(price_paise, bool) or not isinstance(price_paise, int):
+        return False, "Price must be an integer amount in paise"
+    if price_paise <= 0:
+        return False, "Price must be positive"
+    try:
+        tick_paise = _tick_to_paise(tick_size)
+    except ValueError as exc:
+        return False, str(exc)
+    rem = price_paise % tick_paise
+    if rem != 0:
+        down = price_paise - rem
+        up = down + tick_paise
+        return (
+            False,
+            f"Price ₹{_format_paise(price_paise)} is not a multiple of tick size "
+            f"₹{_format_paise(tick_paise)} (nearest valid: ₹{_format_paise(down)} or ₹{_format_paise(up)})",
+        )
+    return True, None
+
+
+def round_to_tick(price_paise: int, tick_size: float = DEFAULT_TICK_SIZE, direction: str = "nearest") -> int:
+    """Round an integer-paise price to the tick grid using pure integer arithmetic.
+
+    ``direction``: ``"down"`` (floor, e.g. long stop), ``"up"`` (ceil, e.g. target),
+    or ``"nearest"`` (half-up). Always returns ``int`` paise.
+    """
+    if isinstance(price_paise, bool) or not isinstance(price_paise, int):
+        raise ValueError("price_paise must be an integer")
+    if price_paise < 0:
+        raise ValueError("price_paise must be non-negative")
+    tick_paise = _tick_to_paise(tick_size)
+    if direction not in ("down", "up", "nearest"):
+        raise ValueError(f"Unsupported rounding direction: {direction!r}")
+    rem = price_paise % tick_paise
+    if rem == 0:
+        return price_paise
+    if direction == "down":
+        return price_paise - rem
+    if direction == "up":
+        return price_paise + (tick_paise - rem)
+    return price_paise + (tick_paise - rem) if rem * 2 >= tick_paise else price_paise - rem
+
+
 READ_LIMITS = ((1, 50, 40), (60, 500, 400), (1800, 2000, 1600))
 # Published free Standard limits. Local configuration may only reduce these ceilings.
 FULL_QUOTES_PATH = "/v3/market-quote/quotes"
@@ -511,7 +614,13 @@ class UpstoxMarket:
                         and identity(row) not in suspended_keys
                         and str(row.get("security_status", row.get("status", ""))).upper() not in {"SUSPENDED", "DELISTED", "INACTIVE"}):
                     local = symbol if exchange == "NSE" else "BSE:" + symbol
-                    normalized = {**row, "autonomous_eligible": series in REGULAR_SERIES[exchange] and row.get("lot_size", 1) == 1}
+                    tick_size, tick_size_defaulted = normalize_tick_size(row.get("tick_size"))
+                    normalized = {
+                        **row,
+                        "tick_size": tick_size,
+                        "tick_size_defaulted": tick_size_defaulted,
+                        "autonomous_eligible": series in REGULAR_SERIES[exchange] and row.get("lot_size", 1) == 1,
+                    }
                     older = seen_keys.get(key)
                     if older and candidates[older]["autonomous_eligible"]:
                         continue
