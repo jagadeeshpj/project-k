@@ -302,7 +302,7 @@ def test_12_ai_timeout_never_approves(tmp_path):
 
     eng = Engine(UpstoxMarket(), SlowProviders())
     ev = {"symbol": "INFY", "evidence": {"market": {"source": "fixture"}}}
-    parsed, _latency, err = asyncio.run(eng.review(store, "Momentum", "openai", ev, timeout=0.05))
+    parsed, _latency, err = asyncio.run(eng.review(store, "Momentum", "ollama", ev, timeout=0.05))
     assert parsed is None and err == "Agent deadline elapsed"
 
 

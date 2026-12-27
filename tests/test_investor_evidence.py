@@ -121,7 +121,7 @@ def test_fundamental_role_sees_ownership(tmp_path, monkeypatch):
             seen["prompt"] = prompt
             return json.dumps({"decision": "HOLD", "evidence": ["fundamental"], "rationale": "r", "limitations": "l", "objections": []})
     engine.providers = Models()
-    asyncio.run(engine.review(store, "Fundamental Research", "openai", evidence, 5))
+    asyncio.run(engine.review(store, "Fundamental Research", "ollama", evidence, 5))
     assert seen["keys"] == {"fundamental", "ownership"}
     assert "same quarter a year earlier" in seen["prompt"] and "Never call a stock cheap" in seen["prompt"]
 
@@ -134,7 +134,7 @@ def test_approve_citing_only_ownership_rejected(tmp_path, monkeypatch):
         async def complete(self, *_a, **_k):
             return json.dumps({"decision": "APPROVE", "evidence": ["ownership"], "rationale": "r", "limitations": "l", "objections": []})
     engine.providers = Models()
-    report, _, error = asyncio.run(engine.review(store, "Fundamental Research", "openai", evidence, 5))
+    report, _, error = asyncio.run(engine.review(store, "Fundamental Research", "ollama", evidence, 5))
     assert report is None and "evidence" in error.lower()
 
 

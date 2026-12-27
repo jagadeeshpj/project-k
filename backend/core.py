@@ -445,7 +445,7 @@ class RiskEngine:
 
             reserved_qty = pending_sell_reserved_qty(conn, symbol, except_id=exempt_pending_id) if not protective else 0
             if not position or position["quantity"] - reserved_qty < quantity:
-                return False, "Cannot sell more than available held quantity"
+                return False, "Cannot sell more than held (available after pending reservations)"
         return True, "Approved"
 
 

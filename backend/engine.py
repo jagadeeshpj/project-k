@@ -718,10 +718,11 @@ class Engine:
                 ret_pct = computed["return_pct"]
                 trend_state = "UP" if ret_pct > 0.1 else "DOWN" if ret_pct < -0.1 else "FLAT"
                 tot_vol = sum(max(0.0, float(bar.get("volume") or 0.0)) for bar in complete)
+                has_ohlc = all("high" in bar and "low" in bar and "close" in bar for bar in complete)
                 vwap_val = (
                     sum(((float(bar["high"]) + float(bar["low"]) + float(bar["close"])) / 3.0) * float(bar.get("volume") or 0.0)
                         for bar in complete) / tot_vol
-                    if tot_vol > 0 else None
+                    if has_ohlc and tot_vol > 0 else None
                 )
                 last_close = float(closes[-1])
                 vwap_side = (
@@ -729,10 +730,11 @@ class Engine:
                     if vwap_val and vwap_val > 0 else None
                 )
                 trs = []
-                for prev_b, cur_b in zip(complete[:-1], complete[1:]):
-                    pc = float(prev_b["close"])
-                    trs.append(max(float(cur_b["high"]) - float(cur_b["low"]),
-                                   abs(float(cur_b["high"]) - pc), abs(float(cur_b["low"]) - pc)))
+                if has_ohlc:
+                    for prev_b, cur_b in zip(complete[:-1], complete[1:]):
+                        pc = float(prev_b["close"])
+                        trs.append(max(float(cur_b["high"]) - float(cur_b["low"]),
+                                       abs(float(cur_b["high"]) - pc), abs(float(cur_b["low"]) - pc)))
                 atr_pct = round(fmean(trs) / last_close * 100.0, 4) if trs and last_close > 0 else None
                 computed["deterministic_metrics"] = {
                     "trend_state": trend_state,
@@ -906,10 +908,10 @@ class Engine:
                 cost_feas = None
         early_cost_skip = bool(not blocked and config.cost_feasibility_prescreen and cost_feas is not None and not cost_feas["feasible"])
         early_missing_financials = False
-        if not blocked and not early_cost_skip and "investor_analysis" in evidence:
+        if not blocked and not early_cost_skip and available and "investor_analysis" in evidence:
             ia = evidence.get("investor_analysis")
             earnings_blk = ia.get("earnings") if isinstance(ia, dict) else None
-            if not isinstance(earnings_blk, dict) or earnings_blk.get("data_state") == "MISSING":
+            if isinstance(earnings_blk, dict) and earnings_blk.get("data_state") == "MISSING":
                 early_missing_financials = True
         prescreen_skip = early_cost_skip or early_missing_financials
         if not blocked and not prescreen_skip:
