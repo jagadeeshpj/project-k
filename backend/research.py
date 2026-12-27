@@ -1245,36 +1245,16 @@ def research_router(service, current_store, *, on_exchange_change=None):
 
     @router.put("/exchange")
     def set_exchange(request: Request, exchange: Literal["BOTH", "NSE", "BSE"] = "BOTH"):
-        from backend.discovery_policy import policy_for
+        from backend.discovery_policy import set_active_exchange
         localhost_settings(request)
         store = current_store()
-        with store.connect() as conn:
-            conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES ('exchange_focus',?)", (exchange,))
-            policy = policy_for(conn)
-            if policy.exchange != exchange:
-                conn.execute(
-                    "INSERT OR REPLACE INTO settings(key,value) VALUES ('market_discovery_policy',?)",
-                    (policy.model_copy(update={"exchange": exchange}).model_dump_json(),),
-                )
-            up_row = conn.execute("SELECT value FROM settings WHERE key='upstox_market'").fetchone()
-            if up_row:
-                import json as _json
-                try:
-                    up_cfg = _json.loads(up_row[0])
-                    if isinstance(up_cfg, dict) and up_cfg.get("exchange") != exchange:
-                        up_cfg["exchange"] = exchange
-                        conn.execute(
-                            "INSERT OR REPLACE INTO settings(key,value) VALUES ('upstox_market',?)",
-                            (_json.dumps(up_cfg),),
-                        )
-                except ValueError:
-                    pass
+        normalized = set_active_exchange(store, exchange, actor="user", source="research_exchange")
         if on_exchange_change is not None:
             try:
-                on_exchange_change(exchange)
-            except Exception:
-                pass
-        return {"exchange": exchange}
+                on_exchange_change(normalized)
+            except Exception as exc:  # noqa: BLE001 - exchange-change notification is advisory
+                log.warning("on_exchange_change callback failed for %s: %s", normalized, exc)
+        return {"exchange": normalized}
 
     @router.get("/sessions")
     def status(request: Request, id: str | None = Query(None, max_length=36), exchange: Literal["BOTH", "NSE", "BSE"] = "BOTH"):
