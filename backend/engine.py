@@ -5,6 +5,7 @@ from collections import deque
 from datetime import UTC, datetime
 import json
 import logging
+import os
 import sqlite3
 from math import ceil
 from time import monotonic, time
@@ -319,6 +320,17 @@ class Engine:
         self.queue = deque(maxlen=5)
         self.review_lock = asyncio.Lock()
         self.review_job = None
+        self.review_jobs: set[asyncio.Task] = set()
+        self._active_symbols: set[str] = set()
+        self._symbol_locks: dict[str, asyncio.Lock] = {}
+        self.max_concurrent_reviews = max(1, min(8, int(os.environ.get("NEXUS_MAX_CONCURRENT_REVIEWS", "4"))))
+        self._review_sem = asyncio.Semaphore(self.max_concurrent_reviews)
+        self.scheduler_wake = asyncio.Event()
+        self.protection_wake = asyncio.Event()
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self.fast_path = None
+        self.protection_wake_count = 0
+        self.concurrent_reviews_peak = 0
         self.scheduler_heartbeat = None
         self.protection_waiting = ()
         self.evidence_failures = 0
@@ -331,6 +343,35 @@ class Engine:
         self._synthesize_hybrid = synthesize_hybrid
         from backend.split_key_router import SplitKeyRoleRouter
         self.split_key_router = SplitKeyRoleRouter()
+
+    def wake_protection(self) -> None:
+        self.protection_wake_count += 1
+        loop = self._loop
+        if loop is not None and loop.is_running():
+            try:
+                running = asyncio.get_running_loop()
+            except RuntimeError:
+                running = None
+            if running is loop:
+                self.protection_wake.set()
+            else:
+                loop.call_soon_threadsafe(self.protection_wake.set)
+        else:
+            self.protection_wake.set()
+
+    def wake_scheduler(self) -> None:
+        loop = self._loop
+        if loop is not None and loop.is_running():
+            try:
+                running = asyncio.get_running_loop()
+            except RuntimeError:
+                running = None
+            if running is loop:
+                self.scheduler_wake.set()
+            else:
+                loop.call_soon_threadsafe(self.scheduler_wake.set)
+        else:
+            self.scheduler_wake.set()
 
     def main_brain_route(self, store=None):
         return self.split_key_router.select_route("MAIN_BRAIN", store)
@@ -408,7 +449,10 @@ class Engine:
                 "queue": pending,
                 "market": self.market.connection, "roles": list(ROLES), "monitored": monitored,
                 "fresh": sum(row["source"] == "LIVE" for symbol, row in quotes.items() if symbol not in INDEX_KEYS),
-                "managed_positions": managed}
+                "managed_positions": managed,
+                "concurrent_reviews": len(self.review_jobs),
+                "concurrent_reviews_peak": self.concurrent_reviews_peak,
+                "protection_wake_count": self.protection_wake_count}
 
     async def review(self, store, role, provider, evidence, timeout, model=None, session_id=None, work=None, research_id=None):
         started = monotonic()
@@ -417,13 +461,13 @@ class Engine:
         self.active_since[key] = time()
         try:
             # Deterministic fast-path toggle: NEXUS_LLM_ENABLED=false or EngineConfig(llm_enabled=False)
-            import os
             env_flag = os.environ.get("NEXUS_LLM_ENABLED")
             llm_on = (env_flag.strip().lower() not in {"0", "false", "no"}) if env_flag is not None else engine_config(store).llm_enabled
             if not llm_on:
                 from backend.fast_path import deterministic_five_review
                 det_ev = evidence.get("evidence") or {}
-                det = deterministic_five_review(evidence.get("symbol", ""), det_ev)
+                snap_ver = evidence_snapshot(evidence.get("symbol", ""), det_ev)
+                det = deterministic_five_review(evidence.get("symbol", ""), det_ev, cache=self.hybrid_cache, data_version=snap_ver)
                 rep = det["reports"].get(role) or {"decision": "INCOMPLETE", "reason": "No deterministic output"}
                 dec = rep["decision"]
                 if dec == "INCOMPLETE":
@@ -501,6 +545,20 @@ class Engine:
                 seen["visible"] = visible
                 return parsed
 
+            hybrid_mode = os.environ.get("AI_EXECUTION_MODE", "").strip().upper() == "HYBRID"
+            ai_cache_key = None
+            if hybrid_mode and not (bundle.get("contradictions")):
+                snap_ver = evidence_snapshot(evidence.get("symbol", ""), evidence.get("evidence") or {})
+                ai_cache_key = (evidence.get("symbol", ""), "ai_role_verdict", role, snap_ver, "v1", "v1", "default")
+                cached_hit = self.hybrid_cache.get(ai_cache_key)
+                if cached_hit is not None:
+                    cached_parsed, cached_vis, cached_route = cached_hit.value
+                    if critical and cached_vis is not None:
+                        self.visible[key] = set(cached_vis)
+                    if self.router and cached_route:
+                        self.router.assignments[role] = dict(cached_route)
+                    return cached_parsed, round((monotonic() - started) * 1000), None
+
             if self.router and (session_id or research_id):
                 from backend.external_evidence import cloud_bundle, research_backup_bundle
                 preferred = model or config_for(store, provider).model
@@ -549,6 +607,15 @@ class Engine:
                     parsed = validate(await self.providers.complete(store, provider, prompt, bundle, 400, model, **options))
             if critical:
                 self.visible[key] = set(seen["visible"])  # the evidence keys the model actually received
+            if ai_cache_key is not None:
+                route_meta = dict(self.router.assignments.get(role, {})) if self.router else None
+                self.hybrid_cache.put(
+                    ai_cache_key,
+                    (parsed, set(seen["visible"]) if critical else None, route_meta),
+                    ttl_seconds=120.0,
+                    source="cached_ai",
+                    data_version=ai_cache_key[3],
+                )
             return parsed, round((monotonic() - started) * 1000), None
         except (ProviderError, ValidationError, TimeoutError) as error:
             message = str(error) if isinstance(error, ProviderError) else (
@@ -738,12 +805,19 @@ class Engine:
         return {"symbol": symbol, "issuer": isin, "evidence": refs, "issues": issues, "investor_analysis": analysis}
 
     async def candidate(self, store, config, row, identifier, *, allow_entry=True, session_id=None):
-        async with self.review_lock:
-            try:
-                return await self.evaluate_candidate(store, config, row, identifier, allow_entry=allow_entry, session_id=session_id)
-            finally:
-                self.active.pop("Main Brain", None)
-                self.active_since.pop("Main Brain", None)
+        symbol = row["symbol"]
+        sym_lock = self._symbol_locks.setdefault(symbol, asyncio.Lock())
+        async with sym_lock:
+            async with self._review_sem:
+                self._active_symbols.add(symbol)
+                if len(self._active_symbols) > self.concurrent_reviews_peak:
+                    self.concurrent_reviews_peak = len(self._active_symbols)
+                try:
+                    return await self.evaluate_candidate(store, config, row, identifier, allow_entry=allow_entry, session_id=session_id)
+                finally:
+                    self._active_symbols.discard(symbol)
+                    self.active.pop("Main Brain", None)
+                    self.active_since.pop("Main Brain", None)
 
     async def evaluate_candidate(self, store, config, row, identifier, *, allow_entry, session_id):
         symbol = row["symbol"]
@@ -786,8 +860,8 @@ class Engine:
             ready_roles = [role for role, source in REQUIRED_EVIDENCE.items() if source in available]
             with store.connect() as conn:
                 candidate_details(conn, identifier, required_ai_roles=ready_roles)
-            for role in ready_roles:
-                store.audit("agent_review_requested", {"candidate": identifier, "symbol": symbol, "agent": role})
+                for role in ready_roles:
+                    store.audit("agent_review_requested", {"candidate": identifier, "symbol": symbol, "agent": role}, conn)
             reports = await asyncio.gather(*(self.review(store, role, config.agent_providers.get(role, config.provider),
                                                          evidence, config.timeout, config.agent_models.get(role), session_id,
                                                          identifier) for role in ready_roles))
@@ -819,6 +893,7 @@ class Engine:
             gate, forced = gate_check(store, evidence, critical, visible)
         main_brain_started = monotonic()
         summary = []
+        deferred_audits = []
         for role in ROLES:
             source = REQUIRED_EVIDENCE[role]
             absent = evidence.get("issues", {}).get(source, f"Missing {EVIDENCE_LABELS[source]}")
@@ -837,10 +912,10 @@ class Engine:
                 if forced:
                     summary[-1]["forced_decision"] = forced["forced_decision"]
             if role in verdicts:
-                store.audit("agent_review_completed" if report else "agent_review_failed", {"candidate": identifier, "symbol": symbol, "agent": role,
+                deferred_audits.append(("agent_review_completed" if report else "agent_review_failed", {"candidate": identifier, "symbol": symbol, "agent": role,
                                                    "vote": summary[-1]["verdict"], "latency_ms": latency,
                                                    "reason": error, "provider": route.get("provider"), "model": route.get("model"),
-                                                   "evidence": report.evidence if report else []})
+                                                   "evidence": report.evidence if report else []}))
         # Five distinct sealed reports on the evidence as it stands now; a changed snapshot leaves none current.
         consensus = (unanimous({role: item[0] for role, item in verdicts.items()})
                      and sealed_quorum(sealed, symbol, evidence_snapshot(symbol, evidence["evidence"])))
@@ -892,6 +967,8 @@ class Engine:
             remember(conn, session_id, payload["id"], symbol, "Main Brain",
                      f"{payload['action']} after {len(votes)} valid responses; " + ("compliance hold" if blocked else "fresh approval required for a new entry"),
                      payload["action"], version)
+            for ev_name, ev_detail in deferred_audits:
+                store.audit(ev_name, ev_detail, conn)
             store.audit("consensus_completed", {"candidate": identifier, "symbol": symbol, "decision": payload["action"],
                                                 "decision_id": payload["id"], "valid_responses": len(votes), "reason": reason}, conn)
         horizon = row.get("strategy", "intraday")
@@ -977,6 +1054,11 @@ class Engine:
                     fill = await run_in_threadpool(execute, store, symbol, "BUY", None, price, identifier, managed=managed, strategy=horizon,
                                                    issuer=evidence.get("issuer"), session_id=session_id, sizing_volume=sizing_volume, instrument=instrument,
                                                    quote_observed_at=tick.get("trade_time"), execution_book=book)
+                    if self.fast_path is not None:
+                        try:
+                            self.fast_path.sync_protected_positions(store)
+                        except Exception:
+                            pass
                     store.audit("autonomous_paper_entry", {"candidate": identifier, "symbol": symbol, "order": fill["id"]})
                     with store.connect() as conn:
                         candidate_details(conn, identifier, reason_code="PAPER_ORDER")
@@ -1077,10 +1159,11 @@ class Engine:
         try:
             await self.schedule(store, shutdown)
         finally:
-            pending = [task for task in (self.review_job, self.news_warmup) if task]
+            pending = [task for task in (*self.review_jobs, self.review_job, self.news_warmup) if task]
             for task in pending:
                 task.cancel()
             await asyncio.gather(*pending, return_exceptions=True)
+            self.review_jobs.clear()
             self.review_job = self.news_warmup = None
 
     async def run_claimed(self, store, config, task, session_id):
@@ -1092,7 +1175,7 @@ class Engine:
             async with asyncio.timeout(max(0, task["expires"] - time())):
                 evaluation = asyncio.create_task(self.candidate(store, config, row, task["id"],
                                                 allow_entry=not row.get("public_event"), session_id=session_id))
-                while self.discovery and not (await asyncio.wait((evaluation,), timeout=.5))[0]:
+                while self.discovery and not (await asyncio.wait((evaluation,), timeout=.1))[0]:
                     session = active_session(store)
                     if not session or session["id"] != session_id or session["state"] != "ACTIVE" or time() >= entry_cutoff(session):
                         expire_claim(store, task, "Trading authorization closed during research")
@@ -1117,6 +1200,7 @@ class Engine:
                 await asyncio.gather(evaluation, return_exceptions=True)
 
     async def schedule(self, store, shutdown):
+        self._loop = asyncio.get_running_loop()
         next_run = 0
         discovery_revision = -1
         batch_ready = getattr(self.discovery, "batch_ready", None)
@@ -1130,10 +1214,15 @@ class Engine:
                     allowed = False  # Emergency Stop: no new autonomous entries (protective exits run elsewhere)
                 if allowed and self.evidence_paused(store):
                     allowed = False  # MR-32: evidence layer failing; fail closed until a fetch succeeds or manual resume
-                if self.review_job and self.review_job.done():
-                    finished = self.review_job
-                    self.review_job = None
+                done_jobs = [job for job in self.review_jobs if job.done()]
+                for finished in done_jobs:
+                    self.review_jobs.discard(finished)
                     finished.result()
+                if self.review_job and self.review_job.done():
+                    self.review_jobs.discard(self.review_job)
+                    self.review_job = next(iter(self.review_jobs), None)
+                else:
+                    self.review_job = next(iter(self.review_jobs), None)
                 revision = getattr(self.discovery, "revision", 0)
                 if allowed and (monotonic() >= next_run or revision != discovery_revision):
                     discovery_revision = revision
@@ -1280,10 +1369,15 @@ class Engine:
                     self.last_scan = utcnow()
                     checkpoint(store, "scanner", "ACTIVE", {"eligible": len(fresh), "session": session["id"]})
                     self.error = None
-                if allowed and not self.error and not self.review_job and entry_cutoff(session) > time():
-                    task = claim(store, session["id"], ai_slots=REVIEW_REQUEST_SLOTS, required_agents=tuple(ROLES))
-                    if task:
-                        self.review_job = asyncio.create_task(self.run_claimed(store, config, task, session["id"]))
+                if allowed and not self.error and entry_cutoff(session) > time():
+                    while len(self.review_jobs) < self.max_concurrent_reviews:
+                        task = claim(store, session["id"], ai_slots=REVIEW_REQUEST_SLOTS, required_agents=tuple(ROLES))
+                        if not task:
+                            break
+                        job = asyncio.create_task(self.run_claimed(store, config, task, session["id"]))
+                        self.review_jobs.add(job)
+                        job.add_done_callback(lambda j: (self.review_jobs.discard(j), self.wake_scheduler()))
+                    self.review_job = next(iter(self.review_jobs), None)
                 elif not allowed:
                     next_run = 0
                     self.next_scan = None
@@ -1291,19 +1385,22 @@ class Engine:
             except Exception as error:
                 self.error = type(error).__name__
                 store.audit("engine_error", {"type": self.error})
-            # Wake on a discovery batch or on shutdown, so stopping never waits out the 2 s poll.
-            waits = [asyncio.ensure_future(shutdown.wait())]
+            # Wake on a discovery batch, finished review job, or shutdown.
+            waits = [asyncio.ensure_future(shutdown.wait()), asyncio.ensure_future(self.scheduler_wake.wait())]
             if batch_ready:
                 waits.append(asyncio.ensure_future(batch_ready.wait()))
             try:
-                await asyncio.wait(waits, timeout=2, return_when=asyncio.FIRST_COMPLETED)
+                await asyncio.wait(waits, timeout=0.25, return_when=asyncio.FIRST_COMPLETED)
             finally:
                 for waiter in waits:
                     waiter.cancel()
+            if self.scheduler_wake.is_set():
+                self.scheduler_wake.clear()
             if batch_ready and batch_ready.is_set():
                 batch_ready.clear()
 
     async def protection_worker(self, store, shutdown):
+        self._loop = asyncio.get_running_loop()
         while not shutdown.is_set():
             self.last_tick = utcnow()
             try:
@@ -1327,7 +1424,11 @@ class Engine:
                     self._protection_checkpoint = time()
             except Exception as error:
                 store.audit("protection_worker_error", {"type": type(error).__name__})
+            waits = [asyncio.ensure_future(shutdown.wait()), asyncio.ensure_future(self.protection_wake.wait())]
             try:
-                await asyncio.wait_for(shutdown.wait(), timeout=2)
-            except TimeoutError:
-                pass
+                await asyncio.wait(waits, timeout=0.25, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for waiter in waits:
+                    waiter.cancel()
+            if self.protection_wake.is_set():
+                self.protection_wake.clear()

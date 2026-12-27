@@ -477,8 +477,13 @@ class FastPathEngine:
         self.bars = BarAggregator(interval_seconds=bar_seconds)
         self.protection = PositionProtectionMonitor()
         self.protection_alerts: deque = deque(maxlen=256)
+        self._protection_callbacks: list = []
         self.tick_events = 0
         self.bar_events = 0
+
+    def on_protection_trigger(self, cb) -> None:
+        if cb not in self._protection_callbacks:
+            self._protection_callbacks.append(cb)
 
     def attach(self, market) -> None:
         if self.on_tick not in market.tick_listeners:
@@ -522,6 +527,11 @@ class FastPathEngine:
                 self.tracer.stop("protection", tp)
                 if alerts:
                     self.protection_alerts.append((received_at, symbol, alerts))
+                    for cb in list(self._protection_callbacks):
+                        try:
+                            cb(symbol, alerts)
+                        except Exception:
+                            pass
             t1 = self.tracer.start()
             priority = abs(st.change_pct or 0.0)
             self.candidates.push(key, priority, trade_time, {"symbol": symbol, "price": price, "paise": st.ltp_paise})
@@ -574,6 +584,74 @@ class FastPathEngine:
             if sym not in active_syms:
                 self.protection.remove(sym)
         return len(active_syms)
+
+    def screen_universe(self, *, limit: int = 50, min_price: float = 0.0,
+                        max_stale_s: float = 15.0, now: float | None = None,
+                        exchange: str = "BOTH") -> dict:
+        """Pure in-memory single-pass universe screen (zero SQLite I/O) returning top candidates."""
+        t0 = self.tracer.start()
+        ref = time() if now is None else now
+        ex = (exchange or "BOTH").strip().upper()
+        ex_prefix = f"{ex}_" if ex in ("NSE", "BSE") else None
+        scanned = 0
+        stale = 0
+        eligible = 0
+        scored: list[tuple[float, str, dict]] = []
+        indicators = self.indicators
+        for key, st in self.states.items():
+            if ex_prefix is not None and not (st.segment or key).startswith(ex_prefix):
+                continue
+            scanned += 1
+            price = st.price
+            if price <= 0.0 or price <= min_price:
+                continue
+            age = ref - st.received_at if st.received_at > 0 else 1e9
+            if age > max_stale_s:
+                stale += 1
+                continue
+            eligible += 1
+            chg = st.change_pct or 0.0
+            score = chg * 2.5
+            ind = indicators.get(st.symbol)
+            if ind is not None:
+                if ind.count > 0:
+                    score += 12.0 if ind.ema_fast > ind.ema_slow else -4.0
+                if ind.rsi is not None:
+                    if 50.0 <= ind.rsi <= 72.0:
+                        score += 10.0
+                    elif ind.rsi > 78.0:
+                        score -= 6.0
+                if ind.rvol is not None and ind.rvol > 1.0:
+                    score += min(20.0, (ind.rvol - 1.0) * 10.0)
+            spread_bps = None
+            depth = st.depth
+            if depth and len(depth[0]) >= 3 and depth[0][0] > 0 and depth[0][2] >= depth[0][0]:
+                spread_bps = ((depth[0][2] - depth[0][0]) / price) * 10_000.0
+                score -= min(10.0, spread_bps * 0.1)
+            row = {
+                "instrument_key": key,
+                "symbol": st.symbol,
+                "segment": st.segment,
+                "price": price,
+                "change_pct": round(chg, 3),
+                "spread_bps": round(spread_bps, 2) if spread_bps is not None else None,
+                "age_s": round(max(0.0, age), 3),
+                "fast_score": round(score, 3),
+            }
+            scored.append((score, st.symbol, row))
+        top_n = heapq.nlargest(max(1, int(limit)), scored, key=lambda item: item[0])
+        top_rows = [item[2] for item in top_n]
+        for s_val, _sym, r in top_n:
+            self.candidates.push(r["instrument_key"], s_val, ref, {"symbol": r["symbol"], "price": r["price"], "fast_score": r["fast_score"]})
+        elapsed_ns = self.tracer.stop("universe_screen", t0)
+        return {
+            "exchange": ex if ex in ("NSE", "BSE") else "BOTH",
+            "scanned": scanned,
+            "eligible": eligible,
+            "stale": stale,
+            "elapsed_ms": round(elapsed_ns / 1_000_000.0, 3),
+            "candidates": top_rows,
+        }
 
     def snapshot(self) -> dict:
         return {

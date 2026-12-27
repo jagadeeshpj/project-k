@@ -6,7 +6,7 @@
 #ws-order-flow .of-toolbar select, #ws-order-flow .of-toolbar input { background: var(--panel); color: var(--text); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); padding: 0 8px; font: 500 12px var(--font-ui); }
 #ws-order-flow .of-btn { background: var(--raised); color: var(--text); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); padding: 0 12px; font: 600 12px var(--font-ui); cursor: pointer; min-height: var(--control-h); }
 #ws-order-flow .of-btn:hover:not(:disabled) { background: var(--hover); border-color: var(--accent); }
-#ws-order-flow .of-btn.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+#ws-order-flow .of-btn.primary { background: var(--accent-grad); color: var(--on-accent); border-color: color-mix(in oklab, var(--accent) 80%, #fff 20%); box-shadow: 0 2px 10px rgb(14 165 233 / .24); }
 #ws-order-flow .of-btn.active { background: var(--accent-tint); color: var(--accent); border-color: var(--accent); }
 #ws-order-flow .of-pills { display: inline-flex; flex-wrap: wrap; gap: 4px; }
 #ws-order-flow .of-stack { display: grid; gap: var(--gap); min-width: 0; }

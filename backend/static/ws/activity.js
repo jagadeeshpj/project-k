@@ -1,4 +1,4 @@
-import { h, panel, table, badge, stateMsg, subview, onView, poll, safeRead, fmtTime, fmtMoney, fmtNum, selectSymbol } from "/assets/ws/ui.js";
+import { h, panel, table, badge, stateMsg, subview, onView, poll, safeRead, fmtTime, fmtUpdated, updatedTag, fmtMoney, fmtNum, selectSymbol } from "/assets/ws/ui.js";
 import { mountGatePanel, newsRiskTable } from "/assets/ws/gate-panel.js";
 
 // Unified ACTIVITY & AUDIT workspace (#activity; keeps #decisions/* compatibility routes intact).
@@ -234,13 +234,18 @@ async function render(host) {
   const search = h("input", { type: "search", id: "act-search", placeholder: "Search symbol, event, reason", "aria-label": "Search activity", value: S.q, oninput: (e) => { S.q = e.target.value; paintMaster(); } });
   const sortSel = h("select", { id: "act-sort", "aria-label": "Sort order", onchange: (e) => { S.sort = e.target.value; paintMaster(); } },
     [["timeline", "Sort: Timeline (newest)"], ["symbol", "Sort: Symbol A–Z"], ["severity", "Sort: Severity"]].map(([v, l]) => h("option", { value: v, selected: S.sort === v ? "" : null }, l)));
-  bar.append(chips, h("div", { class: "act-controls" }, search, sortSel));
+  const updTag = updatedTag(null, { label: "Updated", testid: "activity-last-updated", style: "margin-left:auto" });
+  bar.append(chips, h("div", { class: "act-controls" }, search, sortSel, updTag));
 
   const mainHost = h("div", { style: "display:grid;gap:var(--gap)" }, stateMsg("loading", "Loading activity…"));
   host.replaceChildren(bar, mainHost);
 
   const fetched = await fetchForFilter();
   if (fetched.error) { mainHost.replaceChildren(stateMsg("error", `Activity unavailable: ${fetched.error}`)); return; }
+  const nowTs = Date.now();
+  updTag.setAttribute("datetime", new Date(nowTs).toISOString());
+  updTag.title = `Updated: ${new Date(nowTs).toLocaleString("en-IN", { hour12: false, timeZone: "Asia/Kolkata" })} IST`;
+  updTag.textContent = fmtUpdated(nowTs, "Updated");
   if (S.filter === "news-risks") { mainHost.replaceChildren(panel("News Risks", fetched.rawTable)); return; }
   if (S.filter === "holds-blocks") { renderHoldsSection(mainHost, fetched.holdsData, fetched.risksData); return; }
 

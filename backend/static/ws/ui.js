@@ -24,6 +24,29 @@ export function fmtTime(v) {
   const d = new Date(typeof v === "number" && v < 1e12 ? v * 1000 : v);
   return Number.isNaN(d.getTime()) ? String(v) : d.toLocaleString("en-IN", { hour12: false });
 }
+const IST_TZ = "Asia/Kolkata";
+export function fmtUpdated(v = Date.now(), label = "Updated") {
+  if (v == null || v === "") return `${label} —`;
+  const d = v instanceof Date ? v : new Date(typeof v === "number" && v < 1e12 ? v * 1000 : v);
+  if (Number.isNaN(d.getTime())) return `${label} —`;
+  const nowDay = new Date().toLocaleDateString("en-CA", { timeZone: IST_TZ });
+  const day = d.toLocaleDateString("en-CA", { timeZone: IST_TZ });
+  const timeTxt = d.toLocaleTimeString("en-IN", { hour12: false, timeZone: IST_TZ });
+  if (day === nowDay) return `${label} ${timeTxt} IST`;
+  const dateTxt = d.toLocaleDateString("en-IN", { day: "2-digit", month: "short", timeZone: IST_TZ });
+  return `${label} ${dateTxt}, ${timeTxt} IST`;
+}
+export function updatedTag(v = Date.now(), { label = "Updated", testid, style } = {}) {
+  const d = v == null || v === "" ? null : (v instanceof Date ? v : new Date(typeof v === "number" && v < 1e12 ? v * 1000 : v));
+  const valid = d && !Number.isNaN(d.getTime());
+  return h("time", {
+    class: "ws-updated",
+    datetime: valid ? d.toISOString() : null,
+    title: valid ? `${label}: ${d.toLocaleString("en-IN", { hour12: false, timeZone: IST_TZ })} IST` : `${label} unavailable`,
+    style,
+    dataset: testid ? { testid } : undefined,
+  }, fmtUpdated(v, label));
+}
 export const tone = (v) => (v > 0 ? "pos" : v < 0 ? "neg" : "");
 
 export const badge = (text, kind = "") => h("span", { class: `ws-badge ${kind}` }, text);

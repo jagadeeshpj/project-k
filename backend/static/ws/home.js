@@ -1,5 +1,5 @@
 import { mountShortlistPanel } from "/assets/ws/shortlist-panel.js";
-import { h, onView, poll, safeRead, panel, table, metric, badge, stateMsg, fmtNum, fmtMoney, fmtPct, tone, selectSymbol } from "/assets/ws/ui.js";
+import { h, onView, poll, safeRead, panel, table, metric, badge, stateMsg, fmtNum, fmtMoney, fmtPct, fmtUpdated, updatedTag, tone, selectSymbol } from "/assets/ws/ui.js";
 
 // Home workspace (#home): unified command overview consolidating Mission Control.
 // Strictly read-only except session controls (opening the Start Session drawer, Pause/Resume/Extend/Stop)
@@ -325,6 +325,7 @@ function paintMarketStatus() {
     h("span", {}, "Source: ", h("strong", {}, src)),
     h("span", {}, "Breadth: ", h("strong", {}, breadth)),
     h("span", {}, "Upstox: ", h("strong", {}, pretty(upstox))),
+    updatedTag(Date.now(), { label: "Synced" }),
     h("a", { href: "#settings/market-data" }, "Market Data settings"),
   );
   if (dash?.indices) {
@@ -413,7 +414,7 @@ function paintOpportunities() {
         { key: "score", label: "Score", num: true, render: (r) => fmtNum(r.composite_score ?? r.technical, 1) },
         { key: "stage", label: "Stage", render: (r) => r.stage ?? "—" },
       ], rows, { caption: "AI-ranked opportunities" }));
-  ui.radarSrc.textContent = `Source: ${src}`;
+  ui.radarSrc.textContent = `Source: ${src} · ${fmtUpdated(Date.now(), "Updated")}`;
 }
 
 function paintPositions() {
@@ -477,6 +478,12 @@ async function refresh(force = false) {
   if (!opps?.rows?.length) await get("scan", "scanner"); else last = { ...last, scan: null };
   paintAlertsBanner();
   paintAll();
+  if (ui?.updated) {
+    const now = Date.now();
+    ui.updated.setAttribute("datetime", new Date(now).toISOString());
+    ui.updated.title = `Last updated: ${new Date(now).toLocaleString("en-IN", { hour12: false, timeZone: IST })} IST`;
+    ui.updated.textContent = fmtUpdated(now, "Updated");
+  }
 }
 
 function paintAlertsBanner() {
@@ -506,6 +513,7 @@ function build(root) {
     radar: h("div", {}, stateMsg("loading", "Loading ranked opportunities...")),
     positions: h("div", {}, stateMsg("loading", "Loading open paper positions...")),
     radarSrc: h("small", { class: "mission-note" }),
+    updated: updatedTag(null, { label: "Updated", testid: "home-last-updated" }),
     alertBanner: h("div", { class: "home-alert-banner", role: "alert", hidden: true }),
     newsBox: h("div", { class: "news-box" }, stateMsg("loading", "Loading critical alerts & blockers...")),
     systemDetails: h("details", { id: "home-system-details", class: "home-system-details" },
@@ -526,7 +534,7 @@ function build(root) {
   }, "Compact monitor ↗");
 
   root.replaceChildren(
-    h("header", { class: "home-head" }, ui.actions, monitorLink),
+    h("header", { class: "home-head" }, ui.actions, h("div", { class: "home-actions" }, ui.updated, monitorLink)),
     ui.msg,
     ui.metrics,
     h("div", { class: "home-pipeline-bar" },
@@ -580,7 +588,7 @@ function paintNews(activity, risks) {
   const rows = [...stories.values()].slice(0, 6);
   ui.newsBox.replaceChildren(
     risks == null ? stateMsg("unavailable", "News risks unavailable.")
-      : h("p", { class: "mission-note news-tiers" }, "Open news risks: ", byTier.map(([l, n]) => `${l} ${n}`).join(" · "), " ",
+      : h("p", { class: "mission-note news-tiers" }, "Open news risks: ", byTier.map(([l, n]) => `${l} ${n}`).join(" · "), ` · ${fmtUpdated(newsAt || Date.now(), "Checked")} `,
           h("a", { href: "#decisions/holds" }, "Holds and blocks")),
     rows.length ? h("ul", { class: "mission-list news-list" }, rows.map((s) => {
       const decision = s.steps.risk ?? s.steps.reeval ?? s.steps.research ?? "No AI decision yet";
@@ -652,9 +660,14 @@ async function paintResearchHealth() {
       const su = fp?.latency?.state_update;
       const latTxt = su?.n ? `state p50=${su.p50_us}µs p95=${su.p95_us}µs` : "waiting ticks";
       const alertCount = Array.isArray(fp?.protection_alerts) ? fp.protection_alerts.length : 0;
-      rows.push(h("p", { class: "mission-note", "data-testid": "home-fast-path-telemetry" },
-        `Mode: ${hy?.ai_execution_mode || "HYBRID"} · Ticks: ${fp?.tick_events ?? 0} · Closed bars: ${fp?.bar_events ?? 0} · ` +
-        `${latTxt} · Cache hit: ${fp?.cache?.hit_rate_pct ?? 0}% · Protection alerts: ${alertCount}`));
+      const modeTone = (hy?.ai_execution_mode || "HYBRID") === "DETERMINISTIC" ? "info" : "pos";
+      rows.push(h("div", { class: "home-telemetry-grid", "data-testid": "home-fast-path-telemetry" },
+        h("span", { class: `home-telemetry-pill ${modeTone}` }, `Mode: ${hy?.ai_execution_mode || "HYBRID"}`),
+        h("span", { class: "home-telemetry-pill" }, `Ticks: ${fp?.tick_events ?? 0}`),
+        h("span", { class: "home-telemetry-pill" }, `Closed bars: ${fp?.bar_events ?? 0}`),
+        h("span", { class: "home-telemetry-pill info" }, latTxt),
+        h("span", { class: "home-telemetry-pill" }, `Cache hit: ${fp?.cache?.hit_rate_pct ?? 0}%`),
+        h("span", { class: `home-telemetry-pill ${alertCount ? "warn" : ""}` }, `Protection alerts: ${alertCount}`)));
     }
     const sk = hy?.split_key_routing || r?.split_key_routing;
     if (sk) {
@@ -662,13 +675,24 @@ async function paintResearchHealth() {
         : sk.main_brain_tier === "free" ? "Free Tier" : "Deterministic";
       const spLabel = sk.specialists_tier === "free_tier" ? "Free Tier"
         : sk.specialists_tier === "paid_allowed" ? "Paid Allowed" : "Deterministic";
-      const lockTxt = sk.paid_budget_locked ? " · BUDGET LOCKED" : "";
-      const sharedTxt = sk.shared_key_warning ? " · SHARED KEY WARNING" : "";
-      rows.push(h("p", { class: "mission-note", "data-testid": "home-split-key-routing" },
-        `Main Brain: ${mbLabel} · Specialists: ${spLabel} · ` +
-        `Paid spend: ₹${Number(sk.paid_daily_inr || 0).toFixed(2)}/₹${sk.paid_daily_cap_inr ?? 45} daily · ` +
-        `₹${Number(sk.paid_monthly_inr || 0).toFixed(2)}/₹${sk.paid_monthly_cap_inr ?? 800} monthly${lockTxt}${sharedTxt}`));
+      const pills = [
+        h("span", { class: "home-telemetry-pill info" }, `Main Brain: ${mbLabel}`),
+        h("span", { class: "home-telemetry-pill pos" }, `Specialists: ${spLabel}`),
+        h("span", { class: "home-telemetry-pill" },
+          `Paid spend: ₹${Number(sk.paid_daily_inr || 0).toFixed(2)}/₹${sk.paid_daily_cap_inr ?? 45} daily · ₹${Number(sk.paid_monthly_inr || 0).toFixed(2)}/₹${sk.paid_monthly_cap_inr ?? 800} monthly`),
+      ];
+      if (sk.paid_budget_locked) pills.push(h("span", { class: "home-telemetry-pill warn" }, "BUDGET LOCKED"));
+      if (sk.shared_key_warning) pills.push(h("span", { class: "home-telemetry-pill neg" }, "SHARED KEY WARNING"));
+      if (hy?.nse_mcp) {
+        const nm = hy.nse_mcp;
+        const nmTxt = nm.calls
+          ? `NSE MCP: ${nm.calls} calls · ${nm.cache_hits ?? 0} cached · p50=${nm.p50_ms ?? 0}ms`
+          : "NSE MCP: ready";
+        pills.push(h("span", { class: "home-telemetry-pill info", "data-testid": "home-nse-mcp-pill" }, nmTxt));
+      }
+      rows.push(h("div", { class: "home-telemetry-grid", "data-testid": "home-split-key-routing" }, ...pills));
     }
+    rows.push(h("p", { class: "mission-note" }, updatedTag(Date.now(), { label: "Updated" })));
     if (noComplex) {
       rows.unshift(h("p", { class: "mission-note", "data-testid": "no-complex-route-warning" },
         "No complex route available: Fundamental Research / Critical Review cannot fall back to non-complex models without approval."));

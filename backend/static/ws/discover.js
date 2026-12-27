@@ -1,4 +1,4 @@
-import { h, panel, table, metric, badge, stateMsg, subview, onView, poll, selectSymbol, fmtNum, fmtPct, fmtTime, tone, NexusStore } from "/assets/ws/ui.js";
+import { h, panel, table, metric, badge, stateMsg, subview, onView, poll, selectSymbol, fmtNum, fmtPct, fmtTime, updatedTag, tone, NexusStore } from "/assets/ws/ui.js";
 import { radarNews, trackReason } from "/assets/ws/news-ui.js";
 
 // Unified DISCOVER workspace (#discover; keeps #radar/* compatibility routes intact).
@@ -149,7 +149,8 @@ function renderCoverage() {
         c.snapshot_at ? `Snapshot ${fmtTime(c.snapshot_at)} (${cell(c.market_phase)})` : "No discovery snapshot yet",
         b.reference ? `Ref: ${b.reference}` : null,
         b.source ? `Source: ${b.source}` : null,
-      ].filter(Boolean).join(" · "))),
+      ].filter(Boolean).join(" · ")),
+      updatedTag(Date.now(), { label: "Synced", testid: "discover-last-updated" })),
     covTotal > 0 ? h("div", { class: "disc-cov-bar", role: "img", "aria-label": `Fresh ${c.fresh || 0}, Stale ${c.stale || 0}, Unavailable ${c.unavailable || 0}` },
       h("i", { class: "fresh", style: `width:${segPct(c.fresh)}`, title: `Fresh: ${c.fresh || 0}` }),
       h("i", { class: "stale", style: `width:${segPct(c.stale)}`, title: `Stale: ${c.stale || 0}` }),

@@ -1,4 +1,4 @@
-import { h, panel, table, metric, badge, stateMsg, tabs, subview, onView, safeRead, selectSymbol, fmtNum, fmtPct, fmtMoney, fmtTime, tone } from "/assets/ws/ui.js";
+import { h, panel, table, metric, badge, stateMsg, tabs, subview, onView, safeRead, selectSymbol, fmtNum, fmtPct, fmtMoney, fmtTime, updatedTag, tone } from "/assets/ws/ui.js";
 import { NexusStore } from "/assets/nexus-store.js";
 import { mountGatePanel } from "/assets/ws/gate-panel.js";
 import { mountScenarios } from "/assets/ws/forecast.js";
@@ -135,7 +135,8 @@ function buildHeader(root, analysis, vInfo) {
         ? h("span", { class: "air-price" }, fmtMoney(priceObj.value), " ", h("span", { class: tone(priceObj.change_pct) === "pos" ? "air-pos" : tone(priceObj.change_pct) === "neg" ? "air-neg" : "air-muted" }, fmtPct(priceObj.change_pct)), " ", prov("V"))
         : badge("PRICE UNAVAILABLE", "warn"),
       badge(src, freshKind),
-      priceObj?.observed_at ? h("span", { class: "air-muted" }, `Updated ${fmtTime(priceObj.observed_at)}`) : null,
+      priceObj?.observed_at ? h("span", { class: "air-muted" }, `Quote ${fmtTime(priceObj.observed_at)}`) : null,
+      updatedTag(Date.now(), { label: "Updated", testid: "ai-research-last-updated" }),
       badge(vInfo.verdict, VERDICT_KIND[vInfo.verdict] || "warn"),
       h("span", { class: "air-muted" }, `Consensus: ${vInfo.consensus}`),
       badge(`Gate: ${vInfo.gate}`, vInfo.gate === "PASS" ? "pos" : vInfo.gate === "BLOCKED" ? "neg" : "warn")) : null);

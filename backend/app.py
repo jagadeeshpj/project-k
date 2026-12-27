@@ -69,10 +69,12 @@ from backend.real_broker import real_orders_router
 from backend.daily_loss import use_market
 from backend.fast_path import FastPathEngine
 from backend.hybrid_v3 import OutcomeAttributionLedger, revalidate_manual_proposal
+from backend.nse_mcp import NseMcpClient, NseMcpError
 
 store = Store()
 market = UpstoxMarket()
 fast_path = FastPathEngine()
+nse_mcp = NseMcpClient()
 outcome_ledger = OutcomeAttributionLedger()
 fast_path.attach(market)
 try:
@@ -84,6 +86,8 @@ providers = Providers()
 ai_router = AIRouter(providers)
 discovery = MarketDiscovery(market)
 engine = Engine(market, providers, ai_router, discovery)
+engine.fast_path = fast_path
+fast_path.on_protection_trigger(lambda _sym, _alerts: engine.wake_protection())
 intelligence = IntelligenceWorker(market)
 sessions = SessionService(market, providers, ai_router)
 research = ResearchService(market, engine)
@@ -312,7 +316,17 @@ app.include_router(intelligence_router(intelligence, lambda: store))
 app.include_router(session_router(sessions, lambda: store, fixture_mode))
 app.include_router(activity_router(lambda: store, engine, market, research))
 app.include_router(strategy_router(lambda: store, market))
-app.include_router(research_router(research, lambda: store))
+def _on_exchange_change(_ex):
+    discovery.next_catalog = 0
+    discovery.next_batch = 0
+    market.subscription_updates.set()
+    try:
+        shortlist.wake("exchange_focus_changed", force=True)
+    except Exception:
+        pass
+
+
+app.include_router(research_router(research, lambda: store, on_exchange_change=_on_exchange_change))
 app.include_router(archive_router(lambda: store, on_imported=lambda _res: shortlist.wake("archive_imported", force=True)))
 app.include_router(discovery_router(lambda: store, market))
 app.include_router(buddy_router(buddy, lambda: store))
@@ -402,6 +416,65 @@ def fast_path_status(request: Request):
     return {"last_frame_ns": market.last_frame_ns, **fast_path.snapshot()}
 
 
+@app.get("/api/fast-path/screen")
+def fast_path_screen(request: Request, limit: int = Query(25, ge=1, le=200),
+                     exchange: Literal["BOTH", "NSE", "BSE"] | None = Query(None)):
+    from backend.discovery_policy import active_exchange
+    localhost_settings(request)
+    if exchange is None:
+        with store.connect() as conn:
+            exchange = active_exchange(conn)
+    return fast_path.screen_universe(limit=limit, exchange=exchange)
+
+
+@app.get("/api/nse-mcp/status")
+def nse_mcp_status(request: Request):
+    localhost_settings(request)
+    return nse_mcp.status()
+
+
+@app.get("/api/nse-mcp/indices")
+def nse_mcp_indices(request: Request, name_filter: str = "", group: str = ""):
+    localhost_settings(request)
+    try:
+        return nse_mcp.live_indices(name_filter=name_filter, group=group)
+    except NseMcpError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
+
+
+@app.get("/api/nse-mcp/quote/{symbol}")
+def nse_mcp_quote(symbol: str, request: Request):
+    localhost_settings(request)
+    try:
+        return nse_mcp.stock_quote(symbol)
+    except NseMcpError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
+
+
+@app.get("/api/nse-mcp/history/{symbol}")
+def nse_mcp_history(symbol: str, request: Request, months: int = Query(6, ge=1, le=60)):
+    localhost_settings(request)
+    try:
+        return nse_mcp.stock_history(symbol, months=months)
+    except NseMcpError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
+
+
+@app.get("/api/nse-mcp/research/{symbol}")
+def nse_mcp_research(symbol: str, request: Request, months: int = Query(6, ge=1, le=60)):
+    localhost_settings(request)
+    return nse_mcp.fast_research_bundle(symbol, months=months)
+
+
+@app.post("/api/nse-mcp/sync-fast-path")
+def nse_mcp_sync_fast_path(request: Request, limit: int = Query(500, ge=1, le=2500)):
+    localhost_settings(request)
+    try:
+        return nse_mcp.ingest_into_fast_path(fast_path, limit=limit)
+    except NseMcpError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
+
+
 @app.get("/api/hybrid/status")
 def hybrid_status(request: Request):
     localhost_settings(request)
@@ -418,6 +491,7 @@ def hybrid_status(request: Request):
         "fast_path": {"instruments": len(fast_path.states), "indicator_series": len(fast_path.indicators),
                       "protected_positions": len(fast_path.protection.positions)},
         "outcomes": outcome_ledger.summary(),
+        "nse_mcp": nse_mcp.metrics_snapshot(),
         "paid_budget_locked": split_status["paid_budget_locked"],
         "shared_key_warning": split_status["shared_key_warning"],
         "split_key_routing": split_status,

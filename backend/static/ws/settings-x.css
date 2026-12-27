@@ -1,5 +1,5 @@
 /* settings: easier scanning. Presentation only; ids and behaviour live in terminal.js. */
-[data-views="settings"] .setting-group { border: 1px solid var(--line); border-radius: var(--radius-lg); margin: var(--gap, 8px); overflow: hidden; }
+[data-views="settings"] .setting-group { border: 1px solid var(--line-strong); border-radius: var(--radius-lg); margin: var(--gap, 8px); overflow: hidden; box-shadow: var(--shadow-panel); }
 [data-views="settings"] .setting-group > h3 { margin: 0; padding: 8px 12px; font-size: 12px; letter-spacing: .06em; text-transform: uppercase; color: var(--accent); background: var(--raised); border-bottom: 1px solid var(--line-strong); }
 [data-views="settings"] .setting-row { border-bottom: 1px solid var(--line); }
 [data-views="settings"] .setting-row:last-child { border-bottom: 0; }
@@ -11,7 +11,7 @@
 /* The recovery section fills in asynchronously and grows past the fold: reserve a viewport so the panels below it never jump into view (CLS). */
 .intelligence-workspace[data-views="recovery"] { min-height: 100dvh; }
 /* Intelligence sources (news) */
-.news-sources, .strat-sources { border: 1px solid var(--line); border-radius: var(--radius-lg); margin: var(--gap, 8px); overflow: hidden; }
+.news-sources, .strat-sources { border: 1px solid var(--line-strong); border-radius: var(--radius-lg); margin: var(--gap, 8px); overflow: hidden; box-shadow: var(--shadow-panel); }
 .news-sources > h3, .strat-sources > h3 { margin: 0; padding: 8px 12px; font-size: 12px; letter-spacing: .06em; text-transform: uppercase; color: var(--accent); background: var(--raised); border-bottom: 1px solid var(--line-strong); }
 .news-note, .strat-note { margin: 0; padding: 8px 12px; color: var(--muted); font-size: 12px; }
 .news-row, .strat-row { padding: 8px 12px; border-bottom: 1px solid var(--line); display: grid; gap: 6px; }

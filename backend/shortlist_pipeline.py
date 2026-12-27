@@ -91,11 +91,21 @@ def research_freshness(view: dict | None, *, fingerprint: str, horizon: str, pri
 # ---------------------------------------------------------------- local reads (threadpool)
 
 def default_universe(store) -> list[dict]:
-    """Eligible, active discovery catalog rows (DiscoveryPolicy already applied), sorted by key."""
+    """Eligible, active discovery catalog rows scoped to active exchange focus (always retaining held positions)."""
+    from backend.discovery_policy import active_exchange
     try:
         with store.connect() as conn:
-            rows = conn.execute("SELECT instrument_key,symbol FROM discovery_catalog WHERE eligible=1 AND active=1 "
-                                "ORDER BY instrument_key").fetchall()
+            focus = active_exchange(conn)
+            if focus in ("NSE", "BSE"):
+                rows = conn.execute(
+                    "SELECT instrument_key,symbol FROM discovery_catalog "
+                    "WHERE eligible=1 AND active=1 AND (exchange=? OR symbol IN (SELECT symbol FROM positions WHERE quantity > 0)) "
+                    "ORDER BY instrument_key",
+                    (focus,),
+                ).fetchall()
+            else:
+                rows = conn.execute("SELECT instrument_key,symbol FROM discovery_catalog WHERE eligible=1 AND active=1 "
+                                    "ORDER BY instrument_key").fetchall()
     except sqlite3.OperationalError:
         return []
     return [{"instrument_key": k, "symbol": s, "isin": (k.partition("|")[2] or None)} for k, s in rows]

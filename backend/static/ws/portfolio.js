@@ -1,4 +1,4 @@
-import { h, panel, table, metric, badge, stateMsg, tabs, subview, onView, poll, safeRead, selectSymbol, fmtNum, fmtPct, fmtMoney, fmtTime, tone } from "/assets/ws/ui.js";
+import { h, panel, table, metric, badge, stateMsg, tabs, subview, onView, poll, safeRead, selectSymbol, fmtNum, fmtPct, fmtMoney, fmtTime, updatedTag, tone } from "/assets/ws/ui.js";
 import { mountGatePanel } from "/assets/ws/gate-panel.js";
 import { loadRisks, riskBadge, riskList } from "/assets/ws/news-ui.js";
 import { openPaperOrderTicket } from "/assets/ws/paper-ticket.js";
@@ -45,6 +45,7 @@ function statusBar(d) {
     badge("SIMULATED FILL", "info"),
     badge(rec.unresolved ? `RECONCILE BLOCKED (${rec.unresolved})` : "RECONCILE OK", rec.unresolved ? "neg" : "pos"),
     h("span", { class: "pf-note" }, `Connection: ${ds.connection || "—"} · Auth: ${ds.token_status || "—"} · Last quote: ${ds.last_quote_at ? fmtTime(ds.last_quote_at) : "None"}`),
+    updatedTag(Date.now(), { label: "Refreshed", testid: "portfolio-last-updated" }),
     h("button", { type: "button", class: "pf-btn primary", style: "margin-left:auto", dataset: { testid: "open-paper-ticket" }, onclick: () => openPaperOrderTicket({ side: "BUY" }) }, "Open Paper Order Ticket"));
 }
 

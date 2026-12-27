@@ -54,6 +54,14 @@ class Focus(BaseModel):
     symbol: str = Field(max_length=54, pattern="^" + UNIVERSE_SYMBOL.pattern.removesuffix(r"\Z") + "$")
 
 
+def active_exchange(conn) -> str:
+    """Return active exchange focus ('NSE' | 'BSE' | 'BOTH'), falling back to policy.exchange."""
+    row = conn.execute("SELECT value FROM settings WHERE key='exchange_focus'").fetchone()
+    if row and row[0] in ("NSE", "BSE", "BOTH"):
+        return row[0]
+    return policy_for(conn).exchange
+
+
 def policy_for(conn):
     record = conn.execute("SELECT value FROM settings WHERE key='market_discovery_policy'").fetchone()
     return DiscoveryPolicy.model_validate_json(record[0]) if record else DiscoveryPolicy()
@@ -122,8 +130,14 @@ def filter_quote(policy, quote, reason):
     return None
 
 
-def synchronize(conn, catalog, day):
-    conn.execute("UPDATE discovery_catalog SET active=0 WHERE active=1")
+def synchronize(conn, catalog, day, *, exchanges=None):
+    if exchanges:
+        clean = tuple(ex for ex in exchanges if ex in ("NSE", "BSE"))
+        if clean:
+            marks = ",".join("?" for _ in clean)
+            conn.execute(f"UPDATE discovery_catalog SET active=0 WHERE active=1 AND exchange IN ({marks})", clean)
+    else:
+        conn.execute("UPDATE discovery_catalog SET active=0 WHERE active=1")
     conn.executemany("""INSERT INTO discovery_catalog VALUES(?,?,?,?,1,?,?)
         ON CONFLICT(instrument_key) DO UPDATE SET symbol=excluded.symbol,exchange=excluded.exchange,
         eligible=excluded.eligible,active=1,last_seen=excluded.last_seen""",
