@@ -46,7 +46,7 @@ import { h, badge, stateMsg } from "/assets/ws/ui.js";
 
 const newsHost = h("section", { class: "news-sources", "aria-labelledby": "news-sources-h" });
 document.querySelector('section[data-views="settings"]')?.append(newsHost);
-const when = (t) => (t ? new Date(t * 1000).toLocaleString() : "never");
+const when = (t) => (t ? `${new Date(t * 1000).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", hour12: false })} IST` : "never");
 const age = (t) => { if (!t) return "no items seen"; const d = (Date.now() / 1000 - t) / 86400; return d < 1 ? "under 1 day old" : `${Math.floor(d)} day(s) old`; };
 const detail = (j) => (typeof j?.detail === "string" ? j.detail : "Request refused");
 
@@ -80,7 +80,7 @@ function row_(s, url, msg, run) {
   const verify = s.verify_report;
   return h("div", { class: "news-row", dataset: { source: s.key } },
     h("div", { class: "news-head" }, h("strong", {}, s.label), badge(s.source_class), statusBadge(s),
-      s.url_is_candidate ? badge("candidate URL, unchecked") : null),
+      s.url_is_candidate && (!s.status || s.status === "UNVERIFIED") ? badge("candidate URL, unchecked") : null),
     h("div", { class: "news-line" }, url,
       h("button", { type: "button", onclick: run(() => call("PUT", `/${s.key}`, { enabled: s.enabled, url: url.value.trim() })) }, "Save URL"),
       h("label", {}, h("input", { type: "checkbox", checked: s.enabled, onchange: (e) => run(() => call("PUT", `/${s.key}`, { enabled: e.target.checked }))() }), " Enabled"),
@@ -88,7 +88,9 @@ function row_(s, url, msg, run) {
     h("div", { class: "news-meta" },
       h("span", {}, `Last OK fetch: ${when(s.last_ok_at)}`), h("span", {}, `Newest item: ${age(s.newest_item_at)}`),
       s.last_error ? h("span", { class: "news-err" }, `Last error: ${s.last_error}`) : null,
-      verify?.status && verify.status !== "VERIFIED" ? h("span", { class: "news-err" }, `Verification: ${verify.status}`) : null, msg));
+      verify?.status && verify.status !== "VERIFIED"
+        ? h("span", { class: "news-err" }, `Verification: ${verify.status}${verify.http_status != null ? ` (HTTP ${verify.http_status})` : ""}`)
+        : null, msg));
 }
 
 async function load() {
@@ -96,7 +98,7 @@ async function load() {
   try {
     const { sources } = await call("GET", "");
     newsHost.replaceChildren(h("h3", { id: "news-sources-h" }, "Intelligence sources"),
-      h("p", { class: "news-note" }, "Feeds are off and unverified until you check them. Nothing is fetched until you press Check source."), ...sources.map(row));
+      h("p", { class: "news-note" }, "Feeds marked UNVERIFIED stay off until checked. Verified feeds poll automatically when enabled; press Check source to re-verify any URL."), ...sources.map(row));
   } catch (e) { newsHost.replaceChildren(h("h3", { id: "news-sources-h" }, "Intelligence sources"), stateMsg("error", `Sources unavailable: ${e.message}`)); }
 }
 window.addEventListener("nexus:view", load);
