@@ -43,6 +43,8 @@ def score(horizon, metrics, *, quote=None, fundamentals=None, regime=None, setti
     m = metrics
     turnover = m.get("median_turnover_21")
     f = {}
+    extras = {}
+    weighted = []
     reason = None
     if horizon == "intraday":
         if m.get("close") is None or m.get("prior_close") in (None, 0) or turnover is None:
@@ -52,26 +54,36 @@ def score(horizon, metrics, *, quote=None, fundamentals=None, regime=None, setti
             if (why := quote_rejection(q)):
                 return _fail(why)
             chg, gap, rv, turnover = q["change_pct"], quote.get("gap_pct"), quote.get("rel_volume", m.get("rel_volume")), q["turnover"]
-            f["spread"] = -q["spread"] * 2000
+            extras["spread"] = -q["spread"] * 2000
         else:  # no live quote: last session stands in, flagged as an estimate
             if turnover < 500_000:
                 return _fail("Turnover below 5 lakh")
             chg, gap, rv = (m["close"] / m["prior_close"] - 1) * 100, None, m.get("rel_volume")
-            f["estimate"] = 1
+            extras["estimate"] = 1
             reason = "PRE-OPEN ESTIMATE"
-        f.update(momentum=_t(chg, 3, 25), gap=_t(gap, 2, 8), rel_volume=_t(None if rv is None else rv - 1, 1.5, 12),
-                 liquidity=_liq(turnover), atr=_t(None if m.get("atr14_pct") is None else m["atr14_pct"] - 1.5, 2, 5),
-                 regime=-6 if regime == "BROAD_DECLINE" else 6 if regime == "BROAD_ADVANCE" else 0)
+        weighted = [
+            ("momentum", chg, 25, _t(chg, 3, 25)),
+            ("gap", gap, 8, _t(gap, 2, 8)),
+            ("rel_volume", rv, 12, _t(None if rv is None else rv - 1, 1.5, 12)),
+            ("liquidity", turnover if turnover and turnover > 0 else None, 8, _liq(turnover)),
+            ("atr", m.get("atr14_pct"), 5, _t(None if m.get("atr14_pct") is None else m["atr14_pct"] - 1.5, 2, 5)),
+        ]
+        extras["regime"] = -6 if regime == "BROAD_DECLINE" else 6 if regime == "BROAD_ADVANCE" else 0
     elif horizon == "swing":
         if m.get("return_21") is None or turnover is None:
             return _fail("21-session history unavailable")
         if turnover < 500_000:
             return _fail("Turnover below 5 lakh")
         rsi = m.get("rsi_14")
-        f = dict(momentum=_t(m["return_21"], 8, 22), rsi=_t(None if rsi is None else 50 - abs(rsi - 58), 15, 6) if rsi is not None else 0.0,
-                 sma20=_t(m.get("sma20_dist_pct"), 5, 8), breakout=6.0 if m.get("high_20_breakout") else 0.0,
-                 rel_volume=_t(None if m.get("rel_volume") is None else m["rel_volume"] - 1, 1.5, 8),
-                 volatility=-_t(m.get("vol_21"), 4, 4), liquidity=_liq(turnover))
+        weighted = [
+            ("momentum", m["return_21"], 22, _t(m["return_21"], 8, 22)),
+            ("rsi", rsi, 6, _t(None if rsi is None else 50 - abs(rsi - 58), 15, 6) if rsi is not None else 0.0),
+            ("sma20", m.get("sma20_dist_pct"), 8, _t(m.get("sma20_dist_pct"), 5, 8)),
+            ("breakout", m.get("high_20_breakout"), 6, 6.0 if m.get("high_20_breakout") else 0.0),
+            ("rel_volume", m.get("rel_volume"), 8, _t(None if m.get("rel_volume") is None else m["rel_volume"] - 1, 1.5, 8)),
+            ("volatility", m.get("vol_21"), 4, -_t(m.get("vol_21"), 4, 4)),
+            ("liquidity", turnover if turnover and turnover > 0 else None, 8, _liq(turnover)),
+        ]
     elif horizon == "short_term":
         if m.get("return_63") is None or turnover is None:
             return _fail("63-session history unavailable")
@@ -79,9 +91,14 @@ def score(horizon, metrics, *, quote=None, fundamentals=None, regime=None, setti
             return _fail("Turnover below 10 lakh")
         d = m.get("dist_52w_high_pct")
         c = m.get("vol_10_50_ratio")
-        f = dict(momentum=_t(m["return_63"], 15, 20), slope=_t(m.get("sma50_slope_pct"), 3, 8),
-                 near_high=-_t(None if d is None else abs(d), 20, 8), rel_strength=_t(m.get("rs_63"), 10, 12),
-                 contraction=_t(None if c is None else 1 - c, 0.5, 5), liquidity=_liq(turnover))
+        weighted = [
+            ("momentum", m["return_63"], 20, _t(m["return_63"], 15, 20)),
+            ("slope", m.get("sma50_slope_pct"), 8, _t(m.get("sma50_slope_pct"), 3, 8)),
+            ("near_high", d, 8, -_t(None if d is None else abs(d), 20, 8)),
+            ("rel_strength", m.get("rs_63"), 12, _t(m.get("rs_63"), 10, 12)),
+            ("contraction", c, 5, _t(None if c is None else 1 - c, 0.5, 5)),
+            ("liquidity", turnover if turnover and turnover > 0 else None, 8, _liq(turnover)),
+        ]
     elif horizon == "long_term":
         if not fundamentals:
             return _fail("Fundamentals unavailable")
@@ -89,9 +106,15 @@ def score(horizon, metrics, *, quote=None, fundamentals=None, regime=None, setti
         if ret is None:
             return _fail("126-session history unavailable")
         dd, v = m.get("max_drawdown_252"), m.get("vol_21")
-        f = dict(momentum=_t(ret, 30, 14), drawdown=-_t(None if dd is None else abs(dd), 30, 8), volatility=-_t(v, 4, 4),
-                 liquidity=_liq(turnover), roe=_t(fundamentals.get("roe"), 15, 8),
-                 leverage=-_t(fundamentals.get("debt_equity"), 1, 6), growth=_t(fundamentals.get("revenue_growth"), 15, 8))
+        weighted = [
+            ("momentum", ret, 14, _t(ret, 30, 14)),
+            ("drawdown", dd, 8, -_t(None if dd is None else abs(dd), 30, 8)),
+            ("volatility", v, 4, -_t(v, 4, 4)),
+            ("liquidity", turnover if turnover and turnover > 0 else None, 8, _liq(turnover)),
+            ("roe", fundamentals.get("roe"), 8, _t(fundamentals.get("roe"), 15, 8)),
+            ("leverage", fundamentals.get("debt_equity"), 6, -_t(fundamentals.get("debt_equity"), 1, 6)),
+            ("growth", fundamentals.get("revenue_growth"), 8, _t(fundamentals.get("revenue_growth"), 15, 8)),
+        ]
     elif horizon == "multibagger":
         lo, hi = settings.multibagger_turnover
         price = m.get("close")
@@ -101,12 +124,26 @@ def score(horizon, metrics, *, quote=None, fundamentals=None, regime=None, setti
             return _fail("252-session history unavailable")
         if not fundamentals or (fundamentals.get("periods") or 0) < 3:
             return _fail("Fundamentals with 3 reported periods unavailable")
-        f = dict(rel_strength=_t(m.get("rs_63"), 10, 12), momentum=_t(m["return_252"], 60, 8),
-                 earnings=_t(fundamentals.get("earnings_growth"), 25, 14), leverage=-_t(fundamentals.get("debt_equity"), 1, 6),
-                 ownership=_t(fundamentals.get("ownership_signal"), 1, 5), liquidity=_liq(turnover))
+        weighted = [
+            ("rel_strength", m.get("rs_63"), 12, _t(m.get("rs_63"), 10, 12)),
+            ("momentum", m["return_252"], 8, _t(m["return_252"], 60, 8)),
+            ("earnings", fundamentals.get("earnings_growth"), 14, _t(fundamentals.get("earnings_growth"), 25, 14)),
+            ("leverage", fundamentals.get("debt_equity"), 6, -_t(fundamentals.get("debt_equity"), 1, 6)),
+            ("ownership", fundamentals.get("ownership_signal"), 5, _t(fundamentals.get("ownership_signal"), 1, 5)),
+            ("liquidity", turnover if turnover and turnover > 0 else None, 8, _liq(turnover)),
+        ]
     else:
         raise ValueError(f"unknown horizon {horizon!r}")
-    return max(0.0, min(100.0, 50 + sum(f.values()))), f, reason
+    total_weight = sum(w for _k, _raw, w, _v in weighted)
+    avail_weight = sum(w for _k, raw, w, _v in weighted if raw is not None)
+    sum_avail = sum(v for _k, raw, _w, v in weighted if raw is not None)
+    for k, raw, _w, v in weighted:
+        f[k] = v if raw is not None else None
+    factor_coverage = round(avail_weight / total_weight, 4) if total_weight > 0 else 0.0
+    renorm_sum = sum_avail * (total_weight / avail_weight) if avail_weight > 0 else 0.0
+    f.update(extras)
+    f["factor_coverage"] = factor_coverage
+    return max(0.0, min(100.0, 50 + renorm_sum + sum(extras.values()))), f, reason
 
 
 @dataclass(frozen=True)
