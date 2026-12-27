@@ -4,7 +4,8 @@ import { startServer, stopServer } from "../lib/server.mjs";
 import { collectConsole, assertNoOverflow, shot, VIEWPORTS } from "../lib/checks.mjs";
 import { runAxe, assertNoAxeViolations } from "../lib/a11y.mjs";
 
-const WORKSPACES = ["overview", "terminal", "ai-center", "research-studio", "portfolio", "settings"];
+// The redesigned shell: 5 primary rail workspaces + Settings via the header gear (overview/terminal/ai-center/research-studio were retired from the rail).
+const WORKSPACES = ["home", "discover", "ai-research", "portfolio", "activity", "settings"];
 const sizes = ["1366x768", "1920x1080"];
 let browser;
 try {
@@ -17,7 +18,7 @@ try {
   await page.goto(url + "/");
   await page.locator("#connection").filter({ hasText: "Backend stream connected" }).waitFor();
   for (const name of WORKSPACES) {
-    const link = page.locator(`#rail nav a[href="#${name}"]`);
+    const link = name === "settings" ? page.locator("#header-settings") : page.locator(`#rail nav a[href="#${name}"]`);
     if (!(await link.isVisible())) await page.locator("#rail-toggle").click();
     await link.click();
     await page.waitForFunction((n) => window.NexusStore?.getWorkspace() === n, name);
