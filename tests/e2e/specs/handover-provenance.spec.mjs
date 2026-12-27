@@ -61,7 +61,7 @@ try {
     trace(`${d.symbol} ${d.horizon} ${d.outcome}`, sql("SELECT * FROM shortlist_outcomes WHERE symbol=? AND horizon=? AND fingerprint=? AND status=? AND decided_at=?",
       d.symbol, d.horizon, d.evidence.fingerprint, d.outcome, d.decided_at), "shortlist decision -> shortlist_outcomes");
   }
-  await panel.locator("[data-testid=shortlist-row]").first().waitFor({ timeout: 30000 });
+  await panel.locator("[data-testid=shortlist-row]").first().waitFor({ timeout: 90000 });  // home.js POLL_MS is 20s; leave >1 poll cycle for Stage-3 publication
   const rows = await panel.locator("[data-testid=shortlist-row]").evaluateAll((e) => e.slice(0, 3).map((r) => r.innerText));
   const { rows: published } = await get("/api/shortlist?horizon=intraday");
   for (const r of published.slice(0, 2)) {

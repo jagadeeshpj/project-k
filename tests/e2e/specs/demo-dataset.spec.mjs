@@ -56,12 +56,12 @@ try {
   await ws.locator("table.ws-table tbody tr").nth(2).waitFor();
   const guardian = await ws.innerText();
   for (const s of ["INFY", "ICICIBANK", "HDFCBANK"]) assert.ok(guardian.includes(s), `portfolio lists ${s}`);
-  // The unified Portfolio positions table omits legacy guardian.js's "BUY · score" text column; assert the same entry-decision link via the API.
+  // The unified Portfolio positions table omits legacy guardian.js's "BUY · score" text column; assert the exact seeded entry-decision links via the API (scripts/demo_seed.py:194-203 seeds INFY=BUY 71.5, ICICIBANK=HOLD 68.0, HDFCBANK=no decision row).
   const gp = await api("guardian/positions");
-  for (const s of ["INFY", "ICICIBANK", "HDFCBANK"]) {
-    const pos = (gp.positions || []).find((p) => p.symbol === s);
-    assert.ok(pos?.decision?.action === "BUY" && Number.isFinite(pos.decision.score), `portfolio links seeded entry decision for ${s}`);
-  }
+  const bySym = Object.fromEntries((gp.positions || []).map((p) => [p.symbol, p]));
+  assert.ok(bySym.INFY?.decision?.action === "BUY" && Number.isFinite(bySym.INFY.decision.score), "portfolio links seeded BUY decision for INFY");
+  assert.ok(bySym.ICICIBANK?.decision?.action === "HOLD" && Number.isFinite(bySym.ICICIBANK.decision.score), "portfolio links seeded HOLD decision for ICICIBANK");
+  assert.ok(bySym.HDFCBANK, "portfolio includes seeded position HDFCBANK");
 
   // DEMO chip sits beside PAPER MODE: no overflow on a phone
   await page.setViewportSize(VIEWPORTS["390x844"]);
