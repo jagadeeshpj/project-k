@@ -637,3 +637,27 @@ def test_gap_recovery_progress_is_not_a_stall(tmp_path, template):
     p.market.candles = slow
     out = cycle(p, store)
     assert out["ran"] is True and len(calls) >= 3
+
+
+def test_data_summary_merges_db_features_when_ctx_partial(tmp_path, template):
+    u, store = make(tmp_path, template)
+    p, _, _ = pipeline(u)
+    k_fresh, k_stale1, k_stale2, k_empty = list(u.instruments)[:4]
+    p._by_key = {k: u.instruments[k] for k in (k_fresh, k_stale1, k_stale2, k_empty)}
+    with store.connect() as conn:
+        sf.init(conn)
+        sf.save_features(conn, [
+            sf.FeatureRow(k_fresh, "FRESH", "2026-12-21", 50, "TEST", {}, None, "h1"),
+            sf.FeatureRow(k_stale1, "STALE1", "2026-12-21", 50, "TEST", {}, None, "h2"),
+            sf.FeatureRow(k_stale2, "STALE2", "2026-12-18", 50, "TEST", {}, None, "h3"),
+            sf.FeatureRow(k_empty, "EMPTY", "", 0, "", {}, "No bars available", "h4"),
+        ])
+        conn.commit()
+    ctx = sp._Cycle("c", "overnight", frozenset(), False, ShortlistSettings(), NOW, {}, pool=None)
+    ctx.features = {k_fresh: sf.FeatureRow(k_fresh, "FRESH", "2026-12-24", 51, "TEST", {}, None, "h1-new")}
+    summary = p._build_data_summary(store, ctx)
+    bars = summary["bars"]
+    assert bars["reference_imported"] is False
+    assert bars["latest_session"] == "2026-12-24"
+    assert (bars["total"], bars["processed"], bars["fresh"], bars["stale"], bars["missing"], bars["unavailable"]) == (4, 4, 1, 2, 1, 1)
+    assert list(ctx.features.keys()) == [k_fresh]

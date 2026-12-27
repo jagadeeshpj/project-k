@@ -394,10 +394,11 @@ class ShortlistPipeline:
     def _build_data_summary(self, store, ctx) -> dict:
         """Honest full-universe freshness breakdown distinguishing historical cached bars from live quotes."""
         keys = list(self._by_key)
-        feats = ctx.features
-        if not feats and keys:
+        feats = dict(ctx.features)
+        missing_keys = [k for k in keys if k not in feats]
+        if missing_keys:
             with store.connect() as conn:
-                feats = sf.load_features(conn, keys)
+                feats = {**sf.load_features(conn, missing_keys), **feats}
         ref_imported = bool(ctx.reference)
         ref_by_venue = dict(ctx.effective_reference or ctx.reference)
         if not ref_by_venue:
