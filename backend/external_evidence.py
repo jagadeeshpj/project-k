@@ -160,7 +160,12 @@ def research_backup_bundle(bundle):
     projected = cloud_bundle(bundle)
     evidence = projected["evidence"]
     allowed = {name: evidence[name] for name in ("market", "news") if name in evidence}
-    ratios = evidence.get("fundamental", {}).get("reported_ratios")
-    if ratios:
-        allowed["fundamental"] = {"reported_ratios": ratios}
+    fund = evidence.get("fundamental", {})
+    fund_out = {}
+    if fund.get("reported_ratios"):
+        fund_out["reported_ratios"] = fund["reported_ratios"]
+    if isinstance(fund.get("earnings"), dict):
+        fund_out["earnings"] = fund["earnings"]
+    if fund_out:
+        allowed["fundamental"] = fund_out
     return {"symbol": projected["symbol"], "evidence": allowed}

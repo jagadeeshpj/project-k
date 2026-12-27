@@ -300,20 +300,22 @@ def engine_router(engine, providers, current_store, ai_router):
 
         installed = set()
         reachable = False
-        try:
-            async with asyncio.timeout(1.5):
-                models = await providers.installed_models(config_for(store, "ollama"), refresh=False)
-                installed = {row["name"] for row in models}
-                reachable = True
-        except (TimeoutError, ProviderError):
-            pass
+        ollama_cfg = config_for(store, "ollama")
+        if ollama_cfg.enabled and "ollama" not in config.providers_disabled:
+            try:
+                async with asyncio.timeout(0.5):
+                    models = await providers.installed_models(ollama_cfg, refresh=False)
+                    installed = {row["name"] for row in models}
+                    reachable = True
+            except (TimeoutError, ProviderError):
+                pass
 
         compatible = config_for(store, "compatible")
         local_backup = set()
         if compatible.enabled and local_inference("compatible", compatible) and "compatible" not in config.providers_disabled and any(
                 profile.enabled and profile.provider == "compatible" for profile in config.profiles):
             try:
-                async with asyncio.timeout(1.5):
+                async with asyncio.timeout(0.5):
                     local_backup = set(await providers.models("compatible", compatible))
             except (TimeoutError, ProviderError):
                 pass

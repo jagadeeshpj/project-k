@@ -358,7 +358,8 @@ class AIRouter:
     async def complete(self, store, agent, prompt, evidence, validator, *, session_id=None, timeout=25,
                        preferred=None, work=None, diagnostic=False, exclude=None, only=None, max_tokens=400,
                        local_only=False, external=None, external_validator=None, prefer_local=False,
-                       research_id=None, local_reason=None, output_schema=None, external_output_schema=None):
+                       research_id=None, local_reason=None, output_schema=None, external_output_schema=None,
+                       expect_json=True):
         session = active_session(store) if session_id else None
         policy = None
         key = activity_key(research_id, agent)
@@ -431,7 +432,7 @@ class AIRouter:
                         scope["work"] = work
                     provider_started = monotonic()
                     raw = await self.providers.complete(store, model.provider, prompt, body, max_tokens, model_name,
-                                                        agent=agent, model_config=route.config, json_mode=model.json_mode,
+                                                        agent=agent, model_config=route.config, json_mode=(model.json_mode and expect_json),
                                                         output_schema=external_output_schema if projected else output_schema, **scope)
                     try:
                         parse_started = monotonic()

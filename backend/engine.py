@@ -44,8 +44,9 @@ ROLES = {
                             "Compare with the same quarter a year earlier, treat flagged one-off profit as low quality, "
                             "state the period end date, and treat ownership trend as context, not a signal.",
     "Quantitative": "Evaluate volatility, volume, costs, order-flow edge and strategy eligibility.",
-    "Critical Review": "Independently challenge risks and contradictions. Never emit a neutral approval; APPROVE only with "
-                       "objections_checked and empty unresolved_risks. Return flag_reviews per red flag "
+    "Critical Review": "Independently challenge risks and contradictions. Never emit a neutral approval. "
+                       "If decision is APPROVE, objections_checked MUST be a non-empty list of concrete risks/objections you checked "
+                       "and unresolved_risks MUST be []; otherwise return HOLD or REJECT. Return flag_reviews per red flag "
                        "(code matching the flag's id, issue, evidence, assessment, status: RESOLVED/UNRESOLVED); state oldest input age.",
 }
 REVIEW_REQUEST_SLOTS = len(ROLES) + 2
@@ -97,9 +98,13 @@ class Review(BaseModel):
 
 
 def _critical_schema_extra(schema):
-    # strict providers see flag_reviews as required with the FlagReview item schema; validation stays lenient
-    schema.setdefault("required", []).append("flag_reviews")
-    schema["properties"]["flag_reviews"] = {"type": "array", "maxItems": 6, "items": FlagReview.model_json_schema()}
+    # strict providers require every property (and nested object property) to appear in `required`
+    flag_schema = FlagReview.model_json_schema()
+    flag_schema["additionalProperties"] = False
+    flag_schema["required"] = sorted(flag_schema.get("properties", {}))
+    schema["properties"]["flag_reviews"] = {"type": "array", "maxItems": 6, "items": flag_schema}
+    schema["additionalProperties"] = False
+    schema["required"] = sorted(schema.get("properties", {}))
 
 
 class CriticalReview(Review):
@@ -600,7 +605,7 @@ class Engine:
                                                        external=projection, external_validator=validate_projected if projection else None,
                                                        prefer_local=backup, output_schema=review_schema(available, base=base),
                                                        external_output_schema=review_schema(projection["evidence"], may_approve, base) if projection else None,
-                                                       max_tokens=((420 if critical else 260) if session_id else 320) + (min(240, 60 * flag_count) if critical else 0),
+                                                       max_tokens=(560 if critical else (260 if session_id else 320)) + (min(240, 60 * flag_count) if critical else 0),
                                                        **scope)
             elif not local_inference(provider, config_for(store, provider)):
                 return None, round((monotonic() - started) * 1000), "Router required for cloud inference"

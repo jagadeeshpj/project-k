@@ -242,7 +242,7 @@ def buddy_analysis_router(current_store, market, providers, fixture_mode, ai_rou
             return {**ai, "reason": "No eligible AI model. Register a free or local model in AI Router."}
         try:
             text, route = await ai_router.complete(store, "Buddy", PROMPT, payload, lambda raw: raw.strip(), diagnostic=True,
-                                                   max_tokens=700, external=public)
+                                                   max_tokens=700, external=public, expect_json=False)
             return {"state": "ok", "label": "AI", "provider": route["provider"], "model": route["model"], "text": NUMBER.sub(REDACTED, text)}
         except (ProviderError, OSError, ValueError) as error:
             log.warning("buddy-analysis provider failed: %r", error)
