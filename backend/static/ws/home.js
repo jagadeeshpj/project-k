@@ -293,7 +293,10 @@ function paintMetrics() {
   const jobs = last.research?.active_jobs?.filter((j) => j.state === "RUNNING").length ?? null;
   const tasks = agentsBusy == null && jobs == null ? null : (agentsBusy ?? 0) + (jobs ?? 0);
   const aiLabel = tasks == null ? "—" : tasks > 0 ? `ACTIVE (${int(tasks)})` : pretty(sess?.state ?? "IDLE");
-  const mktLabel = dash?.quote_source ? dash.quote_source : ws?.connection ? pretty(ws.connection) : "—";
+  const closedMkt = /CLOSED|CLOSING_END|WEEKEND|HOLIDAY|OVERNIGHT|AFTER_HOURS/i.test(String(dash?.market_session || ""));
+  const mktLabel = closedMkt && dash?.quote_source === "STALE"
+    ? "CLOSED (Last close)"
+    : dash?.quote_source ? dash.quote_source : ws?.connection ? pretty(ws.connection) : "—";
   ui.metrics.replaceChildren(
     tile("Portfolio equity", dash ? fmtMoney(dash.equity) : "—", dash ? (dash.equity == null ? "Marks unavailable (stale/missing quotes)" : `${dash.quote_source} quotes`) : "Portfolio unavailable"),
     tile("Available cash", dash ? fmtMoney(dash.available_cash_paise / 100) : "—", dash ? `Total cash ${fmtMoney(dash.cash)}` : "Portfolio unavailable"),
@@ -342,7 +345,7 @@ function paintMarketStatus() {
   if (dash?.indices) {
     for (const el of ui.marketBox.querySelectorAll("[data-index]")) {
       const tick = dash.indices[el.dataset.index];
-      el.textContent = tick ? `${fmtMoney(tick.price)}${tick.source === "STALE" ? " · stale" : ""}` : "—";
+      el.textContent = tick ? `${fmtNum(tick.price)}${tick.source === "STALE" ? " · stale" : ""}` : "—";
     }
   }
 }
@@ -402,7 +405,9 @@ function paintBriefing() {
   items.sort((a, b) => b.t - a.t);
   ui.briefing.replaceChildren(items.length ? h("ul", { class: "mission-list briefing" }, items.slice(0, 8).map((i) =>
     h("li", {}, h("a", { href: "#activity", class: "brief-row", title: "Open in Activity" },
-      h("strong", {}, i.symbol), badge(i.action, ACTION_KIND[i.action] ?? ""), h("span", { class: "reason" }, i.reason)))))
+      h("strong", {}, i.symbol), badge(i.action, ACTION_KIND[i.action] ?? ""),
+      i.t && Number.isFinite(i.t) ? h("time", { datetime: new Date(i.t * 1000).toISOString() }, `${clock(i.t)} IST`) : null,
+      h("span", { class: "reason" }, i.reason)))))
     : stateMsg("empty", "No decisions recorded yet."));
 }
 
@@ -587,6 +592,7 @@ function paintNews(activity, risks) {
     return;
   }
   const stories = new Map();
+  const seenTitles = new Set();
   for (const e of activity?.events ?? []) {
     if (String(e.step).startsWith("review:")) continue;
     const key = `${e.story_id}:${e.symbol}`;
@@ -596,7 +602,14 @@ function paintNews(activity, risks) {
   }
   const open = (risks?.risks ?? []).filter((r) => r.tier !== "CLEARED");
   const byTier = Object.entries(TIER).map(([t, label]) => [label, open.filter((r) => r.tier === t).length]);
-  const rows = [...stories.values()].slice(0, 6);
+  const rows = [];
+  for (const s of stories.values()) {
+    const titleKey = String(s.steps.found ?? "").replace(/^News found:\s*/i, "").trim().toLowerCase();
+    if (titleKey && seenTitles.has(`${s.symbol}:${titleKey}`)) continue;
+    if (titleKey) seenTitles.add(`${s.symbol}:${titleKey}`);
+    rows.push(s);
+    if (rows.length >= 6) break;
+  }
   ui.newsBox.replaceChildren(
     risks == null ? stateMsg("unavailable", "News risks unavailable.")
       : h("p", { class: "mission-note news-tiers" }, "Open news risks: ", byTier.map(([l, n]) => `${l} ${n}`).join(" · "), ` · ${fmtUpdated(newsAt || Date.now(), "Checked")} `,
@@ -628,7 +641,7 @@ poll("home:news", () => refreshNews(true), NEWS_MS, "home");
 // ---- Collapsed System Details: research health + shortlist telemetry mount here so Home stays calm ----
 let slRegion = null, slHandle = null, rhRegion = null;
 const slInactive = (t) => (t?.pipeline?.window && t.pipeline.window !== "market" && t.pipeline.window !== "pre_market")
-  ? "Monitoring inactive: market closed. Live market monitoring resumes at the next session." : "";
+  ? "Live market monitoring paused (market closed); overnight/pre-market shortlist checks may still run." : "";
 
 async function paintResearchHealth() {
   const host = ui?.systemDetails;

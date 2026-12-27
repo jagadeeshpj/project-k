@@ -44,7 +44,7 @@
 
 /* Content grid */
 .mission-cols { grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); align-items: start; }
-.mission-cols .ws-body { min-height: 180px; }
+.mission-cols .ws-body { min-height: 180px; overflow-x: auto; max-width: 100%; }
 #ws-home .ws-table td:nth-child(2) { max-width: 155px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #ws-home .ws-table th, #ws-home .ws-table td { padding-inline: 6px; }
 .mission-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: 12px; }
@@ -82,7 +82,8 @@
 .home-system-details[open] > summary { border-bottom: 1px solid var(--line); color: var(--text); }
 .home-system-body { padding: 10px 12px; }
 .home-telemetry-grid { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; align-items: center; }
-.home-telemetry-pill { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border: 1px solid var(--line-strong); border-radius: var(--radius-pill); background: var(--raised); color: var(--text); font: 700 10.5px var(--font-mono); white-space: nowrap; }
+.home-telemetry-pill { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border: 1px solid var(--line-strong); border-radius: var(--radius-pill); background: var(--raised); color: var(--text); font: 700 10.5px var(--font-mono); white-space: nowrap; max-width: 100%; }
+@media (max-width: 560px) { .home-telemetry-pill { white-space: normal; overflow-wrap: anywhere; border-radius: var(--radius-sm); } }
 .home-telemetry-pill.pos { color: var(--pos); border-color: var(--pos); background: var(--pos-tint); }
 .home-telemetry-pill.warn { color: var(--warn); border-color: var(--warn); background: var(--warn-tint); }
 .home-telemetry-pill.neg { color: var(--neg); border-color: var(--neg); background: var(--neg-tint); }

@@ -1,5 +1,5 @@
 // Mission Control shortlist panel (DS §13). Unmounted until Task 18. DOM is built once and updated in place.
-import { h, panel, badge, stateMsg, fmtNum, fmtPct, fmtTime, poll } from "/assets/ws/ui.js";
+import { h, panel, badge, stateMsg, fmtNum, fmtPct, fmtTime, poll, selectSymbol } from "/assets/ws/ui.js";
 
 const HORIZONS = ["intraday", "swing", "short_term", "long_term", "multibagger"];
 const FRESH_KIND = { FRESH: "pos", AGING: "warn", STALE: "neg", UNAVAILABLE: "", BLOCKED: "neg" };
@@ -10,7 +10,23 @@ const defaultFetch = async (path, opts) => {
   return r.json();
 };
 const list = (items, render, empty) => (items?.length ? h("ul", { class: "sl-list" }, items.map(render)) : stateMsg("empty", empty));
-const kv = (obj) => Object.entries(obj || {}).filter(([, v]) => v == null || typeof v !== "object").map(([k, v]) => `${label(k)}: ${v ?? "—"}`);
+const fmtKvVal = (k, v) => {
+  if (v == null) return "—";
+  if (typeof v === "number" && v > 1e9 && (/(?:_at|_ts|tick|time|test)$/i.test(k))) return `${fmtTime(v)} IST`;
+  return String(v);
+};
+const kv = (obj) => Object.entries(obj || {}).filter(([, v]) => v == null || typeof v !== "object").map(([k, v]) => `${label(k)}: ${fmtKvVal(k, v)}`);
+const fmtResearch = (res) => {
+  if (!res || typeof res !== "object") return "—";
+  const parts = [];
+  if (res.state) parts.push(label(res.state));
+  const ok = res.ok_count ?? res.completed_count ?? res.specialists_ok;
+  const fail = res.failed_count ?? res.specialists_failed;
+  if (ok != null || fail != null) parts.push(`${ok ?? 0}✓/${fail ?? 0}✗`);
+  const ts = res.completed_at ?? res.finished_at ?? res.updated_at;
+  if (ts) parts.push(`${fmtTime(ts)} IST`);
+  return parts.join(" · ") || "—";
+};
 
 export function mountShortlistPanel(root, { fetchJson = defaultFetch, pollMs = 6000, initialTelemetry = null } = {}) {
   if (!document.querySelector("link[data-shortlist-css]")) document.head.append(h("link", { rel: "stylesheet", href: "/assets/ws/shortlist-panel.css", "data-shortlist-css": "" }));
@@ -19,7 +35,13 @@ export function mountShortlistPanel(root, { fetchJson = defaultFetch, pollMs = 6
   const rowsByHorizon = {};
   const slots = {};
   const slot = (id, title, extra = {}) => { slots[id] = h("div", { ...extra }); return panel(title, slots[id]); };
-  const tabBtns = HORIZONS.map((hz) => h("button", { type: "button", "data-testid": `horizon-tab-${hz}`, "aria-pressed": hz === horizon ? "true" : "false", onclick: () => { horizon = hz; tabBtns.forEach((b, i) => b.setAttribute("aria-pressed", HORIZONS[i] === hz ? "true" : "false")); refresh(); } }, label(hz)));
+  const tabBtns = HORIZONS.map((hz) => h("button", { type: "button", "data-testid": `horizon-tab-${hz}`, "aria-pressed": hz === horizon ? "true" : "false", onclick: () => {
+    horizon = hz;
+    tabBtns.forEach((b, i) => b.setAttribute("aria-pressed", HORIZONS[i] === hz ? "true" : "false"));
+    rows = hz in rowsByHorizon ? rowsByHorizon[hz] : null;
+    renderRows();
+    refresh();
+  } }, label(hz)));
   const down = h("div", { class: "sl-down", "data-testid": "backend-down", role: "alert", hidden: true }, "Backend unreachable: monitoring is inactive. Showing the last known data.");
 
   const el = h("div", { class: "sl-panel", "data-testid": "shortlist-panel" },
@@ -52,14 +74,21 @@ export function mountShortlistPanel(root, { fetchJson = defaultFetch, pollMs = 6
   function renderRows() {
     slots.shortlist.replaceChildren(!rows ? stateMsg("loading", "Loading…") : !rows.length ? stateMsg("empty", "No shortlist for this horizon yet.") :
       h("table", { class: "ws-table" },
-        h("thead", {}, h("tr", {}, ["#", "Symbol", "Score", "Status", "Freshness", "Reason"].map((t) => h("th", { scope: "col" }, t)))),
-        h("tbody", {}, rows.map((r) => h("tr", { "data-testid": "shortlist-row", "data-freshness": r.freshness ?? "UNAVAILABLE" },
-          h("td", {}, r.rank ?? "—"),
-          h("td", {}, h("strong", {}, r.symbol ?? "—"), r.name ? h("span", { class: "sl-name" }, ` ${r.name}`) : null),
-          h("td", {}, r.score == null ? "UNAVAILABLE" : fmtNum(r.score, 1)),
-          h("td", {}, label(r.status)),
-          h("td", {}, badge(r.freshness ?? "UNAVAILABLE", FRESH_KIND[r.freshness] ?? "")),
-          h("td", { class: "sl-reason" }, (Array.isArray(r.reasons) && r.reasons.length ? r.reasons.join("; ") : r.reason) || "—"))))));
+        h("thead", {}, h("tr", {}, ["#", "Symbol", "Score", "Status", "Freshness", "Research", "Reason"].map((t) => h("th", { scope: "col" }, t)))),
+        h("tbody", {}, rows.map((r) => {
+          const ts = r.published_at ?? r.updated_at;
+          const researchTxt = r.research ? fmtResearch(r.research) : (ts ? `Published ${fmtTime(ts)} IST` : "—");
+          return h("tr", { "data-testid": "shortlist-row", "data-freshness": r.freshness ?? "UNAVAILABLE" },
+            h("td", {}, r.rank ?? "—"),
+            h("td", {}, r.symbol
+              ? h("a", { href: "#ai-research", onclick: () => selectSymbol(r.symbol) }, h("strong", {}, r.symbol))
+              : h("strong", {}, "—"), r.name ? h("span", { class: "sl-name" }, ` ${r.name}`) : null),
+            h("td", {}, r.score == null ? "UNAVAILABLE" : fmtNum(r.score, 1)),
+            h("td", {}, label(r.status)),
+            h("td", {}, badge(r.freshness ?? "UNAVAILABLE", FRESH_KIND[r.freshness] ?? "")),
+            h("td", { class: "sl-reason" }, researchTxt),
+            h("td", { class: "sl-reason" }, (Array.isArray(r.reasons) && r.reasons.length ? r.reasons.join("; ") : r.reason) || "—"));
+        })))));
   }
 
   function render(t) {
@@ -152,6 +181,9 @@ export function mountShortlistPanel(root, { fetchJson = defaultFetch, pollMs = 6
             revisions[hz] = rev;
             rows = nextRows.length || !(hz in rowsByHorizon) ? nextRows : rowsByHorizon[hz];
             rowsByHorizon[hz] = rows;
+            renderRows();
+          } else if (rows !== rowsByHorizon[hz]) {
+            rows = rowsByHorizon[hz];
             renderRows();
           }
         }

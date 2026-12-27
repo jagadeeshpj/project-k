@@ -1734,6 +1734,10 @@ async function start() {
       api("discovery/focus", "POST", { symbol: state.symbol }).catch(() => {});
     }
     window.dispatchEvent(new CustomEvent("nexus:view", { detail: { page: state.page, symbol: state.symbol, fixture: dashboard.quote_source === "SIMULATED" } }));
+    api("system").then((sys) => {
+      text("scanner-state", sys.last_error ? "Scanner error" : sys.session_scanner ?
+        "Trading-session worker " + sys.session_scanner.toLowerCase() : sys.scanner_enabled ? "Fixture review enabled" : "Fixture review paused");
+    }).catch(() => {});
     connectStream();
   } catch (error) {
     connection(false, "Backend setup unavailable");
