@@ -5,7 +5,7 @@ import re
 import sqlite3
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 PASS_TTL_SECONDS = 300
 
@@ -94,6 +94,8 @@ def require_investor_gate(conn: sqlite3.Connection, symbol: str, side: str, *, p
         raise ValueError(f"Investor gate: No investor analysis on record for {symbol}. Run the analysis before buying.")
     elif row["verdict"] != "PASS":
         raise ValueError(_gate_error(row))
+    elif row["expires_at"] <= now:
+        raise ValueError(f"Investor gate: PASS for {symbol} expired")
     if resolved:
         for (sym,) in conn.execute("SELECT DISTINCT symbol FROM investor_gate_verdicts WHERE issuer=?", (resolved,)).fetchall():
             if autonomous and sym == row["symbol"]:
@@ -110,6 +112,14 @@ class FlagReview(BaseModel):
     evidence: list[str] = Field(max_length=4)
     assessment: str = Field(max_length=300)
     status: Literal["RESOLVED", "UNRESOLVED"]
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_id_to_code(cls, value):
+        if isinstance(value, dict) and "id" in value and "code" not in value:
+            value = dict(value)
+            value["code"] = value.pop("id")
+        return value
 
 
 GENERIC_ASSESSMENTS = ("no major concerns", "no major concern", "not significant", "nothing material", "n/a", "looks fine",
