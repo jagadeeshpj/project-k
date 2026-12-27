@@ -19,7 +19,7 @@ from typing import Any, Literal
 
 from backend.ai_providers import ENDPOINTS, ProviderError, config_for, local_inference
 from backend.activity import publish
-from backend.cash_equity_costs import adverse_price
+from backend.cash_equity_costs import adverse_price, horizon_cost_feasibility
 from backend.core import execute, precheck_paper_costs, utcnow
 from backend.execution_trace import managed_candidate, record_stage
 from backend.investor_gate import FlagReview, evaluate_gate, forced_override, load_gate_settings, record_verdict
@@ -83,6 +83,7 @@ class EngineConfig(BaseModel):
     allow_cloud_research_review: bool = False
     research_cloud_backup: bool = False
     evidence_failure_limit: int = Field(3, ge=1, le=20)  # MR-32: consecutive failed evidence fetches before admission pauses
+    cost_feasibility_prescreen: bool = False  # Task B5: opt-in skip AI when horizon net R:R < floor after costs
     llm_enabled: bool = True  # Set False or NEXUS_LLM_ENABLED=false for zero-LLM deterministic fast path
 
 
@@ -858,7 +859,31 @@ class Engine:
         reviews_started = monotonic()
         if blocked:
             store.audit("risk_rejected", {"symbol": symbol, "candidate": identifier, "reason": "Information compliance hold"})
-        if not blocked:
+        horizon = row.get("strategy", "intraday")
+        cost_feas = None
+        with store.connect() as conn:
+            plan_for_feas = strategy_book.load(conn).strategies.get(horizon)
+        if plan_for_feas and row.get("price") and float(row["price"]) > 0 and plan_for_feas.capital_rupees > 0:
+            try:
+                cost_feas = horizon_cost_feasibility(
+                    horizon, paise(row["price"]), plan_for_feas.capital_rupees * 100, 0,
+                    stop_pct=plan_for_feas.stop_pct, target_pct=plan_for_feas.target_pct,
+                    min_reward_risk=plan_for_feas.min_reward_risk,
+                    slippage_bps=config.paper_slippage_bps, impact_bps=config.paper_impact_bps,
+                )
+                with store.connect() as conn:
+                    candidate_details(conn, identifier, cost_feasibility=cost_feas)
+            except (ValueError, KeyError, TypeError):
+                cost_feas = None
+        early_cost_skip = bool(not blocked and config.cost_feasibility_prescreen and cost_feas is not None and not cost_feas["feasible"])
+        early_missing_financials = False
+        if not blocked and not early_cost_skip and "investor_analysis" in evidence:
+            ia = evidence.get("investor_analysis")
+            earnings_blk = ia.get("earnings") if isinstance(ia, dict) else None
+            if not isinstance(earnings_blk, dict) or earnings_blk.get("data_state") == "MISSING":
+                early_missing_financials = True
+        prescreen_skip = early_cost_skip or early_missing_financials
+        if not blocked and not prescreen_skip:
             ready_roles = [role for role, source in REQUIRED_EVIDENCE.items() if source in available]
             with store.connect() as conn:
                 candidate_details(conn, identifier, required_ai_roles=ready_roles)
@@ -956,17 +981,23 @@ class Engine:
         consensus = (unanimous({role: item[0] for role, item in verdicts.items()})
                      and sealed_quorum(sealed, symbol, evidence_snapshot(symbol, evidence["evidence"])))
         gated = bool(consensus and gate and gate["verdict"] != "PASS")
-        approved = bool(consensus and gate and gate["verdict"] == "PASS")
-        action = "BUY" if approved else "INCOMPLETE" if self.discovery and len(votes) < len(ROLES) else "HOLD"
+        approved = bool(not prescreen_skip and consensus and gate and gate["verdict"] == "PASS")
+        action = "BUY" if approved else "INCOMPLETE" if self.discovery and not prescreen_skip and len(votes) < len(ROLES) else "HOLD"
         missing = [EVIDENCE_LABELS[key] for key in EVIDENCE_LABELS if key not in available]
         failed = [role for role, (result, _, _) in verdicts.items() if not result]
         objections = [role for role, item in verdicts.items() if item[0] and (item[0].decision != "APPROVE" or item[0].objections)]
-        reason = ("Information compliance hold" if blocked else "Missing " + ", ".join(missing) if missing else
+        reason = ("Information compliance hold" if blocked else
+                  "Cost-feasibility prescreen: net R:R below floor after modeled costs" if early_cost_skip else
+                  "Investor gate insufficient data: quarterly financials missing" if early_missing_financials else
+                  "Missing " + ", ".join(missing) if missing else
                   "Specialist review unavailable: " + ", ".join(failed) if failed else
                   "Approval withheld by " + ", ".join(objections) if objections else
                   "Investor gate: " + "; ".join(gate["reasons"]) if gated else None)
         failure_text = " ".join(error or "" for _, _, error in verdicts.values()).lower()
-        outcome = ("RISK_REJECTED" if blocked else "MISSING_EVIDENCE" if missing else
+        outcome = ("RISK_REJECTED" if blocked else
+                   "COST_INFEASIBLE" if early_cost_skip else
+                   "INVESTOR_GATE_INSUFFICIENT_DATA" if early_missing_financials else
+                   "MISSING_EVIDENCE" if missing else
                    "BUDGET_EXHAUSTED" if failed and ("budget" in failure_text or "reservation" in failure_text) else
                    "ROUTE_INELIGIBLE" if failed and "no eligible model" in failure_text else "PROVIDER_FAILED" if failed else
                    "STRATEGIC_REJECT" if "REJECT" in votes.values() or any(result and result.objections for result, _, _ in verdicts.values()) else
