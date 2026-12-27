@@ -70,6 +70,21 @@ from backend.daily_loss import use_market
 from backend.fast_path import FastPathEngine
 from backend.hybrid_v3 import OutcomeAttributionLedger, revalidate_manual_proposal
 from backend.nse_mcp import NseMcpClient, NseMcpError
+from backend.dq_gate import DQGate
+from backend.hop_timing import EventLoopLagMonitor, HopTimer
+from backend.recorder import MarketRecorder, available_codecs
+
+
+def _env_flag(name: str, default: bool = False) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+_RECORDER_ENABLED = _env_flag("NEXUS_RECORDER", False)
+_DQ_GATE_ENABLED = _env_flag("NEXUS_DQ_GATE", False)
+_HOP_TIMING_ENABLED = _env_flag("NEXUS_HOP_TIMING", False)
 
 log = logging.getLogger(__name__)
 store = Store()
@@ -77,6 +92,20 @@ market = UpstoxMarket()
 fast_path = FastPathEngine()
 nse_mcp = NseMcpClient()
 outcome_ledger = OutcomeAttributionLedger()
+hop_timer = HopTimer(sample_kind="LIVE", forward_perf_log=False) if _HOP_TIMING_ENABLED else None
+dq_gate = DQGate() if _DQ_GATE_ENABLED else None
+recorder = (
+    MarketRecorder(
+        os.environ.get("NEXUS_RECORDER_DIR") or (Path(store.path).parent / "market"),
+        format_name=os.environ.get("NEXUS_RECORDER_FORMAT", "auto"),
+        queue_size=int(os.environ.get("NEXUS_RECORDER_QUEUE_SIZE", "16384")),
+        min_free_mb=int(os.environ.get("NEXUS_RECORDER_MIN_FREE_MB", "512")),
+        dq_gate=dq_gate,
+        hop_timer=hop_timer,
+    )
+    if _RECORDER_ENABLED
+    else None
+)
 fast_path.attach(market)
 try:
     fast_path.sync_protected_positions(store)
@@ -187,6 +216,9 @@ async def lifespan(_app):
     shutdown = asyncio.Event()
     with DatabaseLock(store.path):
         perf_log.start(Path(store.path).parent / "perf-logs", perf_enabled())
+        if recorder is not None:
+            recorder.start()
+            market.raw_tick_listeners.append(recorder.enqueue_raw)
         await run_in_threadpool(recover, store)
         await run_in_threadpool(recover_research, store)
         await run_in_threadpool(buddy.recover, store)
@@ -213,13 +245,19 @@ async def lifespan(_app):
             tasks.append(asyncio.create_task(ipo_worker(store, market, shutdown)))
         if shortlist_worker_allowed():
             tasks.append(asyncio.create_task(supervise("shortlist", shortlist.worker, shutdown)))
+        if hop_timer is not None:
+            tasks.append(asyncio.create_task(EventLoopLagMonitor(hop_timer).run(shutdown)))
         try:
             yield
         finally:
             shutdown.set()
+            if recorder is not None and recorder.enqueue_raw in market.raw_tick_listeners:
+                market.raw_tick_listeners.remove(recorder.enqueue_raw)
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            if recorder is not None:
+                recorder.stop()
             perf_log.stop()
             await run_in_threadpool(store.checkpoint_audit)  # S7: clean shutdown pins the chain head off-DB
             if not fixture_mode():
@@ -640,6 +678,37 @@ def put_preferences(value: Preferences, request: Request):
 @app.get("/api/preferences/history")
 def get_preference_history():
     return preference_history(store)
+
+@app.get("/api/system/recorder")
+def system_recorder_status(request: Request):
+    localhost_settings(request)
+    flags = {
+        "NEXUS_RECORDER": _RECORDER_ENABLED,
+        "NEXUS_DQ_GATE": _DQ_GATE_ENABLED,
+        "NEXUS_HOP_TIMING": _HOP_TIMING_ENABLED,
+    }
+    if recorder is not None:
+        return {"flags": flags, **recorder.metrics()}
+    return {
+        "flags": flags,
+        "running": False,
+        "codec": None,
+        "available_codecs": available_codecs(),
+        "queue_depth": 0,
+        "queue_capacity": 0,
+        "peak_queue_depth": 0,
+        "enqueued": 0,
+        "written": 0,
+        "dropped_queue_full": 0,
+        "drop_rate": 0.0,
+        "write_errors": 0,
+        "partitions_written": 0,
+        "low_disk_stopped": False,
+        "integrity_errors": [],
+        "dq_gate": dq_gate.stats() if dq_gate is not None else None,
+        "hop_timing": hop_timer.snapshot() if hop_timer is not None else None,
+    }
+
 
 @app.get("/api/system")
 def system_status():

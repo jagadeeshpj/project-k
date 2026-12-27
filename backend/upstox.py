@@ -388,6 +388,7 @@ class UpstoxMarket:
         self.algo = None  # optional read-only second data route, attached lazily by the data layer
         self.next_calendar_refresh = 0
         self.tick_listeners = []
+        self.raw_tick_listeners = []
 
     def reserve_read(self, priority=False):
         now = monotonic()
@@ -871,6 +872,7 @@ class UpstoxMarket:
         message = _FEED_FROM_STRING(frame)
         received = time()
         emitted = []
+        raw_emitted = []
         isfinite = math.isfinite
         seg_cache = self._segment_cache
         max_ts = received + 5
@@ -882,6 +884,9 @@ class UpstoxMarket:
             provider_at = provider_raw if 0 < provider_raw <= max_ts else None
             quotes = self.quotes
             has_listeners = bool(self.tick_listeners)
+            has_raw = bool(self.raw_tick_listeners)
+            recv_wall_ns = int(received * 1_000_000_000) if has_raw else 0
+            recv_mono_ns = t_frame if has_raw else 0
             for key, tick in message.feeds.items():
                 symbol = reverse.get(key)
                 if not symbol:
@@ -893,10 +898,25 @@ class UpstoxMarket:
                     full = None
                 data = full.ltpc if full is not None else tick.ltpc
                 ltp = data.ltp
+                if has_raw:
+                    seg = seg_cache.get(key)
+                    if seg is None:
+                        seg = key.partition("|")[0]
+                        seg_cache[key] = seg
+                    raw_levels = full.market_level.levels if full is not None else ()
+                    raw_depth = (tuple((lv.bid_p, lv.bid_q, lv.ask_p, lv.ask_q) for lv in raw_levels[:5])
+                                 if raw_levels else ())
+                    raw_vol = full.volume if full is not None else None
                 if not isfinite(ltp) or ltp <= 0:
+                    if has_raw:
+                        raw_emitted.append((key, symbol, seg, ltp, data.cp, data.ltt, raw_vol, raw_depth,
+                                            recv_wall_ns, recv_mono_ns, "R1_INVALID_PRICE"))
                     continue
                 last_trade = data.ltt / 1000
                 if not 0 < last_trade <= max_ts:
+                    if has_raw:
+                        raw_emitted.append((key, symbol, seg, ltp, data.cp, data.ltt, raw_vol, raw_depth,
+                                            recv_wall_ns, recv_mono_ns, "R8_BAD_TIMESTAMP"))
                     continue
                 old = quotes.get(symbol)
                 if old is not None:
@@ -904,6 +924,9 @@ class UpstoxMarket:
                     if last_trade < old_trade or (last_trade == old_trade and provider_at is not None
                                                   and old.get("provider_at") is not None and provider_at < old["provider_at"]):
                         self.out_of_order += 1
+                        if has_raw:
+                            raw_emitted.append((key, symbol, seg, ltp, data.cp, data.ltt, raw_vol, raw_depth,
+                                                recv_wall_ns, recv_mono_ns, "R3_OUT_OF_ORDER"))
                         continue
                 cp = data.cp
                 change = (ltp / cp - 1) * 100 if isfinite(cp) and cp > 0 else None
@@ -922,6 +945,9 @@ class UpstoxMarket:
                     old["fetched_at"] = received
                     if provider_at is not None:
                         old["provider_at"] = provider_at
+                    if has_raw:
+                        raw_emitted.append((key, symbol, seg, ltp, cp, data.ltt, volume, raw_depth,
+                                            recv_wall_ns, recv_mono_ns, "R4_DUPLICATE"))
                     continue
                 seg = seg_cache.get(key)
                 if seg is None:
@@ -936,11 +962,21 @@ class UpstoxMarket:
                 self.last_tick = received
                 if has_listeners:
                     emitted.append((symbol, snap))
+                if has_raw:
+                    raw_emitted.append((key, symbol, seg, ltp, cp, data.ltt, volume, raw_depth,
+                                        recv_wall_ns, recv_mono_ns, None))
         if emitted:
             for listener in tuple(self.tick_listeners):
                 for symbol, snap in emitted:
                     try:
                         listener(symbol, snap)
+                    except Exception:  # noqa: BLE001
+                        pass
+        if raw_emitted:
+            for raw_listener in tuple(self.raw_tick_listeners):
+                for item in raw_emitted:
+                    try:
+                        raw_listener(item)
                     except Exception:  # noqa: BLE001
                         pass
         self.last_frame_ns = perf_counter_ns() - t_frame
