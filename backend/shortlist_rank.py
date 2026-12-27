@@ -140,10 +140,11 @@ def score(horizon, metrics, *, quote=None, fundamentals=None, regime=None, setti
     for k, raw, _w, v in weighted:
         f[k] = v if raw is not None else None
     factor_coverage = round(avail_weight / total_weight, 4) if total_weight > 0 else 0.0
-    renorm_sum = sum_avail * (total_weight / avail_weight) if avail_weight > 0 else 0.0
     f.update(extras)
     f["factor_coverage"] = factor_coverage
-    return max(0.0, min(100.0, 50 + renorm_sum + sum(extras.values()))), f, reason
+    # Do not inflate available factors above total_weight: absent optional factors (e.g. pre-open gap,
+    # <252-bar near_high) contribute 0.0 neutral so strong candidates are not clipped to 100.0.
+    return max(0.0, min(100.0, 50 + sum_avail + sum(extras.values()))), f, reason
 
 
 @dataclass(frozen=True)

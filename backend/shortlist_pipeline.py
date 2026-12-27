@@ -1194,10 +1194,11 @@ class ShortlistPipeline:
             brain.record_outcome(conn, outcome, dossier.fingerprint, now=now)  # upsert: latest verdict wins
             conn.commit()
         rnk = None
-        if ctx.pool and dossier.score is not None:
+        if ctx.pool:
             pool_items = ctx.pool.items[h]
-            if any(c.instrument_key == cand.instrument_key for c in pool_items.values()):
-                target_ord = (-dossier.score, cand.instrument_key)
+            pool_cand = next((c for c in pool_items.values() if c.instrument_key == cand.instrument_key), None)
+            if pool_cand is not None and pool_cand.score is not None:
+                target_ord = (-pool_cand.score, pool_cand.instrument_key)
                 rnk = 1 + sum((-c.score, c.instrument_key) < target_ord for c in pool_items.values() if c.score is not None)
         call(store, sstore.publish, [{"horizon": h, "symbol": dossier.symbol, "instrument_key": cand.instrument_key,
                                       "rank": rnk, "score": dossier.score, "status": outcome.status, "freshness": fresh,

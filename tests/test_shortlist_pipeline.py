@@ -661,3 +661,24 @@ def test_data_summary_merges_db_features_when_ctx_partial(tmp_path, template):
     assert bars["latest_session"] == "2026-12-24"
     assert (bars["total"], bars["processed"], bars["fresh"], bars["stale"], bars["missing"], bars["unavailable"]) == (4, 4, 1, 2, 1, 1)
     assert list(ctx.features.keys()) == [k_fresh]
+
+
+def test_consolidate_ranks_from_pool_candidate_score(tmp_path, template):
+    from backend.shortlist_rank import Pool
+    u, store = make(tmp_path, template)
+    p, _, _ = pipeline(u)
+    pool = Pool({"intraday": {"pool": 5, "detail": 5, "ai": 2}}, warmup=0)
+    k1, k2 = "NSE_EQ|INE000000080", "NSE_EQ|INE000000081"
+    c1 = Candidate("intraday", k1, "ONE", "INE000000080", 99.0, {}, None)
+    c2 = Candidate("intraday", k2, "TWO", "INE000000081", 95.0, {}, None)
+    pool.offer(c1)
+    pool.offer(c2)
+    ctx = sp._Cycle("c", "market", frozenset(), False, ShortlistSettings(), NOW, {"NSE": "2026-12-04"}, pool=pool)
+    # Even if dossier.score is inflated to 100.0 (e.g. stale pool generation), ranks stay unique (1 and 2).
+    d1 = _stub_dossier("ONE"); d1.score = 100.0
+    d2 = _stub_dossier("TWO"); d2.score = 100.0
+    p._consolidate(store, ctx, c1, d1, None, 100.0, 0)
+    p._consolidate(store, ctx, c2, d2, None, 100.0, 0)
+    with store.connect() as c:
+        rows = ss.published(c, "intraday")["rows"]
+    assert [(r["symbol"], r["rank"]) for r in rows] == [("ONE", 1), ("TWO", 2)]

@@ -149,7 +149,7 @@ def published(conn, horizon: str | None = None, *, since_revision: int = 0) -> d
     sql, args = "SELECT * FROM shortlist_published WHERE revision>?", [since_revision]
     if horizon:
         sql, args = sql + " AND horizon=?", args + [horizon]
-    cur = conn.execute(sql + " ORDER BY horizon, rank", args)
+    cur = conn.execute(sql + " ORDER BY horizon, rank IS NULL, rank, score IS NULL, -score, symbol", args)
     names = [d[0] for d in cur.description]
     rows = []
     for raw in cur.fetchall():

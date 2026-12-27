@@ -146,3 +146,14 @@ def test_ties_rank_and_evict_by_instrument_key():
         for i in order:
             p.offer(cand("swing", i, 50.0))
         assert [c.instrument_key for c in p.ranked("swing")] == ["NSE_EQ|K0", "NSE_EQ|K1", "NSE_EQ|K2"]
+
+
+def test_preopen_missing_gap_does_not_inflate_score_to_100():
+    # Pre-open estimate has gap=None (weight 8 of 58). Without inflation, strong stocks retain distinct <100 scores.
+    s1, f1, why1 = score("intraday", {**M, "close": 103.0, "prior_close": 100.0, "rel_volume": 2.5},
+                         quote=None, fundamentals=FUND, regime=None, settings=S)
+    s2, f2, why2 = score("intraday", {**M, "close": 105.0, "prior_close": 100.0, "rel_volume": 3.5},
+                         quote=None, fundamentals=FUND, regime=None, settings=S)
+    assert why1 == why2 == "PRE-OPEN ESTIMATE"
+    assert f1["gap"] is None and f1["factor_coverage"] < 1.0
+    assert s1 < s2 < 100.0
