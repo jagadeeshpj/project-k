@@ -104,8 +104,12 @@
   .app-shell aside { width: min(272px, 85vw); box-shadow: var(--shadow-overlay); z-index: var(--z-drawer); }
   #rail-scrim { z-index: calc(var(--z-drawer) - 1); }
   .search-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } /* visually hidden, still the button name */
-  .search-button { flex: 0 0 auto; margin-left: 0; }
+  .search-button { flex: 0 0 auto; margin-left: 0; min-width: 32px; justify-content: center; gap: 0; padding-inline: 8px; }
+  .search-button::before { content: ""; width: 13px; height: 13px; display: inline-block; flex: 0 0 auto; background: currentColor; -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E") center/contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E") center/contain no-repeat; }
   .ask-label { display: none; }
+}
+@media (min-width: 561px) and (max-width: 850px) {
+  .search-button { gap: 6px; }
 }
 @media (max-width: 560px) {
   .topbar { gap: 4px 6px; padding: 4px 8px; }
