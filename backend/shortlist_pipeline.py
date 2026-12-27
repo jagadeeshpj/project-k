@@ -618,6 +618,12 @@ class ShortlistPipeline:
         self._sources = self.sources_factory(store)
         self._keys = {u["symbol"].upper(): u for u in universe}
         self._by_key = {u["instrument_key"]: u for u in universe}
+        if self._by_key:
+            for h in HORIZONS:
+                zero_q = q.get(h, {}).get("pool", 0) <= 0
+                for ident, c in list(pool.items[h].items()):
+                    if zero_q or c.instrument_key not in self._by_key:
+                        pool._drop(h, ident)
         if self._sources.setup in (None, detail._ABSENT["setup"]):  # T9 left setup unwired; local bars only
             self._sources.setup = lambda symbol: cached_setup(store, (self._keys.get(symbol.upper()) or {}).get(
                 "instrument_key"), symbol, now)
@@ -1105,7 +1111,8 @@ class ShortlistPipeline:
             save_dossier(conn, dossier)
             prior = research_view(_latest_done(conn, dossier.symbol, h))
             since = trig.since(conn, dossier.symbol, int(prior["completed_at"] or 0)) if prior else 0
-            if dossier.passes and getattr(dossier, "ai_eligible", True) and "stage4" in ctx.work and not ctx.estop and self._in_ai(ctx, cand):
+            if (dossier.passes and getattr(dossier, "ai_eligible", True) and "stage4" in ctx.work and not ctx.estop
+                    and (not self._by_key or cand.instrument_key in self._by_key) and self._in_ai(ctx, cand)):
                 ok, _why = trig.reusable(
                     prior if prior and prior.get("status") == "COMPLETE" and prior.get("completed_at") else None,
                     fingerprint=dossier.fingerprint, now=self._now(), price=price, triggers_since=since, horizon=h,
@@ -1205,9 +1212,16 @@ class ShortlistPipeline:
             if pool_cand is not None and pool_cand.score is not None:
                 target_ord = (-pool_cand.score, pool_cand.instrument_key)
                 rnk = 1 + sum((-c.score, c.instrument_key) < target_ord for c in pool_items.values() if c.score is not None)
+        pub_reasons = list(outcome.reasons)
+        if outcome.status == "INCOMPLETE" and view is None and "no investor gate verdict on record" in pub_reasons:
+            if ctx.pool is not None:
+                pub_reasons.append(
+                    "awaiting AI research dispatch" if self._in_ai(ctx, cand)
+                    else "stage 3 detail only: not selected for AI research yet"
+                )
         call(store, sstore.publish, [{"horizon": h, "symbol": dossier.symbol, "instrument_key": cand.instrument_key,
                                       "rank": rnk, "score": dossier.score, "status": outcome.status, "freshness": fresh,
-                                      "reasons": outcome.reasons, "research": view, "cycle_id": ctx.id}], now=ctx.now)
+                                      "reasons": pub_reasons, "research": view, "cycle_id": ctx.id}], now=ctx.now)
         self._event("outcome", symbol=dossier.symbol, horizon=h, status=outcome.status, freshness=fresh)
         return outcome
 

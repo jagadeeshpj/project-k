@@ -2,6 +2,7 @@
 
 Free-only settings, hard caps, dedup by evidence fingerprint. Never touches orders, positions or decisions."""
 import json
+import sqlite3
 from datetime import datetime, timedelta
 
 from backend import research_state
@@ -180,6 +181,8 @@ class ResearchDispatcher:
         with self.store.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             expire_stale(conn, now)
+            # Note: research_state enforces UNIQUE INDEX one_running_research_per_lane (mode='individual'),
+            # so at most 1 individual job executes at a time; outstanding_ai_jobs bounds pre-claimed queue slots.
             jobs = self._outstanding(conn)
             slots = settings.outstanding_ai_jobs - jobs
             if window == "market":
@@ -191,6 +194,27 @@ class ResearchDispatcher:
                 "WHERE state='QUEUED' AND (expires_at IS NULL OR expires_at>?)",
                 (int(now),),
             ).fetchall()
+            try:
+                held_syms = {r[0].upper() for r in conn.execute("SELECT symbol FROM positions WHERE quantity > 0")}
+            except sqlite3.OperationalError:
+                held_syms = set()
+            try:
+                cat_elig: dict[str, int] = {}
+                for sym, elig in conn.execute("SELECT UPPER(symbol), MAX(eligible) FROM discovery_catalog WHERE active=1 GROUP BY UPPER(symbol)"):
+                    cat_elig[sym] = int(elig or 0)
+            except sqlite3.OperationalError:
+                cat_elig = {}
+            if cat_elig:
+                keep_queued = []
+                for r in queued:
+                    sym_u = (r["symbol"] or "").upper()
+                    is_prio = (r["trigger_key"] or "").startswith(_PRIORITY_KEYS)
+                    if not is_prio and sym_u not in held_syms and cat_elig.get(sym_u) == 0:
+                        conn.execute("UPDATE shortlist_research SET state='DROPPED',outcome=? WHERE id=?",
+                                     (json.dumps({"reason": "ineligible_in_catalog"}), r["id"]))
+                        continue
+                    keep_queued.append(r)
+                queued = keep_queued
             # One review set serves every horizon of a symbol (same focused job, research cache): rows of a symbol that
             # already has an open job join it for free, siblings queued together share one slot, and never-researched symbols go before refreshes, and groups with more
             # horizons go first (more finished rows per model-second). Position/risk triggers still come first.

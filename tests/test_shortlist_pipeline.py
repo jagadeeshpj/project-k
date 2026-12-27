@@ -704,3 +704,43 @@ def test_gap_recovery_marks_deferred_when_no_broad_fetch_but_respects_estop(tmp_
     assert rec_at == NOW
     rec = json.loads(rec_json)
     assert rec["deferred_network"] is True and rec["reason"] == "no_broad_fetch_in_window"
+
+
+def test_consolidate_labels_stage3_vs_stage4_without_weakening_incomplete(tmp_path, template):
+    from backend.shortlist_rank import Pool
+    u, store = make(tmp_path, template)
+    p, _, _ = pipeline(u)
+    pool = Pool({"intraday": {"pool": 5, "detail": 2, "ai": 1}}, warmup=0)
+    c_ai = Candidate("intraday", "NSE_EQ|INE000000090", "AIQ", "INE000000090", 95.0, {}, None)
+    c_d3 = Candidate("intraday", "NSE_EQ|INE000000091", "D3O", "INE000000091", 90.0, {}, None)
+    pool.offer(c_ai)
+    pool.offer(c_d3)
+    pool.members["intraday"]["detail"].update({"INE000000090", "INE000000091"})
+    pool.members["intraday"]["ai"].add("INE000000090")
+    ctx = sp._Cycle("c", "market", frozenset(), False, ShortlistSettings(), NOW, {"NSE": "2026-12-04"}, pool=pool)
+    out_ai = p._consolidate(store, ctx, c_ai, _stub_dossier("AIQ"), None, 100.0, 0)
+    out_d3 = p._consolidate(store, ctx, c_d3, _stub_dossier("D3O"), None, 100.0, 0)
+    # Fail-closed outcome stays INCOMPLETE with exact brain reason.
+    assert out_ai.status == out_d3.status == "INCOMPLETE"
+    assert out_ai.reasons == out_d3.reasons == ["no investor gate verdict on record"]
+    with store.connect() as c:
+        by_sym = {r["symbol"]: r["reasons"] for r in ss.published(c, "intraday")["rows"]}
+    assert "awaiting AI research dispatch" in by_sym["AIQ"]
+    assert "stage 3 detail only: not selected for AI research yet" in by_sym["D3O"]
+
+
+def test_open_drops_ineligible_and_zero_quota_pool_rows(tmp_path, template):
+    from backend.shortlist_rank import Pool, persist_pool
+    u, store = make(tmp_path, template)
+    p, _, _ = pipeline(u)
+    with store.connect() as c:
+        ensure_schema(c)
+        pool = Pool({"swing": {"pool": 5, "detail": 5, "ai": 2}, "short_term": {"pool": 5, "detail": 5, "ai": 2}}, warmup=0)
+        pool.offer(Candidate("swing", "NSE_EQ|INE000000001", "SWG", "INE000000001", 80.0, {}, None))
+        pool.offer(Candidate("short_term", "NSE_EQ|INE_INELIG", "AERONEU", "INE_INELIG", 85.0, {}, None))
+        pool.offer(Candidate("short_term", "NSE_EQ|INE000000002", "KEEP", "INE000000002", 75.0, {}, None))
+        persist_pool(c, pool, now=NOW)
+    # Weekend window has swing quota == 0.0; INE_INELIG is not in universe.
+    ctx = p._open(store, ShortlistSettings(), "weekend_holiday", frozenset({"positions", "stage1", "stage3", "stage4"}), False, "startup", NOW)
+    assert ctx.pool.items["swing"] == {}
+    assert set(ctx.pool.items["short_term"].keys()) == {"INE000000002"}
