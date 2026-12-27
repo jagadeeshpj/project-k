@@ -158,3 +158,16 @@ def test_intelligence_routes_persist_settings_review_and_apply_local_origin(data
         }
         assert "ABOUT_TEST_PRIVATE" not in client.get("/api/intelligence/status").text
         assert client.post("/api/intelligence/holds/INFY/dismiss").json()["status"] == "DISCARDED"
+
+
+def test_events_sort_score_ranks_equity_symbols_above_blank_macro(database):
+    from backend.intelligence import Evidence, events, ingest
+
+    ingest(database, Evidence("", "governance", "Foreign bank enforcement notice", "sec", "sec",
+                              "https://example.org/fed", "https://example.org/fed",
+                              published_at=1_765_000_000, materiality=90, verified=True))
+    ingest(database, Evidence("INFY", "results", "Infosys Q3 results", "nse", "nse",
+                              "https://example.org/infy", "https://example.org/infy",
+                              published_at=1_765_000_100, materiality=70, verified=True))
+    scored = events(database, sort="score")
+    assert [e["symbol"] for e in scored[:2]] == ["INFY", ""]

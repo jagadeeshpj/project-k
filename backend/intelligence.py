@@ -264,7 +264,8 @@ def events(store, *, category=None, symbol=None, sort="recent", upcoming=False):
         local = datetime.now(timezone(timedelta(hours=5, minutes=30)))
         args.append(int(local.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()))
     where = " WHERE " + " AND ".join(filters) if filters else ""
-    order = ("e.effective_at ASC" if upcoming else "e.materiality DESC, e.updated_at DESC"
+    order = ("e.effective_at ASC" if upcoming
+             else "(e.symbol = '') ASC, e.materiality DESC, e.updated_at DESC"
              if sort == "score" else "e.published_at IS NULL, e.published_at DESC, e.id DESC")
     with store.connect() as conn:
         return [dict(row) for row in conn.execute(EVENT_QUERY + where + " GROUP BY e.id ORDER BY " + order + " LIMIT 150", args)]
