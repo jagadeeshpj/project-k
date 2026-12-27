@@ -179,7 +179,7 @@ def quotas(settings: ShortlistSettings, window: str) -> dict[str, dict[str, int]
             q = {h: (0.15 if h == "intraday" else v * 0.85 / rest if rest else 0.0) for h, v in q.items()}
     out = {h: {} for h in HORIZONS}
     for stage, size in (("pool", settings.pool_size), ("detail", settings.detail_size), ("ai", settings.ai_size)):
-        n = {h: 0 if (h == "intraday" and q[h] <= 0) else max(1, round(size * q[h])) for h in HORIZONS}
+        n = {h: 0 if q[h] <= 0 else max(1, round(size * q[h])) for h in HORIZONS}
         while sum(n.values()) > size:  # trim the largest bucket that can spare one
             big = max((h for h in HORIZONS if n[h] > 1), key=lambda h: n[h], default=None)
             if big is None:
@@ -201,7 +201,7 @@ _WORKLOAD = {
     "pre_market": {"positions", "triggers", "broad_fetch", "stage1", "stage3", "briefing"},
     "market": {"positions", "pool_quotes", "broad_fetch", "stage1", "stage3", "stage4"},
     "after_market": {"positions", "broad_fetch", "stage1", "stage3", "stage4", "backfill"},
-    "overnight": {"positions", "stage3", "stage4"},
+    "overnight": {"positions", "stage1", "stage3", "stage4"},
     "weekend_holiday": {"positions", "broad_fetch", "stage1", "stage3", "stage4"},
 }
 _STOPPED = {"stage3", "stage4", "broad_fetch"}
