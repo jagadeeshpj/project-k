@@ -1174,7 +1174,7 @@ class UpstoxMarket:
                 return "UPSTOX_INTRADAY", interval, bars
         if period == "1D":
             bars = self.candles(settings, symbol, interval, today - timedelta(days=21), today - timedelta(days=1), store=store)
-            if bars:
+            if bars and not interval.endswith(("d", "w", "mo")):
                 last_day = datetime.fromtimestamp(bars[-1]["time"], IST).date()
                 bars = [bar for bar in bars if datetime.fromtimestamp(bar["time"], IST).date() == last_day]
             return "HISTORICAL", interval, bars

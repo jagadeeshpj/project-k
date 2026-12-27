@@ -384,3 +384,23 @@ def test_status_reports_catalog_exchange_breakdown(tmp_path):
     assert merged_status["catalog_size"] == 3
     assert merged_status["catalog_exchanges"] == ["BSE", "NSE"]
     assert merged_status["catalog_by_exchange"] == {"BSE": 2, "NSE": 1}
+
+
+def test_chart_data_keeps_multiple_daily_bars_on_default_period(tmp_path, monkeypatch):
+    market = UpstoxMarket(token_store=WindowsTokenStore(tmp_path / "market.dpapi"))
+    sample = [
+        {"time": 1796269500, "open": 100, "high": 102, "low": 99, "close": 101, "volume": 100},
+        {"time": 1796355900, "open": 101, "high": 103, "low": 100, "close": 102, "volume": 120},
+    ]
+    monkeypatch.setattr(market, "candles", lambda *a, **k: sample)
+    source, resolution, bars = market.chart_data(Store(str(tmp_path / "c.db")), MarketSettings(), "INFY", "1d")
+    assert source == "HISTORICAL" and resolution == "1d" and len(bars) == 2
+
+    intraday = [
+        {"time": 1796269500, "open": 100, "high": 101, "low": 99, "close": 100.5, "volume": 50},
+        {"time": 1796355900, "open": 101, "high": 102, "low": 100, "close": 101.5, "volume": 60},
+    ]
+    monkeypatch.setattr(market, "candles", lambda *a, **k: intraday)
+    _, _, intra_bars = market.chart_data(Store(str(tmp_path / "c.db")), MarketSettings(), "INFY", "5m")
+    # Default 5m/1D without live intraday returns historical fallback or intraday directly; ensure explicit non-empty works.
+    assert len(intra_bars) == 2
