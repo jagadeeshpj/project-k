@@ -32,12 +32,28 @@ import logging
 import math
 import os
 import random
-from time import monotonic
+from time import monotonic, time
 from typing import Any, Awaitable, Callable
+
+from backend.lifecycle import day_key as ist_day_key
 
 log = logging.getLogger("nexus.split_key_router")
 
 PAID_PROVIDER_TAG = "gemini_paid"
+PAID_USAGE_TABLE = "paid_ai_usage_inr"
+PAID_USAGE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS paid_ai_usage_inr (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    provider TEXT NOT NULL,
+    model TEXT,
+    day_ist TEXT NOT NULL,
+    tokens INTEGER NOT NULL,
+    cost_inr REAL NOT NULL,
+    currency TEXT NOT NULL DEFAULT 'INR',
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_paid_ai_usage_inr_provider_day ON paid_ai_usage_inr(provider, day_ist);
+"""
 PRICING_SWITCH_DATE = "2027-01-01"  # UTC calendar date
 SPECIALIST_ROLES = frozenset({
     "TECHNICAL",
@@ -95,6 +111,14 @@ def _safe_nonneg_int(value: Any) -> int:
 
 def _utc_today() -> str:
     return datetime.now(UTC).date().isoformat()
+
+
+def _ist_today() -> str:
+    return ist_day_key()
+
+
+def _ensure_paid_usage_table(conn) -> None:
+    conn.executescript(PAID_USAGE_SCHEMA)
 
 
 def pricing_per_million_usd(model: str, *, as_of_date: str | None = None) -> tuple[float, float]:
@@ -328,31 +352,44 @@ class RouteDecision:
 
 
 class PaidBudgetGuard:
-    """Thread/async-safe local INR budget guard backed by existing SQLite ai_usage."""
+    """Thread/async-safe local INR budget guard backed by additive paid_ai_usage_inr (never writes INR to ai_usage)."""
 
     def __init__(self, config: SplitKeyConfig) -> None:
         self.config = config
         self._async_lock = asyncio.Lock()
 
     def spend_summary(self, store, *, today: str | None = None) -> dict[str, Any]:
-        day_str = (today or _utc_today())[:10]
-        month_prefix = f"{day_str[:7]}%"
+        day_ist = (today or _ist_today())[:10]
+        day_utc = (today or _utc_today())[:10]
+        month_prefix = f"{day_ist[:7]}%"
         daily_inr = 0.0
         monthly_inr = 0.0
         if store is not None:
             with store.connect() as conn:
+                _ensure_paid_usage_table(conn)
                 d_row = conn.execute(
-                    "SELECT COALESCE(SUM(CASE WHEN typeof(cost) IN ('integer','real') AND cost > 0 THEN cost ELSE 0.0 END), 0.0) "
-                    "FROM ai_usage WHERE provider=? AND day=?",
-                    (PAID_PROVIDER_TAG, day_str),
+                    "SELECT COALESCE(SUM(CASE WHEN typeof(cost_inr) IN ('integer','real') AND cost_inr > 0 THEN cost_inr ELSE 0.0 END), 0.0) "
+                    "FROM paid_ai_usage_inr WHERE provider=? AND day_ist=?",
+                    (PAID_PROVIDER_TAG, day_ist),
                 ).fetchone()
                 m_row = conn.execute(
+                    "SELECT COALESCE(SUM(CASE WHEN typeof(cost_inr) IN ('integer','real') AND cost_inr > 0 THEN cost_inr ELSE 0.0 END), 0.0) "
+                    "FROM paid_ai_usage_inr WHERE provider=? AND day_ist LIKE ?",
+                    (PAID_PROVIDER_TAG, month_prefix),
+                ).fetchone()
+                # Read-only compatibility with any legacy pre-isolation gemini_paid INR rows in ai_usage.
+                legacy_d = conn.execute(
+                    "SELECT COALESCE(SUM(CASE WHEN typeof(cost) IN ('integer','real') AND cost > 0 THEN cost ELSE 0.0 END), 0.0) "
+                    "FROM ai_usage WHERE provider=? AND day=?",
+                    (PAID_PROVIDER_TAG, day_ist),
+                ).fetchone()
+                legacy_m = conn.execute(
                     "SELECT COALESCE(SUM(CASE WHEN typeof(cost) IN ('integer','real') AND cost > 0 THEN cost ELSE 0.0 END), 0.0) "
                     "FROM ai_usage WHERE provider=? AND day LIKE ?",
                     (PAID_PROVIDER_TAG, month_prefix),
                 ).fetchone()
-                daily_val = float(d_row[0] or 0.0) if d_row else 0.0
-                monthly_val = float(m_row[0] or 0.0) if m_row else 0.0
+                daily_val = float(d_row[0] or 0.0) + float(legacy_d[0] or 0.0)
+                monthly_val = float(m_row[0] or 0.0) + float(legacy_m[0] or 0.0)
                 daily_inr = daily_val if math.isfinite(daily_val) and daily_val > 0 else 0.0
                 monthly_inr = monthly_val if math.isfinite(monthly_val) and monthly_val > 0 else 0.0
         daily_locked = daily_inr >= self.config.paid_daily_cap_inr
@@ -364,7 +401,10 @@ class PaidBudgetGuard:
         elif daily_locked:
             reason = f"Daily paid INR cap reached (₹{daily_inr:.2f} / ₹{self.config.paid_daily_cap_inr:.2f})"
         return {
-            "day_utc": day_str,
+            "day_ist": day_ist,
+            "day_utc": day_utc,
+            "currency": "INR",
+            "usage_table": PAID_USAGE_TABLE,
             "daily_inr": round(daily_inr, 4),
             "monthly_inr": round(monthly_inr, 4),
             "daily_cap_inr": round(self.config.paid_daily_cap_inr, 2),
@@ -387,21 +427,24 @@ class PaidBudgetGuard:
         model: str | None = None,
         day: str | None = None,
     ) -> float:
-        day_str = (day or _utc_today())[:10]
+        day_ist = (day or _ist_today())[:10]
+        pricing_day = (day or _utc_today())[:10]
         mdl = model or self.config.main_brain_model
         cost_inr = estimate_paid_cost_inr(
             input_tokens,
             output_tokens,
             model=mdl,
             thoughts_tokens=thoughts_tokens,
-            as_of_date=day_str,
+            as_of_date=pricing_day,
             usd_to_inr=self.config.usd_to_inr,
         )
         total_tokens = _safe_nonneg_int(input_tokens) + _safe_nonneg_int(output_tokens) + _safe_nonneg_int(thoughts_tokens)
         with store.connect() as conn:
+            _ensure_paid_usage_table(conn)
             conn.execute(
-                "INSERT INTO ai_usage(provider, day, tokens, cost) VALUES (?, ?, ?, ?)",
-                (PAID_PROVIDER_TAG, day_str, total_tokens, cost_inr),
+                "INSERT INTO paid_ai_usage_inr(provider, model, day_ist, tokens, cost_inr, currency, created_at) "
+                "VALUES (?, ?, ?, ?, ?, 'INR', ?)",
+                (PAID_PROVIDER_TAG, mdl, day_ist, total_tokens, cost_inr, int(time())),
             )
         return cost_inr
 
@@ -647,6 +690,9 @@ class SplitKeyRoleRouter:
         spec_route = self.select_route("TECHNICAL", store, today=today)
         rate_in, rate_out = pricing_per_million_usd(self.config.main_brain_model, as_of_date=spend["day_utc"])
         return {
+            "active_in_engine_review": False,
+            "status_only": True,
+            "note": "SplitKeyRoleRouter is status-only and NOT called by Engine.review() (AIRouter handles specialist calls)",
             "main_brain_tier": "paid_tier_1" if main_route.tier == "PAID" else main_route.tier.lower(),
             "main_brain_model": main_route.model,
             "specialists_tier": "free_tier" if spec_route.tier == "FREE" else (
@@ -663,7 +709,10 @@ class SplitKeyRoleRouter:
             "free_max_concurrency": self.config.free_max_concurrency,
             "paid_max_output_tokens": self.config.paid_max_output_tokens,
             "usd_inr_rate": self.config.usd_to_inr,
+            "pricing_day_ist": spend["day_ist"],
             "pricing_day_utc": spend["day_utc"],
+            "usage_table": PAID_USAGE_TABLE,
+            "usage_currency": "INR",
             "pricing_input_usd_per_m": rate_in,
             "pricing_output_usd_per_m": rate_out,
             "paid_daily_inr": spend["daily_inr"],

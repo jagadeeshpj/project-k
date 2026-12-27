@@ -3,11 +3,33 @@
 import json
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 from backend.activity import label, redacted
 from backend.intelligence import canonical_symbol, held
 from backend.upstox_routes import localhost_settings
+
+SYNTHETIC_NEWS_BASELINE = "neutral synthetic news baseline"
+LEGACY_AGENT_NAMES = frozenset({"Quant", "Research"})
+
+
+def is_legacy_synthetic_decision(row) -> bool:
+    """Return True if a decisions row contains synthetic news baseline text or legacy pre-rename agent names."""
+    try:
+        raw_reports = row["reports"]
+    except (KeyError, IndexError, TypeError):
+        return False
+    if not isinstance(raw_reports, str) or not raw_reports:
+        return False
+    if SYNTHETIC_NEWS_BASELINE in raw_reports.lower():
+        return True
+    try:
+        parsed = json.loads(raw_reports)
+    except (ValueError, TypeError):
+        return False
+    if not isinstance(parsed, list):
+        return False
+    return any(isinstance(r, dict) and r.get("agent") in LEGACY_AGENT_NAMES for r in parsed)
 
 
 def _verdict(row):
@@ -25,13 +47,25 @@ def decision_router(current_store):
     router = APIRouter(prefix="/api/decision-centre")
 
     @router.get("/list")
-    def decisions(request: Request, limit: int = Query(200, ge=1, le=500), exchange: Literal["BOTH", "NSE", "BSE"] = "BOTH"):
+    def decisions(
+        request: Request,
+        response: Response,
+        limit: int = Query(200, ge=1, le=500),
+        exchange: Literal["BOTH", "NSE", "BSE"] = "BOTH",
+        include_legacy: bool = False,
+    ):
         localhost_settings(request)
         with current_store().connect() as conn:
-            rows = conn.execute("""SELECT d.*,o.reason,o.rating,o.state AS state FROM decisions d
-                LEFT JOIN research_decisions r ON r.decision_id=d.id LEFT JOIN opportunity_records o ON o.id=r.candidate
-                ORDER BY d.id DESC LIMIT ?""", (limit,)).fetchall()
+            if include_legacy:
+                rows = conn.execute("""SELECT d.*,o.reason,o.rating,o.state AS state FROM decisions d
+                    LEFT JOIN research_decisions r ON r.decision_id=d.id LEFT JOIN opportunity_records o ON o.id=r.candidate
+                    ORDER BY d.id DESC LIMIT ?""", (limit,)).fetchall()
+            else:
+                rows = conn.execute("""SELECT d.*,o.reason,o.rating,o.state AS state FROM decisions d
+                    LEFT JOIN research_decisions r ON r.decision_id=d.id LEFT JOIN opportunity_records o ON o.id=r.candidate
+                    ORDER BY d.id DESC""").fetchall()
         out = []
+        legacy_excluded_count = 0
         for row in rows:
             item = dict(row)
             sym = str(item.get("symbol") or "").upper()
@@ -39,9 +73,15 @@ def decision_router(current_store):
                 continue
             if exchange == "NSE" and sym.startswith("BSE:"):
                 continue
+            if not include_legacy and is_legacy_synthetic_decision(row):
+                legacy_excluded_count += 1
+                continue
+            if len(out) >= limit:
+                continue
             item["reports"] = [{"agent": label(r.get("agent")), "verdict": label(r.get("verdict")), "rationale": redacted(r.get("rationale")),
                                 "gate": r.get("gate")} for r in json.loads(row["reports"]) if isinstance(r, dict)]
             out.append(item)
+        response.headers["X-Legacy-Excluded-Count"] = str(legacy_excluded_count)
         return out
 
     @router.get("/gate/{symbol}")
