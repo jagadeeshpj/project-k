@@ -114,12 +114,13 @@ def seed_shortlist(backend_app, db):
             conn.executemany("INSERT INTO discovery_catalog VALUES (?,?,?,?,?,?,?)",
                              [(k, i["symbol"], i["exchange"], 1, 1, "2026-01-01", end.isoformat()) for k, i in universe.instruments.items()])
             conn.commit()
-        # Windows spanning the whole day so Stage 3/4 run whenever the spec runs (the real windows are covered by unit tests).
+        # Windows spanning the whole day (and weekday quotas on weekends) so Stage 3/4 publish all horizons whenever the spec runs (the real windows/quotas are covered by unit tests).
         save_settings(store, ShortlistSettings(
             chunk_size=int(os.environ.get("NEXUS_FIXTURE_CHUNK", 250)),
             windows={"pre_market": Window(start="00:00", end="00:00"), "market": Window(start="00:01", end="23:58"),
                      "after_market": Window(start="16:00", end="20:00"), "overnight": Window(start="23:59", end="08:00"),
-                     "weekend_holiday": Window(start="00:00", end="23:59")}))
+                     "weekend_holiday": Window(start="00:00", end="23:59")},
+            weekend_quota=ShortlistSettings().horizon_quota))
     market = backend_app.market
     inner_fetch = fx.fixture_fetch(universe, latency_ms=float(os.environ.get("NEXUS_FIXTURE_UPSTOX_LATENCY_MS", 0)))
     names = {"nifty 50": "NIFTY 50", "sensex": "SENSEX"}
