@@ -60,15 +60,26 @@ def init(conn) -> None:
 
 
 def _fundamentals(rows):
-    """Map cached yearly income rows (newest last) to the keys rank.score reads. Absent inputs stay None."""
+    """Map cached yearly income rows (financial_series is newest-first) to the keys rank.score reads."""
     rows = [r for r in rows or [] if isinstance(r, dict)]
     if not rows:
         return None
-    last = rows[-1]
+    last = max(rows, key=lambda r: r.get("period_ending") or "")
     liab, assets = last.get("total_liabilities_cr"), last.get("total_assets_cr")
     equity = assets - liab if assets is not None and liab is not None else None
     return {"periods": len(rows), "revenue_growth": last.get("revenue_yoy_pct"), "earnings_growth": last.get("earnings_yoy_pct"),
             "debt_equity": liab / equity if equity and equity > 0 else None, "roe": None, "ownership_signal": None}
+
+
+def _gate_status(gate) -> str | None:
+    """Issuer-wide verdict summary for evidence fingerprinting (severity order, independent of row id)."""
+    verdicts = sorted({str(g.get("verdict") or "") for g in gate or [] if isinstance(g, dict) and g.get("verdict")})
+    if not verdicts:
+        return None
+    for sev in ("HOLD", "INSUFFICIENT_DATA", "PASS"):
+        if sev in verdicts:
+            return sev
+    return ",".join(verdicts)
 
 
 def _store_rows(store, sql, args=()):
@@ -303,7 +314,8 @@ def build_dossier(candidate, features, *, quote, sources: EvidenceSources, setti
         max_story_id=_max_id([{"id": n.get("story_id", n.get("id"))} for n in news if isinstance(n, dict)]),
         max_intel_id=_max_id(events), fundamentals_hash=_sha(fund) if fund else None,
         gate_verdict_id=_max_id(gate),
-        risk_hash=_sha([sorted(f.get("code", "") for f in flags), hold]) if flags or hold else None, policy_digest=policy_digest)
+        risk_hash=_sha([sorted(f.get("code", "") for f in flags), hold]) if flags or hold else None, policy_digest=policy_digest,
+        gate_status=_gate_status(gate))
     src = {"financials": "AVAILABLE" if fund else "UNAVAILABLE", "events": len(events), "news": len(news),
            "gate": len(gate), "risk_block": bool(hold), "setup": "AVAILABLE" if setup else "UNAVAILABLE"}
     if det_gate is not None:

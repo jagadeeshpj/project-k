@@ -120,3 +120,32 @@ def test_cached_financial_isins_one_query(tmp_path):
         c.execute("INSERT INTO research_cache(key,body,expires) VALUES (?,?,?)", (FINANCIALS_KEY + "A", "{}", int(time.time()) + 60))
         c.execute("INSERT INTO research_cache(key,body,expires) VALUES (?,?,?)", (FINANCIALS_KEY + "B", "{}", int(time.time()) - 60))
     assert cached_financial_isins(store, {"A", "B", "C"}) == {"A"}
+
+
+def test_fundamentals_picks_newest_period_regardless_of_order():
+    from backend.shortlist_detail import _fundamentals
+    newest = {"period_ending": "2026-03-31", "revenue_yoy_pct": 12.5, "earnings_yoy_pct": 18.0,
+              "total_assets_cr": 200.0, "total_liabilities_cr": 50.0}
+    oldest = {"period_ending": "2023-03-31", "revenue_yoy_pct": None, "earnings_yoy_pct": None,
+              "total_assets_cr": 100.0, "total_liabilities_cr": 40.0}
+    assert _fundamentals([newest, oldest]) == _fundamentals([oldest, newest])
+    got = _fundamentals([newest, oldest])
+    assert got["periods"] == 2 and got["revenue_growth"] == 12.5 and got["earnings_growth"] == 18.0
+
+
+def test_dossier_fingerprint_stable_across_pass_id_bump_but_changes_on_hold():
+    d1 = build(gate=lambda s, i: [{"id": 212, "symbol": "NSE:X", "verdict": "PASS"}])
+    d2 = build(gate=lambda s, i: [{"id": 216, "symbol": "NSE:X", "verdict": "PASS"}])
+    d3 = build(gate=lambda s, i: [{"id": 217, "symbol": "NSE:X", "verdict": "HOLD"}])
+    assert d1.fingerprint == d2.fingerprint
+    assert d1.parts.gate_status == "PASS" and d2.parts.gate_verdict_id == 216
+    assert d1.fingerprint != d3.fingerprint and d3.parts.gate_status == "HOLD"
+    # Backward compat: old serialized parts without gate_status still load cleanly.
+    c = sqlite3.connect(":memory:")
+    c.executescript(SCHEMA)
+    save_dossier(c, d1)
+    import json
+    raw = json.loads(c.execute("SELECT sources FROM shortlist_dossiers").fetchone()[0])
+    raw["parts"].pop("gate_status", None)
+    c.execute("UPDATE shortlist_dossiers SET sources=?", (json.dumps(raw),))
+    assert load_dossier(c, "X", "swing").parts.gate_status is None

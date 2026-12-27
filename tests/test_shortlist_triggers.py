@@ -130,3 +130,12 @@ def test_freshness_label_boundaries():
     assert freshness_label(age_s=10, **{**kw, "available": False}) == "UNAVAILABLE"
     assert freshness_label(age_s=None, **kw) == "UNAVAILABLE"
     assert freshness_label(age_s=5000, **{**kw, "blocked": True, "available": False}) == "BLOCKED"
+
+
+def test_fingerprint_ignores_gate_verdict_id_but_tracks_gate_status():
+    base = dict(symbol="TCS", horizon="short_term", ref_date="2026-12-24", close_bucket=100, max_story_id=1,
+                max_intel_id=2, fundamentals_hash="fh", gate_verdict_id=212, risk_hash=None, policy_digest="p",
+                gate_status="PASS")
+    assert fingerprint(EvidenceParts(**base)) == fingerprint(EvidenceParts(**{**base, "gate_verdict_id": 216}))
+    assert fingerprint(EvidenceParts(**base)) != fingerprint(EvidenceParts(**{**base, "gate_status": "HOLD"}))
+    assert fingerprint(EvidenceParts(**base)) != fingerprint(EvidenceParts(**{**base, "gate_status": "INSUFFICIENT_DATA"}))
