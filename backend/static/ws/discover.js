@@ -130,10 +130,13 @@ function renderCoverage() {
   const covTotal = (c.fresh || 0) + (c.stale || 0) + (c.unavailable || 0);
   const segPct = (n) => (covTotal > 0 && n > 0 ? `${((100 * n) / covTotal).toFixed(1)}%` : "0%");
   const activeRun = S.activeJobs.find((j) => j.state === "RUNNING");
+  const exScope = c.exchange || NexusStore.getExchange();
+  const eligScope = c.eligible ?? b.eligible;
+  const scopeMismatch = b.ranked != null && eligScope != null && b.ranked > eligScope;
 
   const tiles = [
     ["Universe", c.universe],
-    ["Eligible", c.eligible ?? b.eligible],
+    ["Eligible", eligScope],
     ["Fresh", c.fresh],
     ["Stale", c.stale],
     ["Unavailable", c.unavailable ?? b.unavailable],
@@ -149,9 +152,11 @@ function renderCoverage() {
         `${pct}% (${fmtNum(attempted, 0)} / ${fmtNum(eligible, 0)})`) : null,
       activeRun ? badge(`Research running · ${activeRun.id.slice(0, 8)}`, "info") : null,
       h("span", { class: "disc-cov-note" }, [
+        exScope ? `Scope: ${exScope}` : null,
         c.snapshot_at ? `Snapshot ${fmtTime(c.snapshot_at)} (${cell(c.market_phase)})` : "No discovery snapshot yet",
         b.reference ? `Ref: ${b.reference}` : null,
         b.source ? `Source: ${b.source}` : null,
+        scopeMismatch ? "Qualified uses full board run scope" : null,
       ].filter(Boolean).join(" · ")),
       updatedTag(Date.now(), { label: "Synced", testid: "discover-last-updated" })),
     covTotal > 0 ? h("div", { class: "disc-cov-bar", role: "img", "aria-label": `Fresh ${c.fresh || 0}, Stale ${c.stale || 0}, Unavailable ${c.unavailable || 0}` },
@@ -853,7 +858,7 @@ function build(root) {
       dataset: { testid: "discover-start-research" },
       onclick: openResearchDrawer,
     }, "Start Research"),
-    altBody: h("div", { hidden: true }),
+    altBody: h("div", { class: "disc-alt-body", hidden: true }),
   };
   shell.busy.hidden = true;
 
@@ -876,8 +881,9 @@ function build(root) {
   shell.horizonSel = h("select", {
     id: "disc-horizon",
     "aria-label": "Time horizon",
+    title: "Opportunity board API currently filters All horizons and Long-term only",
     onchange: (e) => { S.horizon = e.target.value; S.page = 0; if (BOARD_VIEW[S.lens] || S.lens === "watchlist") loadBoard(); },
-  }, [["all", "All horizons"], ["intraday", "Intraday"], ["swing", "Swing"], ["short_term", "Short-term"], ["long_term", "Long-term"], ["multibagger", "Multibagger"]].map(([v, l]) => h("option", { value: v }, l)));
+  }, [["all", "All horizons"], ["long_term", "Long-term"], ["intraday", "Intraday (board: all)"], ["swing", "Swing (board: all)"], ["short_term", "Short-term (board: all)"], ["multibagger", "Multibagger (board: all)"]].map(([v, l]) => h("option", { value: v }, l)));
   shell.dirSel = h("select", {
     id: "disc-direction",
     "aria-label": "Direction",
@@ -1016,6 +1022,8 @@ NexusStore.subscribe("exchange", () => {
   if (!shell) return;
   syncControls();
   if (document.documentElement.dataset.nexusWorkspace === "discover") {
+    // shell.js also fires hashchange after exchange changes; record lastView so onView does not double-fetch
+    lastView = { key: `${NexusStore.getExchange()}|${location.hash}`, at: Date.now() };
     S.page = 0;
     initialRefresh(true);
   }

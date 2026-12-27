@@ -1,5 +1,10 @@
 /* Discover workspace (#discover): unified opportunity discovery, dynamic Flow/OB columns, Start Research drawer. Tokens only. */
-#ws-discover { display: grid; gap: var(--gap); }
+#ws-discover { display: grid; gap: var(--gap); min-width: 0; }
+#ws-discover > *, #ws-discover .ws-panel { min-width: 0; max-width: 100%; }
+.disc-alt-body { display: grid; gap: var(--gap); min-width: 0; max-width: 100%; }
+.disc-alt-body .ws-body { overflow-x: auto; max-width: 100%; }
+.disc-alt-body .ws-table td { max-width: 44ch; white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 560px) { #ws-discover { padding-bottom: 24px; } .disc-ex-pill { margin-left: 0; } }
 .disc-intro { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
 .disc-intro p { margin: 0; color: var(--muted); font-size: 12px; max-width: 72ch; }
 .disc-head-acts { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }

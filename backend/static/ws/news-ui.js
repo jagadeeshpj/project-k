@@ -7,7 +7,7 @@ const TIER = { CONFIRMED_CRITICAL: ["Confirmed critical", "neg"], SERIOUS_UNVERI
 const STANCE = { positive: "pos", negative: "neg" };
 const OFFICIAL = ["exchange_filing", "regulatory", "company_disclosure"];
 export const bare = (s) => String(s || "").toUpperCase().split(":").pop();
-export const when = (s) => (s ? new Date(s * 1000).toLocaleString() : "—");
+export const when = (s) => (s ? `${new Date(s * 1000).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", hour12: false })} IST` : "—");
 const words = (s) => String(s ?? "—").replaceAll("_", " ");
 
 export function safeHref(url) {
