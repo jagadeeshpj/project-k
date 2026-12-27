@@ -351,3 +351,36 @@ def test_model_transport_uses_role_input_and_separate_auth(tmp_path, monkeypatch
     assert result == "{}"
     assert provider.usage(database, name)["daily_tokens"] == 425
     assert provider.usage(database, name)["estimated_monthly_usd"] == .0004
+
+
+def test_status_reports_catalog_exchange_breakdown(tmp_path):
+    nse_rows = [
+        {"segment": "NSE_EQ", "instrument_type": "EQ", "trading_symbol": "INFY", "instrument_key": EQUITY_KEY},
+    ]
+    bse_rows = [
+        {"segment": "BSE_EQ", "instrument_type": "A", "trading_symbol": "TCS", "instrument_key": "BSE_EQ|INE467B01029"},
+        {"segment": "BSE_EQ", "instrument_type": "A", "trading_symbol": "WIPRO", "instrument_key": "BSE_EQ|INE075A01022"},
+    ]
+
+    def fetch(url, params=None, token=None):
+        if url.endswith("NSE.json.gz"):
+            return json.dumps(nse_rows).encode()
+        if url.endswith("BSE.json.gz"):
+            return json.dumps(bse_rows).encode()
+        if url.endswith("suspended-instrument.json.gz"):
+            return b"[]"
+        raise AssertionError(f"unexpected URL: {url}")
+
+    market = UpstoxMarket(token_store=WindowsTokenStore(tmp_path / "market.dpapi"), fetch=fetch)
+    settings = MarketSettings(exchange="NSE")
+    market.instrument_catalog(settings)
+    nse_status = market.status(settings)
+    assert nse_status["catalog_size"] == 1
+    assert nse_status["catalog_exchanges"] == ["NSE"]
+    assert nse_status["catalog_by_exchange"] == {"NSE": 1}
+
+    market.instrument_catalog(settings, all_exchanges=True)
+    merged_status = market.status(settings)
+    assert merged_status["catalog_size"] == 3
+    assert merged_status["catalog_exchanges"] == ["BSE", "NSE"]
+    assert merged_status["catalog_by_exchange"] == {"BSE": 2, "NSE": 1}

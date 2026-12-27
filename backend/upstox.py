@@ -421,6 +421,11 @@ class UpstoxMarket:
                         "VALID" if seconds is not None or remaining is not None else "UNKNOWN")
         with self.lock:
             latency = sorted(self.api_latency_samples)
+            catalog_by_exchange = {}
+            for row in self.catalog.values():
+                segment = row.get("segment") if isinstance(row, dict) else None
+                exchange = segment.split("_", 1)[0] if isinstance(segment, str) and segment else "UNKNOWN"
+                catalog_by_exchange[exchange] = catalog_by_exchange.get(exchange, 0) + 1
             return {
                 **settings.model_dump(mode="json"),
                 "credential_saved": self.secrets.path.is_file(),
@@ -433,7 +438,10 @@ class UpstoxMarket:
                 "subscriptions": self.subscription_count,
                 "full_depth_subscriptions": self.full_depth_count, "invalid_frames": self.invalid_frames,
                 "reconnect_count": self.reconnect_count, "last_rest_quote_at": self.last_rest_quote_at,
-                "catalog_size": len(self.catalog), "rate_limit_count": self.rate_limit_count,
+                "catalog_size": len(self.catalog),
+                "catalog_exchanges": sorted(self.catalog_days),
+                "catalog_by_exchange": dict(sorted(catalog_by_exchange.items())),
+                "rate_limit_count": self.rate_limit_count,
                 "effective_parallel_batches": effective_parallel_batches(settings),
                 "resource_bounds": resource_bounds(),
                 "read_budget": [{"window_seconds": window, "used": sum(stamp > monotonic() - window for stamp in self.read_requests),
