@@ -1,4 +1,4 @@
-"""Read-only statistical scenarios: GET /api/forecast/{symbol}?horizon=1M|3M|6M|1Y."""
+"""Read-only statistical scenarios: GET /api/forecast/{symbol}?horizon=5D|1M|3M|6M|1Y."""
 
 import os
 from datetime import datetime, timedelta
@@ -24,7 +24,7 @@ def forecast_router(current_store, market, fixture_mode=lambda: False):
     router = APIRouter(prefix="/api/forecast")
 
     @router.get("/{symbol}")
-    def scenarios(request: Request, symbol: str, horizon: Literal["1M", "3M", "6M", "1Y"] = "3M"):
+    def scenarios(request: Request, symbol: str, horizon: Literal["5D", "1M", "3M", "6M", "1Y"] = "3M"):
         localhost_settings(request)
         name = symbol.strip().upper()
         if not UNIVERSE_SYMBOL.fullmatch(name):

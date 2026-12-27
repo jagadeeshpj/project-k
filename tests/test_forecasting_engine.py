@@ -103,6 +103,9 @@ def bars_for(n):
 
 
 def test_route_ok_refused_fixture_and_validation(tmp_path):
+    five = client(tmp_path, bars_for(400)).get("/api/forecast/infy?horizon=5D").json()
+    assert five["status"] == "ok" and five["horizon"] == "5D" and five["horizon_days"] == 5
+    assert "not a forecast" in five["label"]
     ok = client(tmp_path, bars_for(400)).get("/api/forecast/infy?horizon=6M").json()
     assert ok["status"] == "ok" and ok["symbol"] == "INFY" and ok["horizon_days"] == 126
     assert client(tmp_path, bars_for(50)).get("/api/forecast/INFY").json()["status"] == "refused"
