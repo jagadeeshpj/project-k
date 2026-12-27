@@ -342,7 +342,7 @@ async function renderPerformance(body) {
       metric("Profit factor", s?.profit_factor != null ? fmtNum(s.profit_factor) : "Not enough data"),
       metric("Max drawdown", closed.length ? fmtMoney(paise(-dd)) : "—", dd ? "pf-neg" : ""),
       metric("Closed fills", String(closed.length)),
-      metric("Avg win / loss", s?.avg_win_paise != null ? `${fmtMoney(paise(s.avg_win_paise))} / ${fmtMoney(paise(s.avg_loss_paise))}` : "—")),
+      metric("Avg win / loss", s?.average_win_paise != null || s?.average_loss_paise != null ? `${s?.average_win_paise != null ? fmtMoney(paise(s.average_win_paise)) : "—"} / ${s?.average_loss_paise != null ? fmtMoney(paise(s.average_loss_paise)) : "—"}` : "—")),
     panel("Realized Paper Equity Curve (After Costs)", closed.length ? curveSvg(pts) : stateMsg("empty", `No closed paper fills in the ${range} range.`)),
     btDetails,
     stressDetails);
