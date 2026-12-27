@@ -21,7 +21,7 @@ from fastapi.concurrency import run_in_threadpool
 
 from backend.activity import label, redacted
 from backend.ai_router import settings_for as router_settings
-from backend.engine import (EVIDENCE_LABELS, REQUIRED_EVIDENCE, ROLES, VOTES, engine_config, evidence_snapshot, evidence_sources, gate_check,
+from backend.engine import (EVIDENCE_LABELS, REQUIRED_EVIDENCE, ROLES, VOTES, Review, apply_news_policy, engine_config, evidence_snapshot, evidence_sources, gate_check,
                             gate_record, seal, sealed_votes)
 from backend.intelligence import public_url
 from backend.investment import financial_evidence
@@ -900,7 +900,12 @@ class ResearchService:
                 if role == "Critical Review":
                     visible = getattr(self.engine, "visible", {}).pop(activity_key(identifier, role), None)
                     if result:  # what the investor gate needs travels inside the sealed report
-                        report.update(flag_reviews=result.model_dump().get("flag_reviews", []), visible=sorted(visible or ()))
+                        report.update(
+                            flag_reviews=result.model_dump().get("flag_reviews", []),
+                            visible=sorted(visible or ()),
+                            objections_checked=list(getattr(result, "objections_checked", ()) or ()),
+                            unresolved_risks=list(getattr(result, "unresolved_risks", ()) or ()),
+                        )
                 return report
 
             async def review(role):
@@ -923,6 +928,22 @@ class ResearchService:
                 reports = [await review(role) for role in selected]
             else:
                 reports = await asyncio.gather(*(review(role) for role in selected))
+            # Apply news policy consistently with Engine.evaluate_candidate before verifying sealed votes.
+            news_idx = next((idx for idx, r in enumerate(reports) if r.get("agent") == "News" and r.get("state") == "APPROVE" and not r.get("cached")), None)
+            if news_idx is not None:
+                nr = reports[news_idx]
+                news_review = Review(
+                    decision="APPROVE",
+                    evidence=nr.get("evidence") or ["news"],
+                    rationale=nr.get("rationale") or "ok",
+                    limitations=nr.get("limitations") or "none",
+                    objections=nr.get("objections") or [],
+                )
+                adjusted, downgraded = apply_news_policy({"News": news_review}, refs)
+                if downgraded:
+                    adj = adjusted["News"]
+                    updated_news = {**nr, "state": adj.decision, "rationale": adj.rationale, "objections": list(adj.objections)}
+                    reports[news_idx] = seal(updated_news, owner=identifier, symbol=symbol, snapshot=snapshot, attempt=f"{identifier}:news-policy")
             # MR-50: only intact sealed reports on this candidate's current evidence count; anything else is not a vote.
             valid = sealed_votes(reports, symbol, evidence_snapshot(symbol, refs, *context))
             reports = [report if report["state"] not in VOTES or valid.get(report["agent"]) is report else
@@ -980,7 +1001,8 @@ class ResearchService:
                             WHERE run_id=? AND symbol=? AND state='ANALYSING'""",
                          (int(time()), stage, summary, json.dumps(sources if stage != "HELD" else {}), json.dumps(reports),
                           "PENDING" if stage != "HELD" and item["score"] is not None else None, identifier, symbol))
-            event(conn, identifier, "RESEARCH_ANALYSIS_DONE", summary, 1, {"symbol": symbol, "status": stage})
+            event(conn, identifier, "RESEARCH_ANALYSIS_DONE", summary, 1,
+                  {"symbol": symbol, "status": stage, "completed": completed, "supported": supported, "planned": len(selected)})
 
     async def step(self, store, row):
         if emergency_stopped(store):  # Emergency Stop halts all AI research dispatch; the run resumes when it is released

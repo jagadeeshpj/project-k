@@ -514,6 +514,7 @@ class Providers:
                         "name": "nexus_response", "strict": True, "schema": output_schema}}
                     if groq_structured:
                         body["reasoning_effort"] = "low"
+                        body["max_tokens"] = max(int(max_tokens), 560)
                 else:
                     body["response_format"] = {"type": "json_object"}
             path = "/chat/completions"

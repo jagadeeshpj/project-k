@@ -44,10 +44,10 @@ ROLES = {
                             "Compare with the same quarter a year earlier, treat flagged one-off profit as low quality, "
                             "state the period end date, and treat ownership trend as context, not a signal.",
     "Quantitative": "Evaluate volatility, volume, costs, order-flow edge and strategy eligibility.",
-    "Critical Review": "Independently challenge risks and contradictions. Never emit a neutral approval. "
-                       "If decision is APPROVE, objections_checked MUST be a non-empty list of concrete risks/objections you checked "
-                       "and unresolved_risks MUST be []; otherwise return HOLD or REJECT. Return flag_reviews per red flag "
-                       "(code matching the flag's id, issue, evidence, assessment, status: RESOLVED/UNRESOLVED); state oldest input age.",
+    "Critical Review": "Independently challenge risks and contradictions. Never emit a neutral approval; "
+                       "APPROVE requires non-empty objections_checked and unresolved_risks=[], else HOLD/REJECT. "
+                       "Return flag_reviews per red flag (code, issue, evidence, assessment, status: RESOLVED/UNRESOLVED); "
+                       "state oldest input age.",
 }
 REVIEW_REQUEST_SLOTS = len(ROLES) + 2
 REQUIRED_EVIDENCE = {"Momentum": "market", "News": "news", "Fundamental Research": "fundamental",
@@ -605,7 +605,7 @@ class Engine:
                                                        external=projection, external_validator=validate_projected if projection else None,
                                                        prefer_local=backup, output_schema=review_schema(available, base=base),
                                                        external_output_schema=review_schema(projection["evidence"], may_approve, base) if projection else None,
-                                                       max_tokens=(560 if critical else (260 if session_id else 320)) + (min(240, 60 * flag_count) if critical else 0),
+                                                       max_tokens=((420 if critical else 260) if session_id else 320) + (min(240, 60 * flag_count) if critical else 0),
                                                        **scope)
             elif not local_inference(provider, config_for(store, provider)):
                 return None, round((monotonic() - started) * 1000), "Router required for cloud inference"
@@ -872,6 +872,14 @@ class Engine:
         store.audit("candidate_shortlisted", {"candidate": identifier, "symbol": symbol})
         self.active["Main Brain"] = symbol
         self.active_since["Main Brain"] = time()
+        try:
+            return await self._evaluate_candidate_body(store, config, row, identifier, allow_entry=allow_entry, session_id=session_id)
+        finally:
+            self.active.pop("Main Brain", None)
+            self.active_since.pop("Main Brain", None)
+
+    async def _evaluate_candidate_body(self, store, config, row, identifier, *, allow_entry, session_id):
+        symbol = row["symbol"]
         with store.connect() as conn:
             record_stage(conn, identifier, "RESEARCH_START", self.market.quote_snapshot()[0].get(symbol))
         evidence_started = monotonic()
@@ -1004,6 +1012,9 @@ class Engine:
                             "timing": {name: route[name] for name in ("queue_ms", "provider_roundtrip_ms", "parse_ms", "retry_ms") if name in route},
                             "duration_ms": latency, "limitations": report.limitations if report else error,
                             "objections": report.objections if report else [error]})
+            if role == "Critical Review" and report is not None:
+                summary[-1]["objections_checked"] = list(getattr(report, "objections_checked", ()) or ())
+                summary[-1]["unresolved_risks"] = list(getattr(report, "unresolved_risks", ()) or ())
             if role == "Critical Review" and gate:
                 summary[-1]["gate"] = {"verdict": gate["verdict"], "reasons": gate["reasons"]}
                 if forced:

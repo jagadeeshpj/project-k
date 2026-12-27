@@ -130,10 +130,18 @@ def test_ai_router_expect_json_false_omits_response_format_and_buddy_uses_it(tmp
             lambda raw: raw.strip(), diagnostic=True,
         )
         assert txt2 == "Plain prose summary."
+        # 3. Groq reasoning model with output_schema gets max_tokens >= 560 & reasoning_effort="low"
+        txt3, _ = await router.complete(
+            store, "Critical Review", "Reply in JSON.", {"symbol": "INFY"},
+            lambda raw: raw.strip(), diagnostic=True, max_tokens=320, output_schema=CRITICAL_REVIEW_SCHEMA,
+        )
+        assert txt3 == "Plain prose summary."
 
     asyncio.run(run())
     assert "response_format" not in seen_bodies[0]
     assert "response_format" in seen_bodies[1]
+    assert seen_bodies[2]["reasoning_effort"] == "low"
+    assert seen_bodies[2]["max_tokens"] >= 560
 
     # Verify Buddy explicitly passes expect_json=False
     src = inspect.getsource(buddy_analysis)

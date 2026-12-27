@@ -245,6 +245,7 @@ class _Cycle:
     auth_failed: str | None = None
     catalog_stats: dict = field(default_factory=dict)
     effective_reference: dict = field(default_factory=dict)
+    submitted_stage3: set = field(default_factory=set)
 
 
 class ShortlistPipeline:
@@ -515,6 +516,13 @@ class ShortlistPipeline:
                 await self._gap_recovery(store, ctx, trigger)                   # R3
             await self._previous_shortlist(store, ctx)                          # R4 (P2)
             await self._stage1(store, ctx)                                      # R5 -> stages 2, 3, 4, 5 streaming
+            if "stage3" in ctx.work and ctx.pool is not None:
+                for h in HORIZONS:
+                    ctx.pool.fill_open_stages(h)
+                    for ident in list(ctx.pool.members[h]["detail"]):
+                        cand = ctx.pool.items[h].get(ident)
+                        if cand is not None and (h, cand.instrument_key) not in ctx.submitted_stage3:
+                            self._submit_stage3(store, ctx, cand, Priority.P3_PROMOTION)
             self._status["data"] = await run_in_threadpool(self._build_data_summary, store, ctx)
             await self._finish_stage3(ctx)
             self._touch()
@@ -1032,8 +1040,15 @@ class ShortlistPipeline:
             self._dispatcher.drop(conn, symbol, horizon, "RANK_DROPPED")  # queued rows only; started jobs finish
 
     # ------------------------------------------------------------ Stage 3 -> 4 -> 5
+    def _fresh_quote(self, ctx, key):
+        q = ctx.quotes.get(key)
+        if q and self._now() - (q.get("trade_time") or 0) <= INTRADAY_QUOTE_AGE_S:
+            return q
+        return None
+
     def _submit_stage3(self, store, ctx, cand, priority):
         key = (cand.horizon, cand.instrument_key)
+        ctx.submitted_stage3.add(key)
         lane = "stage3" if "stage3" in self.scheduler.lanes else "cpu_db"
         fut = self.scheduler.submit(f"stage3:{cand.horizon}:{cand.instrument_key}", priority, lane,
                                     lambda: self._stage3(store, ctx, cand, priority))
@@ -1059,7 +1074,7 @@ class ShortlistPipeline:
             return None
         self._status["current"] = f"dossier {cand.symbol} ({cand.horizon})"
         self._touch()
-        quote = ctx.quotes.get(cand.instrument_key)
+        quote = self._fresh_quote(ctx, cand.instrument_key)
         dossier = await run_in_threadpool(build_dossier, cand, feats, quote=quote, sources=self._sources,
                                           settings=ctx.settings, now=ctx.now, policy_digest=self._policy(ctx.settings))
         ctx.dossiers += 1

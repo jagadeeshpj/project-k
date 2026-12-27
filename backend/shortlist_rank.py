@@ -212,7 +212,7 @@ class Pool:
         scores = [c.score for i, c in self.items[horizon].items() if i != exclude]  # entry is judged against the others
         cur = heapq.nlargest(n, scores)[-1] if n and len(scores) >= n else None
         prior = self.prior.get(horizon, {}).get(stage)
-        val = cur if prior is None else prior if cur is None else max(cur, prior)
+        val = cur if cur is not None else prior
         if exclude is None:
             self._cut_cache[horizon][stage] = val
         return val
@@ -283,7 +283,8 @@ class Pool:
             if self.offers[h] < self.warmup and self.prior.get(h, {}).get(stage) is None:
                 continue
             entry = self.cutoff(h, stage, exclude=ident)
-            if entry is None or candidate.score >= entry + self.hyst:
+            entry_threshold = min(100.0, entry + self.hyst) if entry is not None else None
+            if entry_threshold is None or candidate.score >= entry_threshold:
                 if stage == "ai" and ident not in self.members[h]["detail"]:
                     continue
                 members.add(ident)
@@ -296,6 +297,29 @@ class Pool:
                         self.members[h]["ai"].discard(worst)
                     self._demoted.append((h, items[worst].instrument_key))
                     promotions = [x for x in promotions if x.instrument_key != items[worst].instrument_key or x.stage != stage]
+        return promotions
+
+    def fill_open_stages(self, horizon: str) -> list[Promotion]:
+        """Promote top-ranked items into under-filled detail/ai slots after warmup completes."""
+        if self.offers.get(horizon, 0) < self.warmup:
+            return []
+        ranked = self.ranked(horizon)
+        promotions: list[Promotion] = []
+        for stage in ("detail", "ai"):
+            quota = self.quotas.get(horizon, {}).get(stage, 0)
+            members = self.members[horizon][stage]
+            if not quota or len(members) >= quota:
+                continue
+            for rnk, cand in enumerate(ranked, start=1):
+                if len(members) >= quota:
+                    break
+                ident = _identity(cand)
+                if ident in members:
+                    continue
+                if stage == "ai" and ident not in self.members[horizon]["detail"]:
+                    continue
+                members.add(ident)
+                promotions.append(Promotion(horizon, cand.instrument_key, cand.symbol, stage, cand.score, rnk))
         return promotions
 
 

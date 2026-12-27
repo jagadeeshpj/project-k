@@ -419,8 +419,10 @@ async def ai_case_async(spec):
                 if first["new"] is None and seen:
                     first["new"] = seen[0][0]
                 if counts.get("DONE", 0) >= top_n:
-                    top_s, stopped = elapsed, "target"
-                    break
+                    if top_s is None:
+                        top_s, stopped = elapsed, "target"
+                    if first["new"] is not None or elapsed - top_s >= 10.0:
+                        break
                 idle = not (counts.get("QUEUED") or counts.get("DISPATCHED"))
                 stable = stable + 1 if idle and any(c[1] for c in cycles) else 0
                 if stable >= 4 * 40 and len([c for c in cycles if c[1]]) >= 3:  # ~40 s idle across 3+ completed cycles
