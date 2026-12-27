@@ -10,6 +10,7 @@ from itertools import groupby
 from math import sqrt
 from operator import itemgetter
 from typing import Iterator
+from zlib import crc32
 
 from backend.upstox import INDEX_KEYS
 
@@ -280,21 +281,50 @@ def feature_rows(conn, keys):
     return {k: _feature_row(k, bars) for k, bars in _series(conn, keys).items() if bars}
 
 
-def _latest(conn, keys):
-    """{key: (date, source, close)} of each instrument's newest bar; ties go to the higher-precedence source."""
-    arg, out = json.dumps(keys), {}
+_FINGERPRINT_SOURCES = (  # in precedence order: key, date, close, source
+    ("SELECT instrument_key,session_date,close,'USER_IMPORTED_UDIFF' FROM exchange_archive_bars "
+     "WHERE instrument_key IN (SELECT value FROM json_each(?)) ORDER BY instrument_key,session_date"),
+    ("SELECT instrument_key,trade_date,close,'CANDLE_CACHE' FROM candle_cache_bars "
+     "WHERE interval='1d' AND instrument_key IN (SELECT value FROM json_each(?)) ORDER BY instrument_key,trade_date"),
+    ("SELECT instrument_key,session_date,close,source FROM shortlist_eod_bars "
+     "WHERE instrument_key IN (SELECT value FROM json_each(?)) ORDER BY instrument_key,session_date"),
+)
+_NO_BARS_FP = ("", "", "", 0, "", "")
+
+
+def _series_fingerprint(rows):
+    """(last_date, last_source, last_close, bar_count, first_date, checksum) over date-sorted bar rows."""
+    if not rows:
+        return _NO_BARS_FP
+    crc = 0
+    if len(rows[0]) == 9:
+        for b in rows:
+            crc = crc32(f"{b[1]}|{b[4]}|".encode(), crc)
+        last = rows[-1]
+        return (last[1], last[6], last[4], len(rows), rows[0][1], f"{crc & 0xFFFFFFFF:08x}")
+    for b in rows:
+        crc = crc32(f"{b[1]}|{b[2]}|".encode(), crc)
+    last = rows[-1]
+    return (last[1], last[3], last[2], len(rows), rows[0][1], f"{crc & 0xFFFFFFFF:08x}")
+
+
+def _fingerprints(conn, keys):
+    """{key: (last_date, last_source, last_close, bar_count, first_date, checksum)} across merged bar sources."""
+    arg = json.dumps(keys)
     cur = conn.cursor()
     cur.row_factory = None
-    for sql in ("SELECT instrument_key,MAX(session_date),'USER_IMPORTED_UDIFF',close FROM exchange_archive_bars "
-                "WHERE instrument_key IN (SELECT value FROM json_each(?)) GROUP BY instrument_key",
-                "SELECT instrument_key,MAX(trade_date),'CANDLE_CACHE',close FROM candle_cache_bars WHERE interval='1d' "
-                "AND instrument_key IN (SELECT value FROM json_each(?)) GROUP BY instrument_key",
-                "SELECT instrument_key,MAX(session_date),source,close FROM shortlist_eod_bars "
-                "WHERE instrument_key IN (SELECT value FROM json_each(?)) GROUP BY instrument_key"):
-        for k, d, src, c in cur.execute(sql, (arg,)):
-            if k not in out or d > out[k][0]:
-                out[k] = (d, src, c)
-    return out
+    merged = {}
+    for exists_sql, sql in zip(_SOURCE_TABLES, _FINGERPRINT_SOURCES):
+        if cur.execute(exists_sql).fetchone() is None:
+            continue
+        for k, group in groupby(cur.execute(sql, (arg,)), key=_KEY_GETTER):
+            rows = list(group)
+            existing = merged.get(k)
+            if existing is None:
+                merged[k] = rows
+            else:
+                merged[k] = _merge_sorted_bars(existing, rows)
+    return {k: _series_fingerprint(rows) for k, rows in merged.items() if rows}
 
 
 @dataclass
@@ -317,8 +347,10 @@ def _venue(key):
     return "NSE" if key.startswith("NSE_") else "BSE"
 
 
-def _hash(key, date, source, close, reference):
-    return sha256(f"{CALC_VERSION}|{date}|{source}|{close}|{reference.get(_venue(key))}".encode()).hexdigest()
+def _hash(key, date, source, close, bar_count, first_date, checksum, reference):
+    return sha256(
+        f"{CALC_VERSION}|{date}|{source}|{close}|{bar_count}|{first_date}|{checksum}|{reference.get(_venue(key))}".encode()
+    ).hexdigest()
 
 
 def _ratio(a, b, pct=True):
@@ -361,19 +393,20 @@ def _metrics(r):
 
 
 def changed_instruments(conn, keys: list[str], *, reference: dict[str, str] | None = None) -> list[str]:
-    # ponytail: change = newest bar date/source/close (+ reference date, calc version); a backfill of older bars is not seen.
+    # Fingerprint covers calc version, reference date, newest bar (date, source, close), bar count, first date, and crc32(date, close).
     reference = reference or {}
-    latest = _latest(conn, keys)
+    fps = _fingerprints(conn, keys)
     stored = dict(conn.execute("SELECT instrument_key,inputs_hash FROM shortlist_features WHERE instrument_key IN "
                                "(SELECT value FROM json_each(?))", (json.dumps(keys),)))
-    return [k for k in keys if stored.get(k) != _hash(k, *(latest.get(k) or ("", "", "")), reference)]
+    return [k for k in keys if stored.get(k) != _hash(k, *(fps.get(k) or _NO_BARS_FP), reference)]
 
 
 def compute_features(conn, keys: list[str], *, reference: dict[str, str], symbols: dict[str, str] | None = None) -> list[FeatureRow]:
     symbols = symbols or {}
     venues = {_venue(k) for k in keys}
     bench = [BENCHMARKS[v] for v in sorted(venues)]
-    rows = feature_rows(conn, list(keys) + bench)
+    series = _series(conn, list(keys) + bench)
+    rows = {k: _feature_row(k, bars) for k, bars in series.items() if bars}
     bench_ret = {}
     for venue in venues:
         r = rows.get(BENCHMARKS[venue])
@@ -383,7 +416,7 @@ def compute_features(conn, keys: list[str], *, reference: dict[str, str], symbol
         r, reasons = rows.get(key), []
         if r is None:
             out.append(FeatureRow(key, symbols.get(key) or key.split("|")[-1], "", 0, "", dict.fromkeys(METRICS),
-                                  "No bars available", _hash(key, "", "", "", reference)))
+                                  "No bars available", _hash(key, *_NO_BARS_FP, reference)))
             continue
         m = _metrics(r)
         bdate, bret = bench_ret[_venue(key)]
@@ -394,8 +427,9 @@ def compute_features(conn, keys: list[str], *, reference: dict[str, str], symbol
         ref = reference.get(_venue(key))
         if ref and r["d1"] != ref:
             reasons.append(NO_REFERENCE_BAR)
+        fp = _series_fingerprint(series[key])
         out.append(FeatureRow(key, r["sym"] or symbols.get(key) or key.split("|")[-1], r["d1"], r["n"], r["s1"], m,
-                              "; ".join(reasons) or None, _hash(key, r["d1"], r["s1"], r["c1"], reference)))
+                              "; ".join(reasons) or None, _hash(key, *fp, reference)))
     return out
 
 
