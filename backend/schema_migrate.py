@@ -32,6 +32,7 @@ STEP_DESCRIPTIONS: dict[int, str] = {
     15: "Investor-gate tables",
     16: "Real-ledger tables (real_orders, real_positions, real_fills, real_cash_events)",
     17: "Audit hash chain: audit_log.event_id/actor/prev_hash/hash backfilled in id order; append-only triggers",
+    18: "Canonical market schema tables (market_instruments, corporate_actions) — additive only",
 }
 
 

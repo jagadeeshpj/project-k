@@ -26,7 +26,7 @@ from backend.lifecycle import (SCHEMA as LIFECYCLE_SCHEMA, active as open_sessio
 from backend import daily_loss, strategy_book
 from backend.strategy_book import SCHEMA as STRATEGY_BOOK_SCHEMA
 
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
 AUDIT_CHECKPOINT_EVERY = 50
 
 INSTRUMENTS = {
@@ -283,6 +283,12 @@ class Store:
                 for statement in AUDIT_TRIGGERS:
                     c.execute(statement)
                 c.execute("PRAGMA user_version=17")
+            if c.execute("PRAGMA user_version").fetchone()[0] < 18:  # M1a: additive effective-dated instruments & corporate actions
+                from backend.market_schema.sql import SCHEMA_V18
+                for statement in SCHEMA_V18.split(";"):
+                    if statement.strip():
+                        c.execute(statement)
+                c.execute("PRAGMA user_version=18")
             c.executemany("INSERT OR IGNORE INTO settings(key,value) VALUES (?,?)", [
                 ("cash", str(STARTING_CAPITAL)), ("emergency_stop", "false"), ("mode", "PAPER"),
                 ("shutdown_prepared", "false"),
