@@ -1,6 +1,6 @@
 import { h, panel, table, metric, badge, stateMsg, safeRead, fmtNum, fmtMoney, fmtPct } from "/assets/ws/ui.js";
 
-const HORIZONS = ["1M", "3M", "6M", "1Y"];
+const HORIZONS = ["5D", "1M", "3M", "6M", "1Y"];
 const NS = "http://www.w3.org/2000/svg";
 const svg = (tag, attrs = {}, ...kids) => {
   const el = document.createElementNS(NS, tag);

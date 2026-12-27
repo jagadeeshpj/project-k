@@ -515,7 +515,7 @@ async function render(root, force = false) {
 
   const chartHost = h("div", { class: "air-chart-box" }, stateMsg("loading", "Loading candles…"));
   const ivSel = h("select", { "aria-label": "Chart interval", onchange: (e) => { chartInterval = e.target.value; mountPriceChart(chartHost); } },
-    ["1m", "5m", "15m", "30m"].map((iv) => h("option", { value: iv, selected: iv === chartInterval ? "" : null }, iv)));
+    ["1m", "5m", "15m", "30m", "1d"].map((iv) => h("option", { value: iv, selected: iv === chartInterval ? "" : null }, iv)));
   const smaChk = h("input", { type: "checkbox", checked: chartShowSma ? "" : null, onchange: (e) => { chartShowSma = e.target.checked; mountPriceChart(chartHost); } });
   const volChk = h("input", { type: "checkbox", checked: chartShowVol ? "" : null, onchange: (e) => { chartShowVol = e.target.checked; mountPriceChart(chartHost); } });
 
