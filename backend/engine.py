@@ -714,6 +714,35 @@ class Engine:
                             "bar_volatility_pct": round(100 * pstdev(returns), 4),
                             "relative_volume": round(complete[-1]["volume"] / volume_baseline, 3) if volume_baseline else None,
                             "completed_bars": len(complete)}
+                # Task B2a: additive deterministic metrics (never alters existing scoring weights or gates).
+                ret_pct = computed["return_pct"]
+                trend_state = "UP" if ret_pct > 0.1 else "DOWN" if ret_pct < -0.1 else "FLAT"
+                tot_vol = sum(max(0.0, float(bar.get("volume") or 0.0)) for bar in complete)
+                vwap_val = (
+                    sum(((float(bar["high"]) + float(bar["low"]) + float(bar["close"])) / 3.0) * float(bar.get("volume") or 0.0)
+                        for bar in complete) / tot_vol
+                    if tot_vol > 0 else None
+                )
+                last_close = float(closes[-1])
+                vwap_side = (
+                    ("ABOVE" if last_close > vwap_val * 1.0005 else "BELOW" if last_close < vwap_val * 0.9995 else "AT")
+                    if vwap_val and vwap_val > 0 else None
+                )
+                trs = []
+                for prev_b, cur_b in zip(complete[:-1], complete[1:]):
+                    pc = float(prev_b["close"])
+                    trs.append(max(float(cur_b["high"]) - float(cur_b["low"]),
+                                   abs(float(cur_b["high"]) - pc), abs(float(cur_b["low"]) - pc)))
+                atr_pct = round(fmean(trs) / last_close * 100.0, 4) if trs and last_close > 0 else None
+                computed["deterministic_metrics"] = {
+                    "trend_state": trend_state,
+                    "vwap_side": vwap_side,
+                    "atr_pct": atr_pct,
+                    "rs_vs_index_pct": None,
+                    "market_regime": row.get("market_regime"),
+                    "cost_to_target_pct": None,
+                    "completed_bar_count": len(complete),
+                }
                 refs["market"] = {"received": now, "source": "Upstox intraday", "quote": row.get("price"),
                                   "bars": complete[-8:], "indicators": computed}
             else:
