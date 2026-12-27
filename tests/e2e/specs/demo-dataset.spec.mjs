@@ -21,9 +21,10 @@ try {
   const page = await browser.newPage({ viewport: { width: 1366, height: 768 } });
   const log = collectConsole(page);
   const open = async (id) => {
+    const wsId = id.split("/")[0];
     await page.goto(url + "/#" + id);
-    await page.waitForFunction((x) => !document.querySelector("#ws-" + x)?.hidden, id);
-    return page.locator("#ws-" + id);
+    await page.waitForFunction((x) => !document.querySelector("#ws-" + x)?.hidden, wsId);
+    return page.locator("#ws-" + wsId);
   };
   const noPlaceholders = async (ws, name) => {
     const text = await ws.innerText();
@@ -31,34 +32,40 @@ try {
     return text;
   };
 
-  let ws = await open("mission");
+  // Legacy routes (#mission, #radar, #decisions, #guardian) redirect to the consolidated workspaces.
+  let ws = await open("home");
   await ws.locator(".mission-pipeline li").first().waitFor();
   await ws.locator("table tbody tr").first().waitFor();
-  const mission = await noPlaceholders(ws, "mission");
-  assert.match(mission, /RELIANCE|INFY|ICICIBANK/, "mission lists seeded symbols");
-  assert.match(mission, /\[DEMO\]/, "mission feed shows the demo marker");
+  const mission = await noPlaceholders(ws, "home");
+  assert.match(mission, /RELIANCE|INFY|ICICIBANK/, "home lists seeded symbols");
+  assert.match(mission, /\[DEMO\]/, "home feed shows the demo marker");
 
-  ws = await open("radar");
-  // radar paints a skeleton first and fills progressively (perf fix), so wait for the seeded rows rather than the first row
-  await page.waitForFunction(() => document.querySelectorAll("#ws-radar table tbody tr").length >= 5, null, { timeout: 15000 }).catch(() => {});
-  assert.ok((await ws.locator("table tbody tr").count()) >= 5, "radar rows");
-  await noPlaceholders(ws, "radar");
+  ws = await open("discover");
+  // discover paints a skeleton first and fills progressively (perf fix), so wait for the seeded rows rather than the first row
+  await page.waitForFunction(() => document.querySelectorAll("#ws-discover table tbody tr").length >= 5, null, { timeout: 15000 }).catch(() => {});
+  assert.ok((await ws.locator("table tbody tr").count()) >= 5, "discover rows");
+  await noPlaceholders(ws, "discover");
 
-  ws = await open("decisions");
+  ws = await open("activity");
   await ws.locator("table tbody tr").first().waitFor();
   assert.ok((await ws.locator("table tbody tr").count()) >= 5, "decision rows");
   assert.match(await ws.innerText(), /BUY/);
   assert.match(await ws.innerText(), /HOLD|REJECT|WAIT/);
 
-  ws = await open("guardian");
+  ws = await open("portfolio/positions");
   await ws.locator("table.ws-table tbody tr").nth(2).waitFor();
   const guardian = await ws.innerText();
-  for (const s of ["INFY", "ICICIBANK", "HDFCBANK"]) assert.ok(guardian.includes(s), `guardian lists ${s}`);
-  assert.match(guardian, /BUY · score/, "guardian links the seeded entry decisions");
+  for (const s of ["INFY", "ICICIBANK", "HDFCBANK"]) assert.ok(guardian.includes(s), `portfolio lists ${s}`);
+  // The unified Portfolio positions table omits legacy guardian.js's "BUY · score" text column; assert the same entry-decision link via the API.
+  const gp = await api("guardian/positions");
+  for (const s of ["INFY", "ICICIBANK", "HDFCBANK"]) {
+    const pos = (gp.positions || []).find((p) => p.symbol === s);
+    assert.ok(pos?.decision?.action === "BUY" && Number.isFinite(pos.decision.score), `portfolio links seeded entry decision for ${s}`);
+  }
 
   // DEMO chip sits beside PAPER MODE: no overflow on a phone
   await page.setViewportSize(VIEWPORTS["390x844"]);
-  await page.goto(url + "/#mission");
+  await page.goto(url + "/#home");
   await page.locator(".demo-chip").waitFor();
   await assertNoOverflow(page);
 
