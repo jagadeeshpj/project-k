@@ -183,10 +183,12 @@ class StartupStateMachine:
             self.started_at = ts
         if emergency_stop:
             self.state = "BLOCKED"
+            self.feed_ok_at = None
             self.block_reason = "Emergency Stop is active"
             return self.state
         if not reconcile_ok:
             self.reconcile_clean = False
+            self.feed_ok_at = None
             if ts - self.started_at >= self.health_timeout_s:
                 self.state = "BLOCKED"
                 self.block_reason = "Reconciliation did not pass before startup timeout"
