@@ -48,7 +48,7 @@ def test_route_walk_rejects_foreign_host(client, store):
         for route in nested:
             if isinstance(route, APIRoute) and not route.include_in_schema:
                 hidden[prefix + route.path] = {m.lower() for m in route.methods - {"HEAD", "OPTIONS"}}
-    assert hidden == {"/api/providers/{name}": {"put"}, "/api/upstox/settings": {"put"},
+    assert hidden == {"/api/providers/{name}": {"put"}, "/api/providers/{name}/keys": {"post"}, "/api/upstox/settings": {"put"},
                       "/vendor/lightweight-charts.js": {"get"}}, hidden  # a new hidden route must be added here on purpose
     routes.update(hidden)
     for path, methods in routes.items():

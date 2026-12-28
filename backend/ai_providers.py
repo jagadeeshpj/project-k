@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from decimal import Decimal, ROUND_UP
 import json
+from collections import defaultdict
 from threading import Lock
 from time import perf_counter
 from urllib.parse import urlsplit
@@ -241,6 +242,45 @@ def load_rate_limits(store, now=None):
     return out
 
 
+MAX_EXTRA_KEYS = 10
+
+
+def extra_key_metadata(store, name: str) -> list[dict]:
+    """Return non-secret metadata [{slot, label, endpoint}] for extra DPAPI keys."""
+    if store is None:
+        return []
+    with store.connect() as conn:
+        row = conn.execute("SELECT value FROM settings WHERE key=?", ("ai_provider_keys:" + name,)).fetchone()
+    if not row:
+        return []
+    try:
+        items = json.loads(row[0])
+    except (ValueError, TypeError):
+        return []
+    if not isinstance(items, list):
+        return []
+    out = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        slot = item.get("slot")
+        if isinstance(slot, int) and 1 <= slot <= MAX_EXTRA_KEYS:
+            out.append({
+                "slot": slot,
+                "label": str(item.get("label") or f"Key {slot + 1}")[:48],
+                "endpoint": str(item.get("endpoint") or "")[:250],
+            })
+    return sorted(out, key=lambda x: x["slot"])
+
+
+def save_extra_key_metadata(store, name: str, items: list[dict]) -> None:
+    clean = [
+        {"slot": int(i["slot"]), "label": str(i.get("label") or f"Key {i['slot'] + 1}")[:48], "endpoint": str(i.get("endpoint") or "")[:250]}
+        for i in sorted(items, key=lambda x: int(x["slot"]))
+    ]
+    store.set_setting("ai_provider_keys:" + name, json.dumps(clean))
+
+
 class Providers:
     def __init__(self, transport=None):
         self.transport = transport
@@ -250,10 +290,96 @@ class Providers:
         self.rate_limits = {}
         self.local_slots = {1: asyncio.Semaphore(1), 2: asyncio.Semaphore(2)}
         self.local_inventory = {}
+        self._key_cursor = defaultdict(int)
+        self._key_blocked_until = {}
 
     def secret(self, name):
         base = WindowsTokenStore().path.parent
         return WindowsTokenStore(base / ("ai-" + name + ".dpapi"))
+
+    def extra_secret(self, name: str, slot: int):
+        if not (1 <= int(slot) <= MAX_EXTRA_KEYS):
+            raise ValueError("Invalid key slot")
+        base = WindowsTokenStore().path.parent
+        return WindowsTokenStore(base / f"ai-{name}-k{int(slot)}.dpapi")
+
+    def key_entries(self, store, name: str) -> list[dict]:
+        """Return all saved key entries (primary + extra slots). Tokens stay strictly in memory."""
+        entries = []
+        primary_store = self.secret(name)
+        if primary_store.path.is_file():
+            try:
+                tok = primary_store.load()
+                if tok:
+                    entries.append({"id": "primary", "label": "Primary", "slot": None, "endpoint": "", "token": tok})
+            except (OSError, ValueError):
+                pass
+        for meta in extra_key_metadata(store, name):
+            slot = meta["slot"]
+            es = self.extra_secret(name, slot)
+            if not es.path.is_file():
+                continue
+            try:
+                tok = es.load()
+                if tok:
+                    entries.append({"id": f"k{slot}", "label": meta["label"], "slot": slot, "endpoint": meta["endpoint"], "token": tok})
+            except (OSError, ValueError):
+                pass
+        return entries
+
+    def key_count(self, store, name: str) -> int:
+        count = 1 if self.secret(name).path.is_file() else 0
+        for meta in extra_key_metadata(store, name):
+            if self.extra_secret(name, meta["slot"]).path.is_file():
+                count += 1
+        return count
+
+    def add_extra_key(self, store, name: str, token: str, *, label: str = "", endpoint: str = "") -> dict:
+        token = (token or "").strip()
+        if not (20 <= len(token) <= 4096) or not token.isascii() or any(ord(c) <= 32 for c in token):
+            raise ProviderError("The API key must be 20-4096 printable ASCII characters with no spaces", 422)
+        ep = (endpoint or "").strip()
+        if ep:
+            if name != "compatible":
+                raise ProviderError("Custom endpoints are only supported for OpenAI-compatible providers", 422)
+            ep = endpoint_for("compatible", ProviderConfig(endpoint=ep))
+        meta = extra_key_metadata(store, name)
+        used = {m["slot"] for m in meta}
+        free_slots = [s for s in range(1, MAX_EXTRA_KEYS + 1) if s not in used]
+        if not free_slots:
+            raise ProviderError(f"Maximum of {MAX_EXTRA_KEYS} additional keys reached for {name}", 422)
+        slot = free_slots[0]
+        clean_label = (label or "").strip()[:48] or f"Key {slot + 1}"
+        if token in clean_label or (ep and token in ep):
+            raise ProviderError("Enter the credential only in the API key field", 422)
+        self.extra_secret(name, slot).save(token)
+        meta.append({"slot": slot, "label": clean_label, "endpoint": ep})
+        save_extra_key_metadata(store, name, meta)
+        for k in list(self._key_blocked_until):
+            if k[0] == name:
+                self._key_blocked_until.pop(k, None)
+        self.health.pop(name, None)
+        return {"slot": slot, "label": clean_label, "endpoint": ep, "key_count": self.key_count(store, name)}
+
+    def remove_extra_key(self, store, name: str, slot: int) -> dict:
+        slot = int(slot)
+        if not (1 <= slot <= MAX_EXTRA_KEYS):
+            raise ProviderError("Invalid key slot", 422)
+        meta = extra_key_metadata(store, name)
+        if not any(m["slot"] == slot for m in meta):
+            raise ProviderError("Additional key slot not found", 404)
+        self.extra_secret(name, slot).path.unlink(missing_ok=True)
+        meta = [m for m in meta if m["slot"] != slot]
+        save_extra_key_metadata(store, name, meta)
+        self._key_blocked_until.pop((name, f"k{slot}"), None)
+        return {"removed": True, "key_count": self.key_count(store, name)}
+
+    def _headers_for_token(self, name: str, token: str) -> dict:
+        if name == "ollama":
+            return {}
+        if name == "anthropic":
+            return {"x-api-key": token, "anthropic-version": "2023-06-01"}
+        return {"Authorization": "Bearer " + token} if token else {}
 
     def headers(self, name):
         if name == "ollama":
@@ -268,68 +394,106 @@ class Providers:
             return {"x-api-key": token, "anthropic-version": "2023-06-01"}
         return {"Authorization": "Bearer " + token} if token else {}
 
-    async def request(self, name, config, suffix, body=None, *, native=False, on_dispatch=None):
+    async def _send_once(self, name, base, config, suffix, body, headers, on_dispatch, before):
+        slots = self.local_slots[config.concurrency] if name == "ollama" else self.semaphore
+        async with asyncio.timeout(config.timeout + 1), slots:
+            async with httpx2.AsyncClient(timeout=config.timeout, trust_env=False, follow_redirects=False,
+                                          transport=self.transport) as client:
+                if on_dispatch:
+                    on_dispatch()
+                response = await client.request("POST" if body is not None else "GET", base + suffix,
+                                                headers=headers, json=body)
+        if not response.is_success:
+            status = response.status_code
+            message = {401: "Provider rejected its saved credential", 403: "Provider denied access to the requested API",
+                       404: "Provider could not find this model or endpoint", 429: "Provider rate limit reached"}
+            scope = None
+            err_code, err_detail = _extract_error_detail(response)
+            retry = retry_seconds(response.headers.get("Retry-After"))
+            if name == "gemini" and status in (400, 429):
+                try:
+                    details = response.json().get("error", {}).get("details", [])
+                    if any(isinstance(item, dict) and item.get("reason") in {"API_KEY_INVALID", "API_KEY_EXPIRED", "API_KEY_SERVICE_BLOCKED"}
+                           for item in details):
+                        status = 401
+                    quotas = [item for item in details if isinstance(item, dict) and item.get("violations")]
+                    if any(isinstance(item, dict) and not item.get("quotaDimensions", {}).get("model")
+                           for group in quotas for item in group.get("violations", [])):
+                        scope = "provider"
+                    for item in details:
+                        candidate = str(item.get("retryDelay", "")).removesuffix("s") if isinstance(item, dict) else ""
+                        if candidate and retry is None:
+                            retry = max(1, int(float(candidate)))
+                except (ValueError, TypeError, AttributeError, OverflowError):
+                    pass
+            kind = _classify_provider_error(status, err_code, err_detail)
+            text = message.get(status, f"Provider returned HTTP {status}")
+            if status == 400 and (err_code or err_detail):
+                suffix_parts = [p for p in (err_code, err_detail) if p]
+                text = f"{text}: {' - '.join(suffix_parts)}"
+            raise ProviderError(text, status, retry, scope=scope, kind=kind, code=err_code)
+        data = response.json()
+        if not isinstance(data, dict):
+            raise ValueError
+        rl_snap = _extract_ratelimit_headers(response.headers)
+        if rl_snap is not None:
+            model_key = body.get("model") if isinstance(body, dict) else None
+            self.rate_limits[(name, model_key or "")] = rl_snap
+        if isinstance(data.get("error"), dict) and not data.get("choices") and not data.get("content") and not data.get("message"):
+            err = data["error"]
+            raw_code = err.get("code")
+            err_status = raw_code if isinstance(raw_code, int) and 400 <= raw_code < 600 else 502
+            err_msg = _sanitize_error_text(err.get("message")) or "Provider returned an error envelope"
+            err_kind = _classify_provider_error(err_status, str(raw_code) if raw_code else None, err_msg)
+            raise ProviderError(err_msg, err_status, scope="model" if err_status != 429 else None, kind=err_kind,
+                                code=str(raw_code)[:64] if raw_code else None)
+        self.health[name] = {"status": "OK", "last_success": datetime.now(UTC).isoformat(),
+                             "latency_ms": round((perf_counter() - before) * 1000), "last_error": None}
+        return data
+
+    async def request(self, name, config, suffix, body=None, *, native=False, on_dispatch=None, store=None):
         base = endpoint_for(name, config)
         if native and name == "ollama":
             base = base.removesuffix("/v1")
         before = perf_counter()
+        use_pool = store is not None and name != "ollama" and bool(extra_key_metadata(store, name))
+        if use_pool:
+            entries = self.key_entries(store, name)
+            if not entries:
+                raise ProviderError("Save the credential for this provider first", 401)
+            now_t = time()
+            healthy = [e for e in entries if self._key_blocked_until.get((name, e["id"]), 0) <= now_t]
+            candidates = healthy if healthy else [min(entries, key=lambda e: self._key_blocked_until.get((name, e["id"]), 0))]
+            start = self._key_cursor[name] % len(candidates)
+            self._key_cursor[name] = (start + 1) % max(1, len(candidates))
+            rotated = candidates[start:] + candidates[:start]
+            last_err = None
+            for idx, entry in enumerate(rotated):
+                entry_base = base
+                if entry["endpoint"] and name == "compatible":
+                    entry_base = endpoint_for("compatible", config.model_copy(update={"endpoint": entry["endpoint"]}))
+                try:
+                    return await self._send_once(
+                        name, entry_base, config, suffix, body,
+                        self._headers_for_token(name, entry["token"]),
+                        on_dispatch if idx == 0 else None,
+                        before,
+                    )
+                except (httpx2.HTTPError, TimeoutError, ValueError, ProviderError) as error:
+                    safe = error if isinstance(error, ProviderError) else ProviderError(
+                        "Provider unavailable or invalid response", scope="provider", kind="transient")
+                    last_err = safe
+                    if safe.status in (429, 401, 402, 403):
+                        cd = safe.retry_after if (safe.status == 429 and safe.retry_after) else (60 if safe.status == 429 else 3600)
+                        self._key_blocked_until[(name, entry["id"])] = time() + min(86400, max(5, int(cd)))
+                        if idx + 1 < len(rotated):
+                            continue
+                    break
+            prior = self.health.get(name, {})
+            self.health[name] = {**prior, "status": "ERROR", "last_error": str(last_err)}
+            raise last_err from None
         try:
-            slots = self.local_slots[config.concurrency] if name == "ollama" else self.semaphore
-            async with asyncio.timeout(config.timeout + 1), slots:
-                async with httpx2.AsyncClient(timeout=config.timeout, trust_env=False, follow_redirects=False,
-                                              transport=self.transport) as client:
-                    headers = self.headers(name)
-                    if on_dispatch:
-                        on_dispatch()
-                    response = await client.request("POST" if body is not None else "GET", base + suffix,
-                                                    headers=headers, json=body)
-            if not response.is_success:
-                status = response.status_code
-                message = {401: "Provider rejected its saved credential", 403: "Provider denied access to the requested API",
-                           404: "Provider could not find this model or endpoint", 429: "Provider rate limit reached"}
-                scope = None
-                err_code, err_detail = _extract_error_detail(response)
-                retry = retry_seconds(response.headers.get("Retry-After"))
-                if name == "gemini" and status in (400, 429):
-                    try:
-                        details = response.json().get("error", {}).get("details", [])
-                        if any(isinstance(item, dict) and item.get("reason") in {"API_KEY_INVALID", "API_KEY_EXPIRED", "API_KEY_SERVICE_BLOCKED"}
-                               for item in details):
-                            status = 401
-                        quotas = [item for item in details if isinstance(item, dict) and item.get("violations")]
-                        if any(isinstance(item, dict) and not item.get("quotaDimensions", {}).get("model")
-                               for group in quotas for item in group.get("violations", [])):
-                            scope = "provider"
-                        for item in details:
-                            candidate = str(item.get("retryDelay", "")).removesuffix("s") if isinstance(item, dict) else ""
-                            if candidate and retry is None:
-                                retry = max(1, int(float(candidate)))
-                    except (ValueError, TypeError, AttributeError, OverflowError):
-                        pass
-                kind = _classify_provider_error(status, err_code, err_detail)
-                text = message.get(status, f"Provider returned HTTP {status}")
-                if status == 400 and (err_code or err_detail):
-                    suffix_parts = [p for p in (err_code, err_detail) if p]
-                    text = f"{text}: {' - '.join(suffix_parts)}"
-                raise ProviderError(text, status, retry, scope=scope, kind=kind, code=err_code)
-            data = response.json()
-            if not isinstance(data, dict):
-                raise ValueError
-            rl_snap = _extract_ratelimit_headers(response.headers)
-            if rl_snap is not None:
-                model_key = body.get("model") if isinstance(body, dict) else None
-                self.rate_limits[(name, model_key or "")] = rl_snap
-            if isinstance(data.get("error"), dict) and not data.get("choices") and not data.get("content") and not data.get("message"):
-                err = data["error"]
-                raw_code = err.get("code")
-                err_status = raw_code if isinstance(raw_code, int) and 400 <= raw_code < 600 else 502
-                err_msg = _sanitize_error_text(err.get("message")) or "Provider returned an error envelope"
-                err_kind = _classify_provider_error(err_status, str(raw_code) if raw_code else None, err_msg)
-                raise ProviderError(err_msg, err_status, scope="model" if err_status != 429 else None, kind=err_kind,
-                                    code=str(raw_code)[:64] if raw_code else None)
-            self.health[name] = {"status": "OK", "last_success": datetime.now(UTC).isoformat(),
-                                 "latency_ms": round((perf_counter() - before) * 1000), "last_error": None}
-            return data
+            return await self._send_once(name, base, config, suffix, body, self.headers(name), on_dispatch, before)
         except (httpx2.HTTPError, TimeoutError, ValueError, ProviderError) as error:
             safe = error if isinstance(error, ProviderError) else ProviderError(
                 "Provider unavailable or invalid response", scope="provider", kind="transient")
@@ -337,11 +501,11 @@ class Providers:
             self.health[name] = {**prior, "status": "ERROR", "last_error": str(safe)}
             raise safe from None
 
-    async def catalog(self, name, config):
+    async def catalog(self, name, config, *, store=None):
         if name == "ollama":
             return [{"id": item["name"], "installed_bytes": item["size"]}
                     for item in await self.installed_models(config, refresh=True)]
-        result = await self.request(name, config, "/models")
+        result = await self.request(name, config, "/models", store=store)
         entries = []
         for item in result.get("data", [])[:300]:
             if not isinstance(item, dict) or not isinstance(item.get("id"), str):
@@ -532,7 +696,7 @@ class Providers:
                     conn.execute(f"UPDATE {request_table} SET dispatched_at=unixepoch() WHERE id=?", (request_id,))
             options["on_dispatch"] = record_dispatch
         try:
-            data = await self.request(name, config, path, body, **options)
+            data = await self.request(name, config, path, body, store=store, **options)
         except ProviderError as error:
             used_groq_schema = (
                 name == "groq"
@@ -542,7 +706,7 @@ class Providers:
             if used_groq_schema and error.kind == "invalid_schema":
                 fallback_body = {**body, "response_format": {"type": "json_object"}}
                 try:
-                    data = await self.request(name, config, path, fallback_body, **options)
+                    data = await self.request(name, config, path, fallback_body, store=store, **options)
                 except (ProviderError, asyncio.CancelledError):
                     self.finish_request(store, request_id, "FAILED_OR_INTERRUPTED", before, research=research)
                     raise

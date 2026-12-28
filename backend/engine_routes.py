@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from backend.ai_providers import ENDPOINTS, ProviderConfig, ProviderError, config_for, endpoint_for, load_rate_limits, local_inference
+from backend.ai_providers import ENDPOINTS, ProviderConfig, ProviderError, config_for, endpoint_for, extra_key_metadata, load_rate_limits, local_inference
 from backend.ai_router import COMPLEX, RouterSettings, settings_for
 from backend.decision_routes import is_legacy_synthetic_decision
 from backend.engine import ROLES, EngineConfig, engine_config, local_evidence_required, save_engine
@@ -167,6 +167,8 @@ def engine_router(engine, providers, current_store, ai_router):
         return JSONResponse({name: {
             "settings": config_for(store, name).model_dump(), "default_endpoint": endpoint,
             "credential_saved": providers.secret(name).path.is_file(),
+            "key_count": providers.key_count(store, name),
+            "extra_keys": extra_key_metadata(store, name),
             "health": providers.health.get(name, {"status": "UNTESTED"}), "usage": providers.usage(store, name),
         } for name, endpoint in ENDPOINTS.items()}, headers={"Cache-Control": "no-store"})
 
@@ -245,12 +247,60 @@ def engine_router(engine, providers, current_store, ai_router):
         current_store().audit("provider_credential_removed", {"provider": name})
         return {"removed": True}
 
+    @router.post("/providers/{name}/keys", include_in_schema=False)
+    async def provider_add_key(name: str, request: Request):
+        localhost_settings(request)
+        verify_name(name)
+        if request.headers.get("content-type", "").partition(";")[0] != "application/json":
+            raise HTTPException(415, "JSON is required")
+        try:
+            buffer = bytearray()
+            async for chunk in request.stream():
+                buffer.extend(chunk)
+                if len(buffer) > 16000:
+                    raise ValueError
+            body = json.loads(buffer)
+            if not isinstance(body, dict):
+                raise ValueError
+            token = body.get("token", "")
+            label_val = body.get("label", "")
+            endpoint_val = body.get("endpoint", "")
+            if not isinstance(token, str) or not isinstance(label_val, str) or not isinstance(endpoint_val, str):
+                raise ValueError
+        except (ValueError, TypeError):
+            raise HTTPException(422, "Additional key payload must be a JSON object within 16 KB") from None
+        store = current_store()
+        try:
+            result = providers.add_extra_key(store, name, token, label=label_val, endpoint=endpoint_val)
+            with store.connect() as conn:
+                conn.execute("DELETE FROM ai_router_circuits WHERE provider=?", (name,))
+            store.audit("provider_extra_key_added", {"provider": name, "slot": result["slot"], "label": result["label"]})
+        except ProviderError as error:
+            raise HTTPException(error.status or 422, str(error)) from None
+        except OSError:
+            raise HTTPException(503, "Windows could not save the AI credential securely") from None
+        return {"saved": True, **result}
+
+    @router.delete("/providers/{name}/keys/{slot}")
+    def provider_remove_key(name: str, slot: int, request: Request):
+        localhost_settings(request)
+        verify_name(name)
+        store = current_store()
+        try:
+            result = providers.remove_extra_key(store, name, slot)
+            store.audit("provider_extra_key_removed", {"provider": name, "slot": slot})
+        except ProviderError as error:
+            raise HTTPException(error.status or 422, str(error)) from None
+        except OSError:
+            raise HTTPException(503, "Windows could not remove the AI credential") from None
+        return result
+
     @router.post("/providers/{name}/test")
     async def provider_test(name: str, request: Request):
         localhost_settings(request)
         verify_name(name)
         try:
-            catalog = await providers.catalog(name, config_for(current_store(), name))
+            catalog = await providers.catalog(name, config_for(current_store(), name), store=current_store())
         except ProviderError as error:
             raise HTTPException(502, str(error)) from None
         return {"models": [item["id"] for item in catalog], "catalog": catalog, "health": providers.health[name]}
@@ -273,7 +323,7 @@ def engine_router(engine, providers, current_store, ai_router):
                 for r in conn.execute("SELECT provider, model, failures, blocked_until FROM ai_router_circuits ORDER BY provider, model")
             )
         prov_cfgs = tuple((name, config_for(store, name).model_dump_json()) for name in ENDPOINTS)
-        creds = tuple((name, providers.secret(name).path.is_file()) for name in ENDPOINTS if name not in {"ollama", "compatible"})
+        creds = tuple((name, providers.key_count(store, name) > 0) for name in ENDPOINTS if name not in {"ollama", "compatible"})
         cache_key = (
             str(store.path),
             config.model_dump_json(),

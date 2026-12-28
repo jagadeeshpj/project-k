@@ -154,12 +154,15 @@ class AIRouter:
         self.local_model = None
         self.local_active = 0
 
-    def _slot_for(self, provider):
+    def _slot_for(self, provider, key_count=1):
+        target = min(6, max(1, int(self._concurrency.get(provider, 2))) * max(1, int(key_count)))
         slot = self.provider_slots.get(provider)
-        if slot is None:
-            limit = max(1, int(self._concurrency.get(provider, 2)))
-            slot = asyncio.Semaphore(limit)
+        if slot is None or getattr(self, "_slot_limits", {}).get(provider) != target:
+            slot = asyncio.Semaphore(target)
             self.provider_slots[provider] = slot
+            if not hasattr(self, "_slot_limits"):
+                self._slot_limits = {}
+            self._slot_limits[provider] = target
         return slot
 
     async def _pace(self, provider, model=None):
@@ -405,7 +408,8 @@ class AIRouter:
             model = route.profile
             model_name = model.model.removeprefix("models/") if model.provider == "gemini" else model.model
             local = local_inference(model.provider, route.config)
-            gate = self.local_gate(f"{model.provider}/{model.model}", route.config.concurrency) if local else self._slot_for(model.provider)
+            kc = self.providers.key_count(store, model.provider) if (not local and hasattr(self.providers, "key_count")) else 1
+            gate = self.local_gate(f"{model.provider}/{model.model}", route.config.concurrency) if local else self._slot_for(model.provider, key_count=kc)
             before = monotonic()
             request = None
             queue_ms = None

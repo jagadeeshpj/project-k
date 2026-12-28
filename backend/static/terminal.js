@@ -1422,13 +1422,41 @@ async function refreshProviders(fill) {
     $("provider-output-rate").value = config.output_usd_per_million;
     $("provider-concurrency").value = config.concurrency;
     $("provider-local-slots").hidden = $("provider-name").value !== "ollama";
+    if ($("provider-extra-endpoint-wrap")) $("provider-extra-endpoint-wrap").hidden = $("provider-name").value !== "compatible";
     resetSecret("provider-key");
   }
+  const extraKeys = Array.isArray(provider.extra_keys) ? provider.extra_keys : [];
+  const keyTotal = provider.key_count ?? (provider.credential_saved ? 1 : 0);
+  const keySummary = keyTotal > 1
+    ? `${keyTotal} (${provider.credential_saved ? "Primary + " : ""}${extraKeys.length} pool)`
+    : (keyTotal === 1 ? "1 saved" : "None");
   $("provider-key").placeholder = provider.credential_saved ? "Credential saved · enter only to replace" : "Provider key";
-  definitions("provider-status", [["Health", provider.health.status], ["Last successful request", stamp(provider.health.last_success)],
+  definitions("provider-status", [["API keys saved", keySummary], ["Health", provider.health.status], ["Last successful request", stamp(provider.health.last_success)],
     ["Latency", provider.health.latency_ms == null ? "—" : provider.health.latency_ms + " ms"],
     ["Last error", provider.health.last_error || "—"], ["Daily tokens", provider.usage.daily_tokens],
     ["Monthly tokens", provider.usage.monthly_tokens], ["Estimated monthly USD", provider.usage.estimated_monthly_usd]]);
+  const extraBox = $("provider-extra-keys");
+  if (extraBox) {
+    const provName = $("provider-name").value;
+    if (!extraKeys.length) {
+      extraBox.replaceChildren(empty("No additional pool keys saved for " + providerNames[provName] + "."));
+    } else {
+      const list = extraKeys.map((entry) => {
+        const rm = node("button", "Remove");
+        rm.type = "button";
+        rm.addEventListener("click", async () => {
+          if (!await confirmAction("Remove pool key", `Remove ${entry.label} from ${providerNames[provName]}?`)) return;
+          try {
+            await api(`providers/${provName}/keys/${entry.slot}`, "DELETE");
+            text("provider-extra-message", `Removed ${entry.label}.`);
+            await refreshProviders(false);
+          } catch (error) { text("provider-extra-message", error.message); }
+        });
+        return [entry.label, `Slot #${entry.slot}`, entry.endpoint || "Default endpoint", rm];
+      });
+      extraBox.replaceChildren(makeTable(["Label", "Slot", "Endpoint", "Action"], list));
+    }
+  }
 }
 $("provider-name").addEventListener("change", () => {
   $("provider-models").replaceChildren();
@@ -1469,6 +1497,23 @@ $("provider-remove").addEventListener("click", async () => {
     text("provider-message", "Credential removed.");
     await refreshProviders(true);
   } catch (error) { text("provider-message", error.message); }
+});
+$("provider-extra-key-form")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const name = $("provider-name").value;
+  const payload = {
+    label: $("provider-extra-label").value.trim(),
+    token: $("provider-extra-token").value,
+    endpoint: name === "compatible" ? $("provider-extra-endpoint").value.trim() : "",
+  };
+  try {
+    const res = await api(`providers/${name}/keys`, "POST", payload);
+    resetSecret("provider-extra-token");
+    $("provider-extra-label").value = "";
+    if ($("provider-extra-endpoint")) $("provider-extra-endpoint").value = "";
+    text("provider-extra-message", `Added ${res.label} (${res.key_count} total keys for ${providerNames[name]}).`);
+    await refreshProviders(false);
+  } catch (error) { text("provider-extra-message", error.message); }
 });
 
 async function refreshEngine(fill) {
