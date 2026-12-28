@@ -23,6 +23,7 @@ from backend.news_store import SCHEMA as NEWS_SCHEMA
 from backend.quant_features import (
     compute_volume_features,
     load_5m_slot_history,
+    load_closed_holidays,
     smooth_regime_series,
 )
 
@@ -31,19 +32,39 @@ def _ts(d: date, hh: int, mm: int) -> int:
     return int(datetime(d.year, d.month, d.day, hh, mm, tzinfo=IST).timestamp())
 
 
+def _full_session_bars(d: date, *, target_slot=(10, 15), target_vol=100.0, other_vol=5000.0, bars_count=75) -> list[dict]:
+    """Generate regular 5m bars starting 09:15 IST (75 bars = full NSE/BSE session)."""
+    start = _ts(d, 9, 15)
+    out = []
+    for i in range(bars_count):
+        ts = start + i * 300
+        dt = datetime.fromtimestamp(ts, IST)
+        vol = target_vol if (dt.hour, dt.minute) == target_slot else other_vol
+        out.append({"time": ts, "volume": vol})
+    return out
+
+
+def _prior_weekdays(before: date, count: int) -> list[date]:
+    days = []
+    cur = before - timedelta(days=1)
+    while len(days) < count:
+        if cur.weekday() < 5:
+            days.append(cur)
+        cur -= timedelta(days=1)
+    return days
+
+
 def test_rvol_tod_exact_20_sessions_and_no_same_day_leak():
     today = date(2026, 12, 28)
     history = []
-    # 25 prior sessions: oldest 5 have volume=9999 (must be excluded by 20-session cap),
-    # most recent 20 sessions have volume=100 at 10:15 IST and volume=5000 at 10:20 IST.
-    for offset in range(1, 26):
-        d = today - timedelta(days=offset)
-        vol = 100.0 if offset <= 20 else 9999.0
-        history.append({"time": _ts(d, 10, 15), "volume": vol})
-        history.append({"time": _ts(d, 10, 20), "volume": 5000.0})
+    # 25 prior weekdays: oldest 5 have volume=9999 (must be excluded by 20-session cap),
+    # most recent 20 sessions have volume=100 at 10:15 IST and volume=5000 at all other regular slots.
+    for idx, d in enumerate(_prior_weekdays(today, 25), start=1):
+        vol = 100.0 if idx <= 20 else 9999.0
+        history.extend(_full_session_bars(d, target_slot=(10, 15), target_vol=vol, other_vol=5000.0))
     # Same-day and future-day bars must NEVER leak into the baseline.
-    history.append({"time": _ts(today, 10, 15), "volume": 88888.0})
-    history.append({"time": _ts(today + timedelta(days=1), 10, 15), "volume": 77777.0})
+    history.extend(_full_session_bars(today, target_slot=(10, 15), target_vol=88888.0, other_vol=88888.0))
+    history.extend(_full_session_bars(today + timedelta(days=1), target_slot=(10, 15), target_vol=77777.0, other_vol=77777.0))
 
     complete = [
         {"time": _ts(today, 9, 45) + i * 300, "volume": 50.0} for i in range(6)
@@ -51,6 +72,7 @@ def test_rvol_tod_exact_20_sessions_and_no_same_day_leak():
 
     res = compute_volume_features(complete, history)
     assert res["rvol_tod_sessions"] == 20
+    assert res["rvol_tod_skipped_sessions"] == 0
     assert res["rvol_tod_status"] == "OK"
     assert res["rvol_tod"] == 2.5
     assert res["volume_acceleration"] == 5.0
@@ -58,7 +80,9 @@ def test_rvol_tod_exact_20_sessions_and_no_same_day_leak():
 
 def test_rvol_tod_missing_below_10_sessions_and_accel_window():
     today = date(2026, 12, 28)
-    history = [{"time": _ts(today - timedelta(days=i), 10, 15), "volume": 100.0} for i in range(1, 10)]
+    history = []
+    for d in _prior_weekdays(today, 9):
+        history.extend(_full_session_bars(d, target_slot=(10, 15), target_vol=100.0))
     complete = [
         {"time": _ts(today, 9, 45) + i * 300, "volume": 100.0} for i in range(6)
     ] + [{"time": _ts(today, 10, 15), "volume": 180.0}]
@@ -72,6 +96,52 @@ def test_rvol_tod_missing_below_10_sessions_and_accel_window():
     # Fewer than 7 bars -> volume_acceleration is None
     short = compute_volume_features(complete[-6:], history)
     assert short["volume_acceleration"] is None
+
+
+def test_rvol_tod_skips_holidays_and_shortened_sessions():
+    today = date(2026, 12, 28)
+    days = _prior_weekdays(today, 22)
+    holiday_day = days[0]
+    short_day = days[1]
+    full_days = days[2:]  # exactly 20 full prior sessions
+
+    history = []
+    # Explicit holiday with huge volume must be skipped
+    history.extend(_full_session_bars(holiday_day, target_slot=(10, 15), target_vol=99999.0))
+    # Shortened session (e.g. Muhurat, only 12 regular bars) with huge volume must be skipped
+    history.extend(_full_session_bars(short_day, target_slot=(10, 15), target_vol=88888.0, bars_count=12))
+    # 20 full sessions with volume=100 at 10:15 IST + post-close 15:30 bar (ignored)
+    for d in full_days:
+        history.extend(_full_session_bars(d, target_slot=(10, 15), target_vol=100.0))
+        history.append({"time": _ts(d, 15, 30), "volume": 77777.0})
+
+    complete = [
+        {"time": _ts(today, 9, 45) + i * 300, "volume": 100.0} for i in range(6)
+    ] + [{"time": _ts(today, 10, 15), "volume": 200.0}]
+
+    res = compute_volume_features(complete, history, holidays={holiday_day})
+    assert res["rvol_tod_sessions"] == 20
+    assert res["rvol_tod_skipped_sessions"] >= 2
+    assert res["rvol_tod_status"] == "OK"
+    assert res["rvol_tod"] == 2.0
+
+
+def test_load_closed_holidays_from_research_cache(tmp_path):
+    store = Store(tmp_path / "cal.sqlite")
+    cal = [
+        {"date": "2026-12-25", "closed_exchanges": ["NSE", "BSE"], "open_exchanges": []},
+        {"date": "2026-11-08", "closed_exchanges": ["NSE"], "open_exchanges": [{"exchange": "NSE"}]},  # Muhurat special open
+        {"date": "2026-10-02", "closed_exchanges": ["BSE"], "open_exchanges": []},  # BSE-only closed
+    ]
+    with store.connect() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO research_cache(key,expires,body) VALUES(?,?,?)",
+            ("upstox-cash-calendar:2026", int(time()) + 3600, json.dumps(cal)),
+        )
+    nse_closed = load_closed_holidays(store, {2026}, "NSE")
+    bse_closed = load_closed_holidays(store, {2026}, "BSE")
+    assert nse_closed == {date(2026, 12, 25)}
+    assert bse_closed == {date(2026, 12, 25), date(2026, 10, 2)}
 
 
 def test_load_5m_slot_history_read_only(tmp_path):

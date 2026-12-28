@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections import deque
 from datetime import date, datetime, timedelta
+import json
 import math
 import sqlite3
 from statistics import fmean
@@ -14,12 +15,76 @@ from typing import Iterable, Sequence
 
 from backend.lifecycle import IST
 
+REGULAR_START_MINUTE = 9 * 60 + 15  # 09:15 IST
+REGULAR_END_MINUTE = 15 * 60 + 25   # 15:25 IST (last regular 5m bar of 75-bar session)
+DEFAULT_MIN_BARS_PER_SESSION = 60   # skips shortened/Muhurat/truncated sessions
+
 
 def _finite_nonneg(value) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     f = float(value)
     return f if math.isfinite(f) and f >= 0.0 else None
+
+
+def _normalize_holidays(holidays: Iterable[date | str] | None) -> set[date]:
+    out: set[date] = set()
+    for item in holidays or ():
+        if isinstance(item, date) and not isinstance(item, datetime):
+            out.add(item)
+        elif isinstance(item, str):
+            try:
+                out.add(date.fromisoformat(item[:10]))
+            except ValueError:
+                continue
+    return out
+
+
+def load_closed_holidays(store, years: Iterable[int], exchange: str = "NSE") -> set[date]:
+    """Read-only lookup of closed exchange holidays from cached Upstox calendars."""
+    ex = str(exchange or "NSE").upper()
+    if ex not in {"NSE", "BSE"}:
+        ex = "NSE"
+    closed_days: set[date] = set()
+    unique_years = sorted({int(y) for y in years if isinstance(y, int)})
+    if not unique_years:
+        return closed_days
+    try:
+        with store.connect() as conn:
+            for year in unique_years:
+                try:
+                    row = conn.execute(
+                        "SELECT body FROM research_cache WHERE key=?",
+                        (f"upstox-cash-calendar:{year}",),
+                    ).fetchone()
+                except sqlite3.OperationalError:
+                    return set()
+                if not row or not row[0]:
+                    continue
+                try:
+                    items = json.loads(row[0])
+                except (ValueError, TypeError):
+                    continue
+                if not isinstance(items, list):
+                    continue
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    try:
+                        day = date.fromisoformat(str(item["date"])[:10])
+                    except (KeyError, ValueError, TypeError):
+                        continue
+                    closed_ex = item.get("closed_exchanges") or ()
+                    open_ex = {
+                        rec.get("exchange")
+                        for rec in (item.get("open_exchanges") or ())
+                        if isinstance(rec, dict)
+                    }
+                    if ex in closed_ex and ex not in open_ex:
+                        closed_days.add(day)
+    except sqlite3.OperationalError:
+        return set()
+    return closed_days
 
 
 def compute_volume_features(
@@ -30,14 +95,19 @@ def compute_volume_features(
     max_sessions: int = 20,
     min_sessions: int = 10,
     accel_window: int = 6,
+    holidays: Iterable[date | str] | None = None,
+    min_bars_per_session: int = DEFAULT_MIN_BARS_PER_SESSION,
+    regular_session_only: bool = True,
 ) -> dict:
     """Compute additive `rvol_tod` and `volume_acceleration` from completed 5m bars.
 
     - `rvol_tod`: last completed bar volume divided by the mean volume of the
-      exact same local `(hour, minute)` slot across the previous `max_sessions`
-      distinct trading dates strictly earlier than the target bar's date.
-      Returns `"MISSING"` when fewer than `min_sessions` prior sessions exist
-      or the baseline is zero.
+      exact same local 5-minute `(hour, minute)` clock slot across the previous
+      `max_sessions` usable full trading sessions strictly earlier than the
+      target bar's date. Weekends, closed exchange holidays, post-close bars,
+      and shortened/incomplete sessions (< `min_bars_per_session` regular bars)
+      are skipped. Returns `"MISSING"` when fewer than `min_sessions` usable
+      prior sessions exist or the baseline is zero.
     - `volume_acceleration`: last completed bar volume divided by the mean of
       the trailing `accel_window` completed bars strictly before it. Returns
       `None` when fewer than `accel_window + 1` completed bars exist or the
@@ -46,6 +116,7 @@ def compute_volume_features(
     out = {
         "rvol_tod": "MISSING",
         "rvol_tod_sessions": 0,
+        "rvol_tod_skipped_sessions": 0,
         "rvol_tod_status": "INSUFFICIENT_BARS",
         "volume_acceleration": None,
     }
@@ -65,9 +136,14 @@ def compute_volume_features(
     target_dt = datetime.fromtimestamp(float(target_ts), tz)
     target_date = target_dt.date()
     target_slot = (target_dt.hour, target_dt.minute)
+    holiday_dates = _normalize_holidays(holidays)
 
-    # Strict no-same-day / no-future-session leak: keep only bar_date < target_date.
-    by_date: dict[date, float] = {}
+    # Strict no-same-day / no-future-session leak: keep only b_date < target_date.
+    # Also track distinct regular-session 5m slots per prior date to skip shortened sessions.
+    day_regular_slots: dict[date, set[tuple[int, int]]] = {}
+    day_target_vol: dict[date, float] = {}
+    skipped_dates: set[date] = set()
+
     for bar in history_bars or ():
         if not isinstance(bar, dict):
             continue
@@ -79,12 +155,33 @@ def compute_volume_features(
         b_date = dt.date()
         if b_date >= target_date:
             continue
-        if (dt.hour, dt.minute) != target_slot:
+        if dt.weekday() >= 5 or b_date in holiday_dates:
+            skipped_dates.add(b_date)
             continue
-        by_date[b_date] = vol
+        hm = dt.hour * 60 + dt.minute
+        slot = (dt.hour, dt.minute)
+        if regular_session_only and not (REGULAR_START_MINUTE <= hm <= REGULAR_END_MINUTE):
+            continue
+        day_regular_slots.setdefault(b_date, set()).add(slot)
+        if slot == target_slot:
+            day_target_vol[b_date] = vol
 
-    prior_dates = sorted(by_date.keys(), reverse=True)[:max_sessions]
-    slot_vols = [by_date[d] for d in prior_dates]
+    usable_dates: list[date] = []
+    for b_date in sorted(day_target_vol.keys(), reverse=True):
+        if min_bars_per_session > 0 and len(day_regular_slots.get(b_date, ())) < min_bars_per_session:
+            skipped_dates.add(b_date)
+            continue
+        usable_dates.append(b_date)
+
+    # Also count any prior weekday/non-holiday session present in history_bars that failed min_bars_per_session
+    if min_bars_per_session > 0:
+        for b_date, slots in day_regular_slots.items():
+            if len(slots) < min_bars_per_session:
+                skipped_dates.add(b_date)
+
+    out["rvol_tod_skipped_sessions"] = len(skipped_dates)
+    prior_dates = usable_dates[:max_sessions]
+    slot_vols = [day_target_vol[d] for d in prior_dates]
     out["rvol_tod_sessions"] = len(slot_vols)
     if len(slot_vols) < min_sessions:
         out["rvol_tod"] = "MISSING"

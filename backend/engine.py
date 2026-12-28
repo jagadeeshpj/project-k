@@ -23,7 +23,7 @@ from backend.cash_equity_costs import adverse_price, horizon_cost_feasibility
 from backend.core import execute, precheck_paper_costs, utcnow
 from backend.execution_trace import managed_candidate, record_stage
 from backend.investor_gate import FlagReview, evaluate_gate, forced_override, load_gate_settings, preadmission_gate_check, record_verdict
-from backend.quant_features import compute_volume_features, load_5m_slot_history
+from backend.quant_features import compute_volume_features, load_5m_slot_history, load_closed_holidays
 from backend.investment import financial_series, ratio_values
 from backend.investor_analysis import earnings_view, investor_summary, ownership_view, red_flags, tag_news
 from backend.market_intelligence import collect, validate_candidate
@@ -821,7 +821,13 @@ class Engine:
                 slot_history = await run_in_threadpool(
                     load_5m_slot_history, store, key, before_date=target_bar_date, limit_days=40
                 )
-                vol_feats = compute_volume_features(complete, slot_history)
+                closed_holidays = await run_in_threadpool(
+                    load_closed_holidays,
+                    store,
+                    {target_bar_date.year, (target_bar_date - timedelta(days=60)).year},
+                    "BSE" if str(key).startswith("BSE") else "NSE",
+                )
+                vol_feats = compute_volume_features(complete, slot_history, holidays=closed_holidays)
                 computed["rvol_tod"] = vol_feats["rvol_tod"]
                 computed["rvol_tod_sessions"] = vol_feats["rvol_tod_sessions"]
                 computed["volume_acceleration"] = vol_feats["volume_acceleration"]
