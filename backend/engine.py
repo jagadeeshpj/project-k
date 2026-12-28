@@ -1659,12 +1659,12 @@ class Engine:
                     try:
                         feeds_ok = getattr(self.market, "connection", None) == "CONNECTED"
                         estop = store.setting("emergency_stop") == "true"
-                        from backend.core import reconcile
+                        from backend.lifecycle import reconcile
                         with store.connect() as conn:
-                            rec_ok = reconcile(conn) == 0
+                            rec_ok = reconcile(conn)["unresolved"] == 0
                         self.startup_machine.advance(reconcile_ok=rec_ok, feeds_ok=feeds_ok, emergency_stop=estop)
                     except Exception:
-                        pass
+                        logging.getLogger(__name__).exception("StartupStateMachine advance check failed")
                     if not self.startup_machine.entries_allowed():
                         allowed = False  # STARTING/RECONCILING/FEED_WAIT/BLOCKED: entries stay blocked until READY
                 if allowed and store.setting("emergency_stop") == "true":
