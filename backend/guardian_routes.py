@@ -21,7 +21,13 @@ def guardian_router(current_store, market):
         now = time()
         today = day_key(int(now))
         quotes, q_overall = market.quote_snapshot()
-        account = snapshot(store, quotes)
+        pos_marks = None
+        if hasattr(market, "position_marks"):
+            with store.connect() as conn:
+                held_syms = [r[0] for r in conn.execute("SELECT symbol FROM positions WHERE quantity>0 ORDER BY symbol")]
+            if held_syms:
+                pos_marks = market.position_marks(held_syms)
+        account = snapshot(store, quotes, position_marks=pos_marks)
         with market.lock:
             catalog = {symbol: item.get("instrument_key") for symbol, item in market.catalog.items()}
             labels = {symbol: item.get("sector") for symbol, item in market.catalog.items()}
@@ -101,10 +107,20 @@ def guardian_router(current_store, market):
                         "r_multiple_current": r_mult,
                     }
                 q_item = quotes.get(symbol) if isinstance(quotes, dict) else None
-                day_chg = q_item.get("change_pct") if isinstance(q_item, dict) else None
+                pm_item = pos_marks.get(symbol) if isinstance(pos_marks, dict) else None
+                day_chg = q_item.get("change_pct") if isinstance(q_item, dict) and q_item.get("change_pct") is not None else (
+                    pm_item.get("change_pct") if isinstance(pm_item, dict) else None
+                )
                 rows.append({"symbol": symbol, "exchange": "BSE" if symbol.startswith("BSE:") else "NSE",
                              "quantity": p["quantity"], "average_price": p["average_price"], "cost_paise": cost_p,
-                             "mark": p["mark"], "day_change_pct": day_chg, "unrealized_paise": unrl,
+                             "mark": p["mark"],
+                             "mark_source": p.get("mark_source"),
+                             "mark_timestamp": p.get("mark_timestamp"),
+                             "mark_fetched_at": p.get("mark_fetched_at"),
+                             "mark_freshness_s": p.get("mark_freshness_s"),
+                             "mark_fallback": p.get("mark_fallback", False),
+                             "mark_reject_reason": p.get("mark_reject_reason"),
+                             "day_change_pct": day_chg, "unrealized_paise": unrl,
                              "opened_at": first, "origin": terms["origin"] if terms else None,
                              "stop": stop_val, "target": target_val, "risk_reward": rr_info,
                              "thesis": plan["reason"] if plan and plan["reason"] else None,

@@ -862,7 +862,7 @@ def commit_paper_fill(store, c, symbol, side, quantity, ticks, request_id, *, ma
     return result
 
 
-def snapshot(store: Store, quotes: dict | None = None) -> dict:
+def snapshot(store: Store, quotes: dict | None = None, *, position_marks: dict | None = None) -> dict:
     from backend.rotation import cash_reserved
 
     with store.connect() as connection:
@@ -881,8 +881,19 @@ def snapshot(store: Store, quotes: dict | None = None) -> dict:
         order["sizing"] = json.loads(order["sizing"]) if order["sizing"] else None
     quotes = INSTRUMENTS if quotes is None else quotes
     for position in positions:
-        tick = quotes.get(position["symbol"])
-        position["mark"] = tick["price"] if tick and tick.get("source", "SIMULATED") != "STALE" else None
+        sym = position["symbol"]
+        if position_marks is not None and sym in position_marks:
+            pm = position_marks[sym]
+            position["mark"] = pm["price"] if pm.get("valid") else None
+            position["mark_source"] = pm.get("quote_source", "NONE")
+            position["mark_timestamp"] = pm.get("timestamp")
+            position["mark_fetched_at"] = pm.get("fetched_at")
+            position["mark_freshness_s"] = pm.get("freshness_s")
+            position["mark_fallback"] = bool(pm.get("fallback", False))
+            position["mark_reject_reason"] = pm.get("reject_reason")
+        else:
+            tick = quotes.get(sym)
+            position["mark"] = tick["price"] if tick and tick.get("source", "SIMULATED") != "STALE" else None
     market_value = (sum(p["quantity"] * p["mark"] for p in positions)
                     if all(p["mark"] is not None for p in positions) else None)
     cash = float(settings["cash"])

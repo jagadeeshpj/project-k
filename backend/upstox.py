@@ -347,6 +347,7 @@ class UpstoxMarket:
         self.enabled = False
         self.connection = "DISCONNECTED"
         self.quotes = {}
+        self.rest_quotes = {}
         self._segment_cache = {}
         self.last_frame_ns = 0
         self.segments = {}
@@ -988,6 +989,179 @@ class UpstoxMarket:
                     except Exception:  # noqa: BLE001
                         pass
         self.last_frame_ns = perf_counter_ns() - t_frame
+
+    def record_rest_quotes(
+        self,
+        rows: dict,
+        *,
+        now: float | None = None,
+        max_trade_age_s: float = 300.0,
+        max_fetch_age_s: float = 90.0,
+    ) -> dict[str, dict]:
+        """Validate and cache read-only REST fallback quotes for held position valuation.
+
+        Rejects non-finite/non-positive prices, missing/future/stale trade times, and stale fetch times.
+        Does NOT mutate `self.quotes` or weaken WS `LIVE` freshness checks in `quote_snapshot()`.
+        """
+        ts = time() if now is None else float(now)
+        outcomes: dict[str, dict] = {}
+        with self.lock:
+            for symbol, entry in (rows or {}).items():
+                if isinstance(entry, tuple) and len(entry) == 2:
+                    quote, reason = entry
+                else:
+                    quote, reason = entry, None
+                if not isinstance(quote, dict):
+                    outcomes[symbol] = {"stored": False, "reject_reason": reason or "missing_quote"}
+                    continue
+                price = quote.get("price")
+                trade_time = quote.get("trade_time")
+                fetched_at = quote.get("fetched_at")
+                volume = quote.get("volume")
+                try:
+                    price_f = float(price) if price is not None else float("nan")
+                    trade_f = float(trade_time) if trade_time is not None else float("nan")
+                    fetch_f = float(fetched_at) if fetched_at is not None else float("nan")
+                except (TypeError, ValueError):
+                    outcomes[symbol] = {"stored": False, "reject_reason": "invalid_numeric_fields"}
+                    continue
+                if not math.isfinite(price_f) or price_f <= 0:
+                    outcomes[symbol] = {"stored": False, "reject_reason": "invalid_price"}
+                    continue
+                if not math.isfinite(trade_f) or not (0 < trade_f <= ts + 5):
+                    outcomes[symbol] = {"stored": False, "reject_reason": "invalid_trade_time"}
+                    continue
+                if not math.isfinite(fetch_f) or not (-5 <= ts - fetch_f <= max_fetch_age_s):
+                    outcomes[symbol] = {"stored": False, "reject_reason": "stale_fetch_time"}
+                    continue
+                if volume is not None and volume == 0:
+                    outcomes[symbol] = {"stored": False, "reject_reason": "zero_volume"}
+                    continue
+                if ts - trade_f > max_trade_age_s:
+                    outcomes[symbol] = {"stored": False, "reject_reason": "stale_trade_time"}
+                    continue
+                self.rest_quotes[symbol] = {
+                    "price": price_f,
+                    "trade_time": trade_f,
+                    "fetched_at": fetch_f,
+                    "change_pct": quote.get("change_pct"),
+                    "bid": quote.get("bid"),
+                    "ask": quote.get("ask"),
+                    "bid_levels": quote.get("bid_levels"),
+                    "volume": volume,
+                    "instrument_key": quote.get("instrument_key"),
+                    "source": "REST_FALLBACK",
+                }
+                outcomes[symbol] = {"stored": True, "reject_reason": None}
+        return outcomes
+
+    def position_marks(
+        self,
+        symbols,
+        *,
+        now: float | None = None,
+        ws_stale_s: float = STALE_SECONDS,
+        rest_max_trade_age_s: float = 300.0,
+        rest_max_fetch_age_s: float = 90.0,
+    ) -> dict[str, dict]:
+        """Return validated mark metadata per held symbol: fresh WS `LIVE`, else validated `REST_FALLBACK`, else fail-closed."""
+        ts = time() if now is None else float(now)
+        out: dict[str, dict] = {}
+        with self.lock:
+            connected = self.connection == "CONNECTED"
+            for symbol in symbols:
+                ws = self.quotes.get(symbol)
+                ws_reason = None
+                if connected and isinstance(ws, dict):
+                    price = ws.get("price")
+                    trade_time = ws.get("trade_time")
+                    recv_at = ws.get("received_at")
+                    seg = ws.get("segment", "")
+                    vol = ws.get("volume")
+                    try:
+                        price_f = float(price) if price is not None else float("nan")
+                        trade_f = float(trade_time) if trade_time is not None else float("nan")
+                        recv_f = float(recv_at) if recv_at is not None else float("nan")
+                    except (TypeError, ValueError):
+                        ws_reason = "invalid_ws_quote"
+                    else:
+                        if not math.isfinite(price_f) or price_f <= 0:
+                            ws_reason = "invalid_price"
+                        elif self.segments.get(seg) != "NORMAL_OPEN":
+                            ws_reason = "market_closed"
+                        elif seg.endswith("_EQ") and vol == 0:
+                            ws_reason = "zero_volume"
+                        elif not (-5 <= ts - trade_f <= ws_stale_s and -5 <= ts - recv_f <= ws_stale_s):
+                            ws_reason = "stale_quote"
+                        else:
+                            out[symbol] = {
+                                "price": price_f,
+                                "source": "LIVE",
+                                "quote_source": "WS_LIVE",
+                                "timestamp": trade_f,
+                                "fetched_at": recv_f,
+                                "freshness_s": round(max(0.0, ts - trade_f), 2),
+                                "fallback": False,
+                                "valid": True,
+                                "reject_reason": None,
+                                "change_pct": ws.get("change_pct"),
+                            }
+                            continue
+                elif not connected:
+                    ws_reason = "ws_disconnected"
+                rq = self.rest_quotes.get(symbol)
+                rq_reason = None
+                if isinstance(rq, dict):
+                    price = rq.get("price")
+                    trade_time = rq.get("trade_time")
+                    fetched_at = rq.get("fetched_at")
+                    vol = rq.get("volume")
+                    try:
+                        price_f = float(price) if price is not None else float("nan")
+                        trade_f = float(trade_time) if trade_time is not None else float("nan")
+                        fetch_f = float(fetched_at) if fetched_at is not None else float("nan")
+                    except (TypeError, ValueError):
+                        rq_reason = "invalid_rest_quote"
+                    else:
+                        if not math.isfinite(price_f) or price_f <= 0:
+                            rq_reason = "invalid_price"
+                        elif vol is not None and vol == 0:
+                            rq_reason = "zero_volume"
+                        elif not (-5 <= ts - fetch_f <= rest_max_fetch_age_s):
+                            rq_reason = "stale_fetch_time"
+                        elif not (-5 <= ts - trade_f <= rest_max_trade_age_s):
+                            rq_reason = "stale_quote"
+                        else:
+                            out[symbol] = {
+                                "price": price_f,
+                                "source": "REST_FALLBACK",
+                                "quote_source": "REST_FALLBACK",
+                                "timestamp": trade_f,
+                                "fetched_at": fetch_f,
+                                "freshness_s": round(max(0.0, ts - trade_f), 2),
+                                "fallback": True,
+                                "valid": True,
+                                "reject_reason": None,
+                                "change_pct": rq.get("change_pct"),
+                            }
+                            continue
+                ref = rq if isinstance(rq, dict) else (ws if isinstance(ws, dict) else None)
+                ref_ts = ref.get("trade_time") if ref else None
+                ref_fetch = (ref.get("fetched_at") or ref.get("received_at")) if ref else None
+                freshness = round(max(0.0, ts - float(ref_ts)), 2) if isinstance(ref_ts, (int, float)) and math.isfinite(ref_ts) else None
+                out[symbol] = {
+                    "price": None,
+                    "source": "STALE" if (ws or rq) else "MISSING",
+                    "quote_source": "NONE",
+                    "timestamp": ref_ts,
+                    "fetched_at": ref_fetch,
+                    "freshness_s": freshness,
+                    "fallback": bool(rq and not ws),
+                    "valid": False,
+                    "reject_reason": rq_reason or ws_reason or "missing_quote",
+                    "change_pct": None,
+                }
+        return out
 
     def quote_snapshot(self, symbols=None):
         now = time()

@@ -612,7 +612,13 @@ def dashboard_data():
     changes = [row["change_pct"] for symbol, row in ticks if symbol not in INDEX_KEYS
                and row["source"] == "LIVE" and row["change_pct"] is not None]
     status = market.status(load_settings(store))
-    account = snapshot(store, quotes)
+    pos_marks = None
+    if not fixture_mode() and hasattr(market, "position_marks"):
+        with store.connect() as conn:
+            held_syms = [r[0] for r in conn.execute("SELECT symbol FROM positions WHERE quantity>0 ORDER BY symbol")]
+        if held_syms:
+            pos_marks = market.position_marks(held_syms)
+    account = snapshot(store, quotes, position_marks=pos_marks)
     manual = None
     if not fixture_mode():
         row = active_session(store)

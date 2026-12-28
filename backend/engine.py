@@ -1551,19 +1551,61 @@ class Engine:
             if stale_held:
                 self._last_held_rest_poll = monotonic()
                 try:
-                    collect(self.market, load_settings(store), stale_held, priority=True)
+                    _, rest_rows = collect(self.market, load_settings(store), stale_held, priority=True)
+                    if hasattr(self.market, "record_rest_quotes"):
+                        self.market.record_rest_quotes(rest_rows, now=time())
+                    now_rest = time()
+                    for p in positions:
+                        sym = p["symbol"]
+                        if sym not in rest_rows or (quotes.get(sym) or {}).get("source") == "LIVE":
+                            continue
+                        rq, _rq_reason = rest_rows[sym]
+                        if not isinstance(rq, dict):
+                            continue
+                        rq_price = rq.get("price")
+                        rq_trade_time = rq.get("trade_time")
+                        rq_fetched = rq.get("fetched_at")
+                        if (not isinstance(rq_price, (int, float)) or rq_price <= 0
+                                or not isinstance(rq_trade_time, (int, float)) or not (0 <= now_rest - rq_trade_time <= 300)
+                                or not isinstance(rq_fetched, (int, float)) or not (-5 <= now_rest - rq_fetched <= 90)
+                                or rq.get("volume") == 0):
+                            continue
+                        close = sym in to_close
+                        if not close and sym in early and rq_price > p["stop"]:
+                            continue
+                        if close or not p["stop"] < rq_price < p["target"]:
+                            bid = protective_bid(rq, p["quantity"], now_rest)
+                            if bid and self.fill_protection(store, p, {**rq, "source": "REST_FALLBACK"}, close, session, bid, rq_fetched):
+                                if getattr(self, "fast_path", None) is not None and hasattr(self.fast_path, "sync_protected_positions"):
+                                    try:
+                                        self.fast_path.sync_protected_positions(store)
+                                    except Exception as sync_err:
+                                        logging.getLogger(__name__).warning("sync_protected_positions failed after REST fill_protection: %s", sync_err)
+                                waiting = [w for w in waiting if w != sym]
+                    self.protection_waiting = tuple(waiting)
                     quotes, _ = self.market.quote_snapshot()
                 except MarketError:
                     pass
-        self.monitor_daily_loss(store, quotes, int(time()))  # after exits, so it never delays them
+        pos_marks = None
+        if positions and hasattr(self.market, "position_marks"):
+            try:
+                pos_marks = self.market.position_marks([p["symbol"] for p in positions])
+            except Exception:
+                pos_marks = None
+        self.monitor_daily_loss(store, quotes, int(time()), position_marks=pos_marks)  # after exits, so it never delays them
 
     @staticmethod
-    def monitor_daily_loss(store, quotes, now):
+    def monitor_daily_loss(store, quotes, now, *, position_marks=None):
         """Persist an unrealized-only paper breach seen on live marks, so a later recovery cannot hide it."""
         try:
             with store.connect() as conn:
                 held = [r[0] for r in conn.execute("SELECT symbol FROM positions WHERE quantity>0")]
-                marks = {s: paise(quotes[s]["price"]) for s in held if (quotes.get(s) or {}).get("source") == "LIVE"}
+                marks = {}
+                for s in held:
+                    if (quotes.get(s) or {}).get("source") == "LIVE":
+                        marks[s] = paise(quotes[s]["price"])
+                    elif position_marks and (position_marks.get(s) or {}).get("valid") and (position_marks[s].get("price") or 0) > 0:
+                        marks[s] = paise(position_marks[s]["price"])
                 if not held or len(marks) < len(held):
                     return  # incomplete marks: never record a breach from missing data (an existing one stays)
                 pnl = daily_loss.daily_pnl(conn, "paper", now, marks)
