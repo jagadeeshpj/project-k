@@ -154,8 +154,13 @@ def test_rc1_lifecycle_drain_and_scheduler_routes(tmp_path, monkeypatch):
     assert j2["drain"]["state"] == "RUNNING"
     assert "startup" in j2 and "queue" in j2 and "pacing" in j2
 
-    # Drain POST (deadline 0 for instant test)
-    r3 = client.post("/api/system/drain?deadline_s=0&expected_return_s=60")
-    assert r3.status_code == 200
-    assert r3.json()["state"] == "DRAINED"
-    assert r3.json()["marker"]["graceful"] is True
+    # Drain POST (deadline 0 for instant test) — restore RUNNING afterward so global app state stays clean
+    try:
+        r3 = client.post("/api/system/drain?deadline_s=0&expected_return_s=60")
+        assert r3.status_code == 200
+        assert r3.json()["state"] == "DRAINED"
+        assert r3.json()["marker"]["graceful"] is True
+    finally:
+        app_mod.drain_controller.state = "RUNNING"
+        app_mod.drain_controller.started_at = None
+        app_mod.drain_controller.completed_at = None
