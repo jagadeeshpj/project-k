@@ -145,3 +145,23 @@ def test_promote_runs_multiple_individual_stocks_in_parallel(tmp_path):
     assert len(queued_ind) == len(ids_ind) - MAX_CONCURRENT_INDIVIDUAL
     assert len(running_scr) == 1
     assert ids_scr[0] in running_scr
+
+
+def test_store_init_replaces_legacy_single_lane_index_on_existing_v18_db(tmp_path):
+    db = tmp_path / "v18_legacy.db"
+    store = Store(str(db))
+    store.init()
+    with store.connect() as conn:
+        conn.execute("DROP INDEX IF EXISTS one_running_screening_research")
+        conn.execute(
+            "CREATE UNIQUE INDEX one_running_research_per_lane ON research_runs((settings->>'mode'='individual')) WHERE state='RUNNING'"
+        )
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 18
+    # Re-initializing an existing v18 DB swaps the index cleanly without changing user_version
+    store2 = Store(str(db))
+    store2.init()
+    with store2.connect() as conn:
+        idxs = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='research_runs'")}
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 18
+    assert "one_running_research_per_lane" not in idxs
+    assert "one_running_screening_research" in idxs

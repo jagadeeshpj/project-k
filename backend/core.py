@@ -300,6 +300,8 @@ class Store:
                 "CREATE INDEX IF NOT EXISTS discovery_catalog_active ON discovery_catalog(active,eligible,instrument_key)",
                 "CREATE INDEX IF NOT EXISTS historical_screen_key ON historical_screen(run_id,instrument_key,state)",
                 "CREATE INDEX IF NOT EXISTS opportunity_records_sym ON opportunity_records(session_id,symbol,discovered DESC)",
+                "DROP INDEX IF EXISTS one_running_research_per_lane",
+                "CREATE UNIQUE INDEX IF NOT EXISTS one_running_screening_research ON research_runs((1)) WHERE state='RUNNING' AND (settings->>'mode'!='individual')",
             ):
                 c.execute(index_sql)
 
