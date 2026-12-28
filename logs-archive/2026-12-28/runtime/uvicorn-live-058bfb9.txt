@@ -1,0 +1,428 @@
+INFO:     Started server process [20748]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:8001 (Press CTRL+C to quit)
+INFO:     127.0.0.1:11746 - "GET /api/health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:11770 - "GET /api/system/lifecycle HTTP/1.1" 200 OK
+INFO:     127.0.0.1:11772 - "GET /api/sessions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:11778 - "GET /api/strategies HTTP/1.1" 200 OK
+INFO:     127.0.0.1:11779 - "GET /api/engine HTTP/1.1" 200 OK
+INFO:     127.0.0.1:11780 - "GET /api/shortlist/telemetry HTTP/1.1" 200 OK
+INFO:     127.0.0.1:11781 - "GET /api/upstox/status HTTP/1.1" 200 OK
+INFO:     127.0.0.1:11799 - "GET /api/sessions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:11800 - "GET /api/strategies HTTP/1.1" 200 OK
+INFO:     127.0.0.1:11803 - "GET /api/engine HTTP/1.1" 200 OK
+INFO:     127.0.0.1:11804 - "GET /api/upstox/status HTTP/1.1" 200 OK
+INFO:     127.0.0.1:11805 - "GET /api/shortlist/telemetry HTTP/1.1" 200 OK
+INFO:     127.0.0.1:11820 - "GET /api/sessions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:11821 - "GET /api/system/lifecycle HTTP/1.1" 200 OK
+INFO:     127.0.0.1:11825 - "GET /api/shortlist/telemetry HTTP/1.1" 200 OK
+INFO:     127.0.0.1:4045 - "POST /api/sessions HTTP/1.1" 409 Conflict
+INFO:     127.0.0.1:4050 - "POST /api/shortlist/wake HTTP/1.1" 200 OK
+INFO:     127.0.0.1:4055 - "GET /api/system/lifecycle HTTP/1.1" 200 OK
+INFO:     127.0.0.1:4056 - "GET /api/engine HTTP/1.1" 200 OK
+INFO:     127.0.0.1:4066 - "GET /api/ai-router HTTP/1.1" 200 OK
+INFO:     127.0.0.1:4202 - "POST /api/sessions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:4210 - "GET /api/system/lifecycle HTTP/1.1" 200 OK
+INFO:     127.0.0.1:4211 - "GET /api/engine HTTP/1.1" 200 OK
+INFO:     127.0.0.1:4212 - "GET /api/sessions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:2714 - "GET / HTTP/1.1" 200 OK
+INFO:     127.0.0.1:2714 - "GET /assets/terminal.css HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:8341 - "GET /assets/ws/home.css HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:12911 - "GET /assets/ws/shell.css HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:2708 - "GET /assets/ws/discover.css HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:4293 - "GET /assets/ws/tokens.css HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:6321 - "GET /assets/ws/activity.css HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:2714 - "GET /assets/ws/portfolio.css HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:8341 - "GET /assets/ws/paper-ticket.css HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:2708 - "GET /assets/ws/ai-research.css HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:6321 - "GET /assets/ws/buddy-drawer.css HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:4293 - "GET /assets/ws/forecast.css HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:12911 - "GET /assets/ws/order-flow.css HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:8341 - "GET /assets/ws/lab.css HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:2714 - "GET /assets/ws/terminal-x.css HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:4293 - "GET /assets/instrument-utils.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:2708 - "GET /assets/ws/settings-x.css HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:12911 - "GET /assets/chart-indicators.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:6321 - "GET /assets/ws/ui.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:8341 - "GET /assets/ws/gate-panel.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:2714 - "GET /assets/ws/shortlist-panel.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:4293 - "GET /assets/ws/news-ui.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:2708 - "GET /assets/nexus-store.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:12911 - "GET /assets/terminal.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:6321 - "GET /assets/intelligence.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:4293 - "GET /assets/activity.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:2714 - "GET /assets/ai-router.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:8341 - "GET /assets/sessions.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:2708 - "GET /assets/research.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:12911 - "GET /assets/investment.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:2708 - "GET /assets/setup-score.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:8341 - "GET /assets/holdings.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:12911 - "GET /assets/watchlists.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:4293 - "GET /assets/investor-analysis.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:6321 - "GET /assets/market-board.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:2714 - "GET /assets/global-search.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:8341 - "GET /assets/sector-overview.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:12911 - "GET /assets/trend-alignment.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:2714 - "GET /assets/discovery.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:4293 - "GET /assets/rotation.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:2708 - "GET /assets/portfolio-tools.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:6321 - "GET /assets/buddy.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:6321 - "GET /assets/ws/portfolio.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:8341 - "GET /assets/ws/shell.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:4293 - "GET /assets/ws/activity.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:2714 - "GET /assets/ws/discover.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:12911 - "GET /assets/ws/home.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:2708 - "GET /assets/ws/paper-ticket.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:8341 - "GET /assets/ws/ai-research.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:2708 - "GET /assets/ws/lab.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:4293 - "GET /assets/ws/forecast.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:2714 - "GET /assets/ws/buddy-drawer.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:12911 - "GET /assets/ws/terminal-x.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:6321 - "GET /assets/ws/order-flow.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:8341 - "GET /assets/ws/settings-x.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:2708 - "GET /assets/ws/demo-banner.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:2708 - "GET /api/scanner HTTP/1.1" 200 OK
+INFO:     127.0.0.1:8341 - "GET /api/preferences HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12911 - "GET /api/decisions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:2714 - "PUT /api/research/exchange?exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:4293 - "GET /api/upstox/status HTTP/1.1" 200 OK
+INFO:     127.0.0.1:6321 - "GET /api/dashboard HTTP/1.1" 200 OK
+INFO:     127.0.0.1:2708 - "GET /api/dashboard HTTP/1.1" 200 OK
+INFO:     127.0.0.1:2214 - "WebSocket /api/stream?delta=1" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:4293 - "GET /api/decisions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:2708 - "GET /api/news/activity HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12911 - "GET /api/workstation/events HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12911 - "GET /api/ai-router/readiness HTTP/1.1" 200 OK
+INFO:     127.0.0.1:4293 - "GET /api/news/risks?state=open HTTP/1.1" 200 OK
+INFO:     127.0.0.1:8341 - "GET /api/workstation/state HTTP/1.1" 200 OK
+INFO:     127.0.0.1:2714 - "GET /api/discovery?exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:6321 - "GET /api/opportunities?view=preliminary&limit=8&exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12911 - "GET /api/fast-path HTTP/1.1" 200 OK
+INFO:     127.0.0.1:2714 - "GET /api/demo-status HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12911 - "GET /api/ai-router/readiness HTTP/1.1" 200 OK
+INFO:     127.0.0.1:4293 - "GET /api/hybrid/status HTTP/1.1" 200 OK
+INFO:     127.0.0.1:8341 - "GET /api/shortlist/telemetry?exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:2708 - "GET /api/metrics/research HTTP/1.1" 200 OK
+INFO:     127.0.0.1:6321 - "GET /api/metrics/research HTTP/1.1" 200 OK
+INFO:     127.0.0.1:6321 - "GET /api/ai-router/readiness HTTP/1.1" 200 OK
+INFO:     127.0.0.1:2714 - "GET /api/fast-path HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12911 - "GET /api/hybrid/status HTTP/1.1" 200 OK
+INFO:     127.0.0.1:2708 - "GET /api/engine HTTP/1.1" 200 OK
+INFO:     127.0.0.1:8341 - "GET /api/system/lifecycle HTTP/1.1" 200 OK
+INFO:     127.0.0.1:4293 - "GET /api/system HTTP/1.1" 200 OK
+INFO:     127.0.0.1:2708 - "GET /favicon.ico HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:6321 - "GET /assets/ws/shortlist-panel.css HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:2714 - "POST /api/shortlist/wake?exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12911 - "GET /api/shortlist?horizon=intraday&since=0&exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12911 - "POST /api/perf/client HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12061 - "GET /api/dashboard HTTP/1.1" 200 OK
+INFO:     127.0.0.1:2742 - "GET /api/ai-router/readiness HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12061 - "GET /api/engine HTTP/1.1" 200 OK
+INFO:     127.0.0.1:10284 - "GET /api/system/lifecycle HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12061 - "GET /api/shortlist?horizon=intraday&since=8176&exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:10284 - "GET /api/shortlist/telemetry?exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:14149 - "GET /api/news/risks?state=open HTTP/1.1" 200 OK
+INFO:     127.0.0.1:2316 - "GET /api/news/activity HTTP/1.1" 200 OK
+INFO:     127.0.0.1:4081 - "GET /api/dashboard HTTP/1.1" 200 OK
+INFO:     127.0.0.1:2352 - "GET /api/workstation/state HTTP/1.1" 200 OK
+INFO:     127.0.0.1:4081 - "GET /api/ai-router/readiness HTTP/1.1" 200 OK
+INFO:     127.0.0.1:2352 - "GET /api/engine HTTP/1.1" 200 OK
+INFO:     127.0.0.1:5764 - "GET /api/system/lifecycle HTTP/1.1" 200 OK
+INFO:     127.0.0.1:2352 - "GET /api/shortlist?horizon=intraday&since=8232&exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:5764 - "GET /api/shortlist/telemetry?exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12634 - "GET /api/upstox/status HTTP/1.1" 200 OK
+INFO:     127.0.0.1:8590 - "GET /api/workstation/events HTTP/1.1" 200 OK
+INFO:     127.0.0.1:2867 - "GET /api/decisions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12634 - "GET /api/news/risks?state=open HTTP/1.1" 200 OK
+INFO:     127.0.0.1:7996 - "GET /api/dashboard HTTP/1.1" 200 OK
+INFO:     127.0.0.1:3042 - "GET /api/news/activity HTTP/1.1" 200 OK
+INFO:     127.0.0.1:4115 - "GET /api/workstation/state HTTP/1.1" 200 OK
+INFO:     127.0.0.1:3042 - "GET /api/ai-router/readiness HTTP/1.1" 200 OK
+INFO:     127.0.0.1:4115 - "GET /api/engine HTTP/1.1" 200 OK
+INFO:     127.0.0.1:7996 - "GET /api/system/lifecycle HTTP/1.1" 200 OK
+INFO:     127.0.0.1:4115 - "GET /api/shortlist?horizon=intraday&since=8232&exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:7996 - "GET /api/shortlist/telemetry?exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:10539 - "GET /api/dashboard HTTP/1.1" 200 OK
+INFO:     127.0.0.1:14472 - "GET /api/workstation/state HTTP/1.1" 200 OK
+INFO:     127.0.0.1:3929 - "GET /api/discovery?exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12944 - "GET /api/opportunities?view=preliminary&limit=8&exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:3929 - "GET /api/ai-router/readiness HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12944 - "GET /api/engine HTTP/1.1" 200 OK
+INFO:     127.0.0.1:14472 - "GET /api/system/lifecycle HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12944 - "GET /api/shortlist?horizon=intraday&since=8232&exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:14472 - "GET /api/shortlist/telemetry?exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:4883 - "GET /api/news/risks?state=open HTTP/1.1" 200 OK
+INFO:     127.0.0.1:14369 - "GET /api/news/activity HTTP/1.1" 200 OK
+INFO:     127.0.0.1:5105 - "GET /api/dashboard HTTP/1.1" 200 OK
+INFO:     127.0.0.1:9903 - "GET /api/ai-router/readiness HTTP/1.1" 200 OK
+INFO:     127.0.0.1:5105 - "GET /api/engine HTTP/1.1" 200 OK
+INFO:     127.0.0.1:14662 - "GET /api/system/lifecycle HTTP/1.1" 200 OK
+INFO:     127.0.0.1:5105 - "GET /api/shortlist?horizon=intraday&since=8232&exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:14662 - "GET /api/shortlist/telemetry?exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:14662 - "GET / HTTP/1.1" 200 OK
+INFO:     127.0.0.1:5105 - "GET /assets/ws/tokens.css HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:9903 - "GET /assets/ws/shell.css HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:14662 - "GET /assets/terminal.css HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:1440 - "GET /assets/ws/home.css HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:12687 - "GET /assets/ws/discover.css HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:12966 - "GET /assets/ws/activity.css HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:14662 - "GET /assets/ws/order-flow.css HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:1440 - "GET /assets/ws/ai-research.css HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:9903 - "GET /assets/ws/paper-ticket.css HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:5105 - "GET /assets/ws/portfolio.css HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:12966 - "GET /assets/ws/buddy-drawer.css HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:12687 - "GET /assets/ws/forecast.css HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:14662 - "GET /assets/ws/terminal-x.css HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:5105 - "GET /assets/ws/ui.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:12966 - "GET /assets/instrument-utils.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:9903 - "GET /assets/ws/settings-x.css HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:1440 - "GET /assets/ws/lab.css HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:12687 - "GET /assets/chart-indicators.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:5105 - "GET /assets/ws/shortlist-panel.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:1440 - "GET /assets/terminal.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:12966 - "GET /assets/ws/news-ui.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:9903 - "GET /assets/nexus-store.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:14662 - "GET /assets/ws/gate-panel.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:12966 - "GET /assets/activity.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:14662 - "GET /assets/investment.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:12687 - "GET /assets/intelligence.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:1440 - "GET /assets/ai-router.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:5105 - "GET /assets/sessions.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:9903 - "GET /assets/research.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:14662 - "GET /assets/investor-analysis.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:12966 - "GET /assets/market-board.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:5105 - "GET /assets/setup-score.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:9903 - "GET /assets/watchlists.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:12687 - "GET /assets/global-search.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:1440 - "GET /assets/holdings.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:12687 - "GET /assets/buddy.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:14662 - "GET /assets/portfolio-tools.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:5105 - "GET /assets/trend-alignment.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:12966 - "GET /assets/sector-overview.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:1440 - "GET /assets/discovery.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:9903 - "GET /assets/rotation.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:14662 - "GET /assets/ws/home.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:12966 - "GET /assets/ws/activity.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:9903 - "GET /assets/ws/portfolio.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:1440 - "GET /assets/ws/paper-ticket.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:12687 - "GET /assets/ws/shell.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:5105 - "GET /assets/ws/discover.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:14662 - "GET /assets/ws/order-flow.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:1440 - "GET /assets/ws/buddy-drawer.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:9903 - "GET /assets/ws/forecast.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:12687 - "GET /assets/ws/terminal-x.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:5105 - "GET /assets/ws/lab.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:12966 - "GET /assets/ws/ai-research.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:9903 - "GET /api/scanner HTTP/1.1" 200 OK
+INFO:     127.0.0.1:1440 - "GET /assets/ws/demo-banner.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:14662 - "GET /assets/ws/settings-x.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:12687 - "GET /api/preferences HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12966 - "GET /api/decisions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:5105 - "GET /api/dashboard HTTP/1.1" 200 OK
+INFO:     127.0.0.1:9903 - "PUT /api/research/exchange?exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:11274 - "WebSocket /api/stream?delta=1" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:12966 - "GET /api/workstation/events HTTP/1.1" 200 OK
+INFO:     127.0.0.1:9903 - "GET /api/decisions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12966 - "GET /api/opportunities?view=preliminary&limit=8&exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:1440 - "GET /api/upstox/status HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12966 - "GET /api/news/risks?state=open HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12966 - "GET /api/ai-router/readiness HTTP/1.1" 200 OK
+INFO:     127.0.0.1:14662 - "GET /api/dashboard HTTP/1.1" 200 OK
+INFO:     127.0.0.1:9903 - "GET /api/news/activity HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12687 - "GET /api/workstation/state HTTP/1.1" 200 OK
+INFO:     127.0.0.1:1440 - "GET /api/metrics/research HTTP/1.1" 200 OK
+INFO:     127.0.0.1:5105 - "GET /api/discovery?exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:5105 - "GET /api/ai-router/readiness HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12966 - "GET /api/fast-path HTTP/1.1" 200 OK
+INFO:     127.0.0.1:9903 - "GET /api/demo-status HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12687 - "GET /api/shortlist/telemetry?exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:1440 - "GET /api/hybrid/status HTTP/1.1" 200 OK
+INFO:     127.0.0.1:14662 - "GET /api/metrics/research HTTP/1.1" 200 OK
+INFO:     127.0.0.1:14662 - "GET /api/ai-router/readiness HTTP/1.1" 200 OK
+INFO:     127.0.0.1:5105 - "GET /api/fast-path HTTP/1.1" 200 OK
+INFO:     127.0.0.1:14662 - "GET /assets/ws/shortlist-panel.css HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:5105 - "POST /api/shortlist/wake?exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:1440 - "GET /api/engine HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12687 - "GET /api/system/lifecycle HTTP/1.1" 200 OK
+INFO:     127.0.0.1:9903 - "GET /api/system HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12966 - "GET /api/hybrid/status HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12966 - "GET /favicon.ico HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:14662 - "GET /api/shortlist?horizon=intraday&since=0&exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:14662 - "POST /api/perf/client HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12634 - "GET /api/ai-router/readiness HTTP/1.1" 200 OK
+INFO:     127.0.0.1:1235 - "GET /api/engine HTTP/1.1" 200 OK
+INFO:     127.0.0.1:3564 - "GET /api/system/lifecycle HTTP/1.1" 200 OK
+INFO:     127.0.0.1:1335 - "GET /api/shortlist/telemetry?exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:4889 - "GET /api/shortlist?horizon=intraday&since=8232&exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:9095 - "GET /api/news/risks?state=open HTTP/1.1" 200 OK
+INFO:     127.0.0.1:6394 - "GET /api/news/activity HTTP/1.1" 200 OK
+INFO:     127.0.0.1:13691 - "GET /api/dashboard HTTP/1.1" 200 OK
+INFO:     127.0.0.1:10142 - "GET /api/workstation/state HTTP/1.1" 200 OK
+INFO:     127.0.0.1:13691 - "GET /api/ai-router/readiness HTTP/1.1" 200 OK
+INFO:     127.0.0.1:10142 - "GET /api/engine HTTP/1.1" 200 OK
+INFO:     127.0.0.1:3469 - "GET /api/system/lifecycle HTTP/1.1" 200 OK
+INFO:     127.0.0.1:10142 - "GET /api/shortlist?horizon=intraday&since=8293&exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:3469 - "GET /api/shortlist/telemetry?exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:3501 - "GET /api/health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:3502 - "GET /api/system/lifecycle HTTP/1.1" 200 OK
+INFO:     127.0.0.1:3507 - "GET /api/engine HTTP/1.1" 200 OK
+INFO:     127.0.0.1:3508 - "GET /api/dashboard HTTP/1.1" 200 OK
+INFO:     127.0.0.1:3509 - "GET /api/guardian/positions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:3510 - "GET /api/upstox/status HTTP/1.1" 200 OK
+INFO:     127.0.0.1:3511 - "GET /api/shortlist/telemetry HTTP/1.1" 200 OK
+INFO:     127.0.0.1:3512 - "GET /api/strategies HTTP/1.1" 200 OK
+INFO:     127.0.0.1:3513 - "GET /api/fast-path HTTP/1.1" 200 OK
+INFO:     127.0.0.1:3514 - "GET /api/sessions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:2602 - "GET /api/upstox/status HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12194 - "GET /api/decisions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:2602 - "GET /api/opportunities?view=preliminary&limit=8&exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:11645 - "GET /api/workstation/events HTTP/1.1" 200 OK
+INFO:     127.0.0.1:2602 - "GET /api/news/risks?state=open HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12979 - "GET /api/dashboard HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12194 - "GET /api/news/activity HTTP/1.1" 200 OK
+INFO:     127.0.0.1:3207 - "GET /api/workstation/state HTTP/1.1" 200 OK
+INFO:     127.0.0.1:13380 - "GET /api/discovery?exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:3207 - "GET /api/ai-router/readiness HTTP/1.1" 200 OK
+INFO:     127.0.0.1:13380 - "GET /api/engine HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12194 - "GET /api/system/lifecycle HTTP/1.1" 200 OK
+INFO:     127.0.0.1:13380 - "GET /api/shortlist?horizon=intraday&since=8293&exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12194 - "GET /api/shortlist/telemetry?exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12206 - "GET /api/health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12207 - "GET /api/system/lifecycle HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12208 - "GET /api/engine HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12209 - "GET /api/dashboard HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12210 - "GET /api/guardian/positions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12211 - "GET /api/upstox/status HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12212 - "GET /api/shortlist/telemetry HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12213 - "GET /api/strategies HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12214 - "GET /api/fast-path HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12215 - "GET /api/sessions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12228 - "GET /api/dashboard HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12230 - "GET /api/guardian/positions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12231 - "GET /api/fast-path HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12241 - "GET /api/dashboard HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12242 - "GET /api/guardian/positions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:7301 - "GET /api/dashboard HTTP/1.1" 200 OK
+INFO:     127.0.0.1:2383 - "GET /api/ai-router/readiness HTTP/1.1" 200 OK
+INFO:     127.0.0.1:7301 - "GET /api/engine HTTP/1.1" 200 OK
+INFO:     127.0.0.1:3228 - "GET /api/system/lifecycle HTTP/1.1" 200 OK
+INFO:     127.0.0.1:7301 - "GET /api/shortlist?horizon=intraday&since=8293&exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:3228 - "GET /api/shortlist/telemetry?exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:2510 - "GET /api/news/risks?state=open HTTP/1.1" 200 OK
+INFO:     127.0.0.1:10581 - "GET /api/news/activity HTTP/1.1" 200 OK
+INFO:     127.0.0.1:5637 - "GET /api/dashboard HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12177 - "GET /api/workstation/state HTTP/1.1" 200 OK
+INFO:     127.0.0.1:5637 - "GET /api/ai-router/readiness HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12177 - "GET /api/engine HTTP/1.1" 200 OK
+INFO:     127.0.0.1:1581 - "GET /api/system/lifecycle HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12177 - "GET /api/shortlist?horizon=intraday&since=8293&exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:1581 - "GET /api/shortlist/telemetry?exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:6912 - "GET /api/upstox/status HTTP/1.1" 200 OK
+INFO:     127.0.0.1:3623 - "GET /api/workstation/events HTTP/1.1" 200 OK
+INFO:     127.0.0.1:14807 - "GET /api/dashboard HTTP/1.1" 200 OK
+INFO:     127.0.0.1:6402 - "GET /api/decisions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:14807 - "GET /api/news/risks?state=open HTTP/1.1" 200 OK
+INFO:     127.0.0.1:6912 - "GET /api/opportunities?view=preliminary&limit=8&exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:3623 - "GET /api/news/activity HTTP/1.1" 200 OK
+INFO:     127.0.0.1:6304 - "GET /api/workstation/state HTTP/1.1" 200 OK
+INFO:     127.0.0.1:10083 - "GET /api/discovery?exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:6304 - "GET /api/ai-router/readiness HTTP/1.1" 200 OK
+INFO:     127.0.0.1:10083 - "GET /api/engine HTTP/1.1" 200 OK
+INFO:     127.0.0.1:3623 - "GET /api/system/lifecycle HTTP/1.1" 200 OK
+INFO:     127.0.0.1:10083 - "GET /api/shortlist?horizon=intraday&since=8293&exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:3623 - "GET /api/shortlist/telemetry?exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:13092 - "GET /api/dashboard HTTP/1.1" 200 OK
+INFO:     127.0.0.1:4102 - "GET /api/workstation/state HTTP/1.1" 200 OK
+INFO:     127.0.0.1:4102 - "GET /api/ai-router/readiness HTTP/1.1" 200 OK
+INFO:     127.0.0.1:13092 - "GET /api/engine HTTP/1.1" 200 OK
+INFO:     127.0.0.1:13755 - "GET /api/system/lifecycle HTTP/1.1" 200 OK
+INFO:     127.0.0.1:8749 - "GET /api/shortlist?horizon=intraday&since=8293&exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12634 - "GET /api/shortlist/telemetry?exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:2824 - "GET /api/news/activity HTTP/1.1" 200 OK
+INFO:     127.0.0.1:8463 - "GET /api/news/risks?state=open HTTP/1.1" 200 OK
+INFO:     127.0.0.1:1760 - "GET /api/ai-router/readiness HTTP/1.1" 200 OK
+INFO:     127.0.0.1:2822 - "GET /api/engine HTTP/1.1" 200 OK
+INFO:     127.0.0.1:4699 - "GET /api/system/lifecycle HTTP/1.1" 200 OK
+INFO:     127.0.0.1:2822 - "GET /api/shortlist?horizon=intraday&since=8293&exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:4699 - "GET /api/shortlist/telemetry?exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:5578 - "GET /api/decisions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:7449 - "GET /api/upstox/status HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12494 - "GET /api/workstation/events HTTP/1.1" 200 OK
+INFO:     127.0.0.1:8013 - "GET /api/dashboard HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12494 - "GET /api/news/risks?state=open HTTP/1.1" 200 OK
+INFO:     127.0.0.1:5578 - "GET /api/news/activity HTTP/1.1" 200 OK
+INFO:     127.0.0.1:5979 - "GET /api/workstation/state HTTP/1.1" 200 OK
+INFO:     127.0.0.1:5068 - "GET /api/discovery?exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:5578 - "GET /api/shortlist?horizon=intraday&since=8293&exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:5979 - "GET /api/shortlist/telemetry?exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:7449 - "GET /api/opportunities?view=preliminary&limit=8&exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:7449 - "GET /api/ai-router/readiness HTTP/1.1" 200 OK
+INFO:     127.0.0.1:5979 - "GET /api/engine HTTP/1.1" 200 OK
+INFO:     127.0.0.1:5578 - "GET /api/system/lifecycle HTTP/1.1" 200 OK
+INFO:     127.0.0.1:4784 - "GET /api/ai-router/readiness HTTP/1.1" 200 OK
+INFO:     127.0.0.1:14672 - "GET /api/engine HTTP/1.1" 200 OK
+INFO:     127.0.0.1:11181 - "GET /api/system/lifecycle HTTP/1.1" 200 OK
+INFO:     127.0.0.1:14672 - "GET /api/shortlist?horizon=intraday&since=8293&exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:11181 - "GET /api/shortlist/telemetry?exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:10521 - "GET /api/news/activity HTTP/1.1" 200 OK
+INFO:     127.0.0.1:1983 - "GET /api/news/risks?state=open HTTP/1.1" 200 OK
+INFO:     127.0.0.1:14305 - "GET /api/dashboard HTTP/1.1" 200 OK
+INFO:     127.0.0.1:11955 - "GET /api/workstation/state HTTP/1.1" 200 OK
+INFO:     127.0.0.1:14305 - "GET /api/ai-router/readiness HTTP/1.1" 200 OK
+INFO:     127.0.0.1:11955 - "GET /api/engine HTTP/1.1" 200 OK
+INFO:     127.0.0.1:14379 - "GET /api/system/lifecycle HTTP/1.1" 200 OK
+INFO:     127.0.0.1:14512 - "GET /api/shortlist?horizon=intraday&since=8293&exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:13628 - "GET /api/shortlist/telemetry?exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:2995 - "GET /api/upstox/status HTTP/1.1" 200 OK
+INFO:     127.0.0.1:3614 - "GET /api/workstation/events HTTP/1.1" 200 OK
+INFO:     127.0.0.1:5897 - "GET /api/news/risks?state=open HTTP/1.1" 200 OK
+INFO:     127.0.0.1:8377 - "GET /api/decisions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:6066 - "GET /api/news/activity HTTP/1.1" 200 OK
+INFO:     127.0.0.1:9580 - "GET /api/dashboard HTTP/1.1" 200 OK
+INFO:     127.0.0.1:6066 - "GET /api/ai-router/readiness HTTP/1.1" 200 OK
+INFO:     127.0.0.1:9580 - "GET /api/engine HTTP/1.1" 200 OK
+INFO:     127.0.0.1:8377 - "GET /api/system/lifecycle HTTP/1.1" 200 OK
+INFO:     127.0.0.1:9580 - "GET /api/shortlist?horizon=intraday&since=8293&exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:8377 - "GET /api/shortlist/telemetry?exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:3013 - "GET /api/dashboard HTTP/1.1" 200 OK
+INFO:     127.0.0.1:1850 - "GET /api/workstation/state HTTP/1.1" 200 OK
+INFO:     127.0.0.1:11429 - "GET /api/discovery?exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:11113 - "GET /api/opportunities?view=preliminary&limit=8&exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:11429 - "GET /api/ai-router/readiness HTTP/1.1" 200 OK
+INFO:     127.0.0.1:11113 - "GET /api/engine HTTP/1.1" 200 OK
+INFO:     127.0.0.1:1850 - "GET /api/system/lifecycle HTTP/1.1" 200 OK
+INFO:     127.0.0.1:3013 - "GET /api/shortlist/telemetry?exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:14640 - "GET /api/shortlist?horizon=intraday&since=8293&exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:11374 - "GET /api/news/risks?state=open HTTP/1.1" 200 OK
+INFO:     127.0.0.1:4767 - "GET /api/news/activity HTTP/1.1" 200 OK
+INFO:     127.0.0.1:2229 - "GET /api/dashboard HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12468 - "GET /api/workstation/state HTTP/1.1" 200 OK
+INFO:     127.0.0.1:2229 - "GET /api/ai-router/readiness HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12468 - "GET /api/engine HTTP/1.1" 200 OK
+INFO:     127.0.0.1:5741 - "GET /api/system/lifecycle HTTP/1.1" 200 OK
+INFO:     127.0.0.1:2229 - "GET /api/shortlist?horizon=intraday&since=8293&exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12468 - "GET /api/shortlist/telemetry?exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:10601 - "GET /api/news/risks?state=open HTTP/1.1" 200 OK
+INFO:     127.0.0.1:3999 - "GET /api/upstox/status HTTP/1.1" 200 OK
+INFO:     127.0.0.1:1199 - "GET /api/decisions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:8136 - "GET /api/workstation/events HTTP/1.1" 200 OK
+INFO:     127.0.0.1:1667 - "GET /api/news/activity HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12634 - "GET /api/dashboard HTTP/1.1" 200 OK
+INFO:     127.0.0.1:1667 - "GET /api/ai-router/readiness HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12634 - "GET /api/engine HTTP/1.1" 200 OK
+INFO:     127.0.0.1:1199 - "GET /api/system/lifecycle HTTP/1.1" 200 OK
+INFO:     127.0.0.1:1667 - "GET /api/shortlist?horizon=intraday&since=8293&exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12634 - "GET /api/shortlist/telemetry?exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:3186 - "GET /api/opportunities?view=preliminary&limit=8&exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:4905 - "GET /api/workstation/state HTTP/1.1" 200 OK
+INFO:     127.0.0.1:8580 - "GET /api/discovery?exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:8884 - "GET /api/ai-router/readiness HTTP/1.1" 200 OK
+INFO:     127.0.0.1:8580 - "GET /api/engine HTTP/1.1" 200 OK
+INFO:     127.0.0.1:3186 - "GET /api/shortlist?horizon=intraday&since=8293&exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:4905 - "GET /api/shortlist/telemetry?exchange=NSE HTTP/1.1" 200 OK
+INFO:     127.0.0.1:10879 - "GET /api/system/lifecycle HTTP/1.1" 200 OK
+INFO:     127.0.0.1:7131 - "GET /api/news/risks?state=open HTTP/1.1" 200 OK
+INFO:     127.0.0.1:12648 - "GET /api/news/activity HTTP/1.1" 200 OK
