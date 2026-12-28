@@ -158,6 +158,7 @@ READ_LIMITS = ((1, 50, 40), (60, 500, 400), (1800, 2000, 1600))
 # Published free Standard limits. Local configuration may only reduce these ceilings.
 FULL_QUOTES_PATH = "/v3/market-quote/quotes"
 QUOTE_BATCH_LIMIT = 500
+SCANNER_RATE_LIMIT_COOLDOWN_SECONDS = 60
 LTPC_ONLY_LIMIT = 5_000
 LTPC_MIXED_LIMIT = 2_000
 FULL_MIXED_LIMIT = 1_500
@@ -383,6 +384,7 @@ class UpstoxMarket:
         self.catalog_days = {}
         self.subscription_updates = asyncio.Event()
         self.limited_until = 0
+        self.scan_backoff_until = 0
         self.rate_limit_count = 0
         self.read_requests = deque()
         self.cash_calendar = None
@@ -396,9 +398,10 @@ class UpstoxMarket:
         with self.lock:
             while self.read_requests and self.read_requests[0] <= now - READ_LIMITS[-1][0]:
                 self.read_requests.popleft()
-            remote = self.limited_until - time()
-            if remote > 0:
-                raise MarketError("Upstox rate-limit cooldown is active", 429, math.ceil(remote))
+            if not priority:
+                remote = max(self.limited_until, self.scan_backoff_until) - time()
+                if remote > 0:
+                    raise MarketError("Upstox rate-limit cooldown is active", 429, math.ceil(remote))
             cooldown = 0
             for window, maximum, ordinary in READ_LIMITS:
                 limit = maximum if priority else ordinary
@@ -448,7 +451,8 @@ class UpstoxMarket:
                 "resource_bounds": resource_bounds(),
                 "read_budget": [{"window_seconds": window, "used": sum(stamp > monotonic() - window for stamp in self.read_requests),
                                  "limit": maximum, "ordinary_limit": ordinary} for window, maximum, ordinary in READ_LIMITS],
-                "retry_after_seconds": max(0, round(self.limited_until - time())),
+                "retry_after_seconds": max(0, round(max(self.limited_until, self.scan_backoff_until) - time())),
+                "scan_backoff_seconds": max(0, round(self.scan_backoff_until - time())),
                 "api_latency_ms": self.api_latency_ms,
                 "api_p50_ms": latency[(len(latency) * 50 - 1) // 100] if latency else None,
                 "api_p95_ms": latency[(len(latency) * 95 - 1) // 100] if latency else None,
@@ -501,9 +505,11 @@ class UpstoxMarket:
         try:
             content = self.fetch(API + path, params, token)
             payload = json.loads(content)
-            if isinstance(payload, dict) and any(isinstance(item, dict) and item.get("errorCode") == "UDAPI10005"
-                                                for item in (payload.get("errors") or [])):
-                raise MarketError("Upstox rate limit reached", 429)
+            if isinstance(payload, dict) and any(
+                isinstance(item, dict) and str(item.get("errorCode") or "").strip().upper() == "UDAPI10005"
+                for item in (payload.get("errors") or [])
+            ):
+                raise MarketError("Upstox rate limit reached (UDAPI10005)", 429)
             if not isinstance(payload, dict) or payload.get("status") != "success" or "data" not in payload:
                 raise MarketError("Unexpected Upstox response", 502)
             if "/market-quote/" in path and payload["data"]:
@@ -515,11 +521,16 @@ class UpstoxMarket:
             self.record(path, error)
             raise error from None
         except MarketError as error:
-            if error.status == 429:
+            if error.status == 429 or "UDAPI10005" in str(error).upper():
                 with self.lock:
                     self.rate_limit_count += 1
                     delay = error.retry_after or min(300, 5 * 2 ** min(self.rate_limit_count, 6))
-                    self.limited_until = max(self.limited_until, time() + max(1, delay))
+                    now_ts = time()
+                    self.limited_until = max(self.limited_until, now_ts + max(1, delay))
+                    self.scan_backoff_until = max(
+                        self.scan_backoff_until,
+                        now_ts + max(SCANNER_RATE_LIMIT_COOLDOWN_SECONDS, delay),
+                    )
             self.record(path, error)
             raise
         finally:

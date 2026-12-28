@@ -351,8 +351,8 @@ def intraday_positions_to_close(conn, session):
     if not session or settings_of(session).end_policy != "close_intraday":
         return set()
     return {row[0] for row in conn.execute("""SELECT m.symbol FROM managed_positions m
-         JOIN paper_position_terms p ON p.symbol=m.symbol WHERE p.session_id=?
-         AND p.terms->>'product'='intraday'""", (session["id"],))}
+         JOIN paper_position_terms p ON p.symbol=m.symbol
+         WHERE p.terms->>'product'='intraday'""")}
 
 
 def expire_tasks(conn, now, session_id=None):
@@ -430,6 +430,15 @@ def recover(store, *, now=None):
         if not state["unresolved"]:
             cancel_pending(store, conn, now, "Interrupted by restart. Confirmed paper proceeds are retained as cash.")
             state = reconcile(conn)
+        if old:
+            if old["state"] == "PAUSED":
+                # Preserve PAUSED session resumed by a valid graceful restart marker.
+                resumed = conn.execute(
+                    "SELECT 1 FROM audit_log WHERE event='session_resumed_paused' AND json_extract(detail, '$.session_id')=? LIMIT 1",
+                    (old["id"],),
+                ).fetchone()
+                if resumed:
+                    old = None
         if old:
             conn.execute("UPDATE trading_sessions SET state='INTERRUPTED',ended=?,summary=? WHERE id=?",
                          (now, json.dumps(state), old["id"]))

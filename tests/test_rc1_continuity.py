@@ -19,7 +19,7 @@ def test_rc1_new_engine_flags_default_off():
     cfg = EngineConfig()
     assert cfg.continuous_queue_enabled is False
     assert cfg.budget_pacing_enabled is False
-    assert cfg.rate_limit_buckets_enabled is False
+    assert cfg.rate_limit_buckets_enabled is True  # enabled in Batch 1 Step 3.7 after live header wiring tests
     assert cfg.evidence_dedupe_enabled is False
     assert cfg.pre_ai_cheap_checks_enabled is False
     assert cfg.two_wave_review_enabled is False

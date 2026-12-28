@@ -14,7 +14,7 @@ from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocket
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from backend import perf_log
@@ -78,7 +78,8 @@ from backend.budget_pacing import SessionPacer
 from backend.rate_limit_buckets import RateLimitBucketStore
 from backend.review_dedupe import ReviewDedupeGate
 from backend.pre_ai_checks import PreAICheckTracker
-from backend.graceful_lifecycle import DrainController, StartupStateMachine
+from backend.graceful_lifecycle import DrainController, StartupStateMachine, handle_open_session_on_startup
+from backend.logging_setup import configure_logging
 
 
 def _env_flag(name: str, default: bool = False) -> bool:
@@ -270,11 +271,13 @@ async def nse_mcp_keepalive(_database, shutdown: asyncio.Event) -> None:
 @asynccontextmanager
 async def lifespan(_app):
     shutdown = asyncio.Event()
+    configure_logging(Path(store.path).parent / "app-logs")
     with DatabaseLock(store.path):
         perf_log.start(Path(store.path).parent / "perf-logs", perf_enabled())
         if recorder is not None:
             recorder.start()
             market.raw_tick_listeners.append(recorder.enqueue_raw)
+        await run_in_threadpool(handle_open_session_on_startup, store)
         await run_in_threadpool(recover, store)
         await run_in_threadpool(recover_research, store)
         await run_in_threadpool(buddy.recover, store)
@@ -448,6 +451,11 @@ from backend.order_flow_routes import order_flow_router
 order_flow_service = OrderFlowService(lambda: store, market, fixture_mode)
 engine.order_flow = order_flow_service
 app.include_router(order_flow_router(order_flow_service))
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    return Response(status_code=204)
 app.include_router(guardian_router(lambda: store, market))
 app.include_router(tracking_router(lambda: store))
 app.include_router(trading_mode_router(lambda: store))

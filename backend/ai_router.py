@@ -57,6 +57,20 @@ class ModelProfile(BaseModel):
         return self
 
 
+DEFAULT_PROFILES: tuple[ModelProfile, ...] = (
+    ModelProfile(
+        provider="openrouter",
+        model="particle-ai/particle-1:free",
+        enabled=False,
+        tier="free",
+        complex=True,
+        json_mode=True,
+        context_tokens=8192,
+        daily_requests=50,
+    ),
+)
+
+
 class RouterSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
     mode: Literal["free", "balanced", "quality"] = "free"
@@ -104,7 +118,7 @@ DEFAULT_PROVIDER_CONCURRENCY = {"gemini": 2, "groq": 2, "openrouter": 2}
 DEFAULT_PROVIDER_PACING = {"gemini": 0.25, "groq": 0.3, "openrouter": 0.4}
 
 
-def _cooldown_seconds(kind, status, count, retry_after=None):
+def _cooldown_seconds(kind, status, count, retry_after=None, *, provider=None, model=None):
     """Return cooldown duration in seconds for a classified provider failure."""
     if retry_after is not None:
         return min(86400, max(1, int(retry_after)))
@@ -113,6 +127,8 @@ def _cooldown_seconds(kind, status, count, retry_after=None):
     if kind == "billing" or status == 402:
         return 900
     if kind == "rate_limit" or status == 429:
+        if provider == "groq" and model == "qwen/qwen3.8-27b":
+            return round(min(180, 10 * 2 ** min(max(count - 1, 0), 4)) + uniform(0, 2))
         return round(min(600, 15 * 2 ** min(max(count - 1, 0), 6)) + uniform(0, 3))
     if kind == "reasoning_truncated":
         # Deterministic budget mismatch on this model: short probe once, then quarantine.
@@ -265,10 +281,12 @@ class AIRouter:
                     rejections.append((identifier, "provider or model is in cooldown"))
                 continue
             rl = effective_rl.get((provider, model))
-            if rl and rl.get("remaining_requests") == 0 and (rl.get("reset_requests_at") or 0) > now:
-                if rejections is not None:
-                    rejections.append((identifier, "provider rate-limit quota exhausted"))
-                continue
+            if rl and rl.get("remaining_requests") == 0:
+                reset_at = rl.get("reset_requests_at")
+                if reset_at is None or reset_at > now:
+                    if rejections is not None:
+                        rejections.append((identifier, "provider rate-limit quota exhausted"))
+                    continue
             metrics = stats.get((provider, model), {})
             issued, latency, ratio = (metrics[key] for key in ("issued", "latency", "reliability")) if metrics else (0, None, None)
             total = sum(item["issued"] for (name, _), item in stats.items() if name == provider)
@@ -357,10 +375,21 @@ class AIRouter:
             prior = conn.execute("SELECT failures FROM ai_router_circuits WHERE provider=? AND model=?",
                                  (profile.provider, model)).fetchone()
             count = 1 + (prior[0] if prior else 0)
-            cooldown = _cooldown_seconds(kind, status, count, error.retry_after)
+            cooldown = _cooldown_seconds(kind, status, count, error.retry_after, provider=profile.provider, model=profile.model)
             until = 2147483647 if cooldown is None else now + cooldown
             conn.execute("INSERT OR REPLACE INTO ai_router_circuits VALUES(?,?,?,?,?)",
                          (profile.provider, model, count, until, str(error)))
+            if status == 429 or kind == "rate_limit":
+                day = day_key(now)
+                issued = conn.execute(
+                    "SELECT COUNT(*) FROM ai_router_attempts WHERE day=? AND provider=? AND model=?",
+                    (day, profile.provider, profile.model),
+                ).fetchone()[0]
+                if issued < profile.daily_requests:
+                    log.warning(
+                        "Upstream HTTP 429 before local daily quota exhausted: provider=%s model=%s issued=%d daily_requests=%d cooldown_s=%s",
+                        profile.provider, profile.model, issued, profile.daily_requests, cooldown,
+                    )
 
     async def complete(self, store, agent, prompt, evidence, validator, *, session_id=None, timeout=25,
                        preferred=None, work=None, diagnostic=False, exclude=None, only=None, max_tokens=400,

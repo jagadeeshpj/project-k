@@ -182,10 +182,12 @@ def _extract_ratelimit_headers(headers):
     rst_req = _parse_reset_duration(low.get("x-ratelimit-reset-requests"))
     rst_tok = _parse_reset_duration(low.get("x-ratelimit-reset-tokens"))
     try:
+        rem_req_int = int(rem_req) if rem_req is not None else None
+        reset_req_at = (now + rst_req) if rst_req is not None else ((now + 60.0) if rem_req_int == 0 else None)
         return {
             "limit_requests": int(lim_req) if lim_req is not None else None,
-            "remaining_requests": int(rem_req) if rem_req is not None else None,
-            "reset_requests_at": (now + rst_req) if rst_req is not None else None,
+            "remaining_requests": rem_req_int,
+            "reset_requests_at": reset_req_at,
             "limit_tokens": int(lim_tok) if lim_tok is not None else None,
             "remaining_tokens": int(rem_tok) if rem_tok is not None else None,
             "reset_tokens_at": (now + rst_tok) if rst_tok is not None else None,
@@ -555,6 +557,10 @@ class Providers:
                     on_dispatch()
                 response = await client.request("POST" if body is not None else "GET", base + suffix,
                                                 headers=headers, json=body)
+        rl_snap = _extract_ratelimit_headers(response.headers)
+        if rl_snap is not None:
+            model_key = body.get("model") if isinstance(body, dict) else None
+            self.rate_limits[(name, model_key or "")] = rl_snap
         if not response.is_success:
             status = response.status_code
             message = {401: "Provider rejected its saved credential", 403: "Provider denied access to the requested API",
@@ -587,10 +593,6 @@ class Providers:
         data = response.json()
         if not isinstance(data, dict):
             raise ValueError
-        rl_snap = _extract_ratelimit_headers(response.headers)
-        if rl_snap is not None:
-            model_key = body.get("model") if isinstance(body, dict) else None
-            self.rate_limits[(name, model_key or "")] = rl_snap
         if isinstance(data.get("error"), dict) and not data.get("choices") and not data.get("content") and not data.get("message"):
             err = data["error"]
             raw_code = err.get("code")
@@ -955,6 +957,8 @@ class Providers:
         try:
             data = await self.request(name, config, path, body, store=store, key_tier="free", role=agent, **options)
         except ProviderError as error:
+            if model and (name, model) in self.rate_limits:
+                persist_rate_limit(store, name, model, self.rate_limits[(name, model)])
             used_strict_schema = (
                 name in {"groq", "gemini"}
                 and isinstance(body.get("response_format"), dict)

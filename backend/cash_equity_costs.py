@@ -301,3 +301,10 @@ def horizon_cost_feasibility(horizon: str, price_paise: int, budget_paise: int, 
         "feasible": feasible,
         "reason": None if feasible else "COST_INFEASIBLE",
     }
+
+
+def compute_r_multiple(net_pnl_paise: int, net_risk_paise: int) -> float | None:
+    """Standardized net R-multiple rounded to 2 decimals, or None when net risk is non-positive."""
+    if net_risk_paise is None or net_risk_paise <= 0:
+        return None
+    return round(net_pnl_paise / net_risk_paise, 2)

@@ -120,6 +120,8 @@ class Store:
     def connect(self):
         conn = sqlite3.connect(self.path, factory=ClosingConnection, timeout=10)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=10000")
         conn.execute("PRAGMA foreign_keys=ON")
         conn.execute("PRAGMA synchronous=FULL")
         conn.execute("PRAGMA cache_size=-32000")
@@ -609,13 +611,13 @@ def execute(store: Store, symbol: str, side: str, quantity: int | None, price: f
         if str(error).startswith("Investor gate:"):  # fresh connection: the commit transaction rolled back
             store.audit("investor_gate_order_blocked", {"symbol": symbol, "side": side, "request_id": request_id,
                                                         "reason": str(error)[:300]})
-        if quantity is None:
-            raise
+        rejected_qty = 0 if quantity is None else quantity
         with store.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             session = open_session(conn)
             recorded = conn.execute("""INSERT OR IGNORE INTO execution_intents(id,session_id,symbol,side,quantity,price_paise,created,state)
                             VALUES(?,?,?,?,?,?,unixepoch(),'REJECTED')""",
-                         (request_id, session["id"] if session else None, symbol, side, quantity, ticks))
+                         (request_id, session["id"] if session else None, symbol, side, rejected_qty, ticks))
             if recorded.rowcount:
                 conn.execute("INSERT INTO paper_order_rejections VALUES(?,?)", (request_id, str(error)[:300]))
         raise

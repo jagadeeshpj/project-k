@@ -1,5 +1,7 @@
 """News read routes plus source management. POST .../verify is the only path that touches the network (user-triggered)."""
 import json
+import logging
+import sqlite3
 from time import time
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -9,6 +11,8 @@ from backend import news_risk, news_sources, news_store
 from backend.intelligence_sources import download
 from backend.news_worker import SCHEMA as WORKER_SCHEMA, bytes_fetch
 from backend.upstox_routes import localhost_settings
+
+logger = logging.getLogger("nexus.news")
 
 
 class SourceBody(BaseModel):
@@ -94,19 +98,74 @@ def news_router(current_store, fetch=None):
                                     "FROM news_story_chain WHERE research_id IS NOT NULL").fetchone()
         return {"events": events, "ai_cost": dict(cost)}
 
+    def _degraded_source(key, spec, error):
+        return {
+            "key": key,
+            "label": spec.label,
+            "source_class": spec.source_class,
+            "enabled": False,
+            "status": "DEGRADED",
+            "url": spec.candidate_url,
+            "url_is_candidate": True,
+            "domains": sorted(spec.domains),
+            "last_ok_at": None,
+            "last_error": f"{type(error).__name__}: {str(error)[:200]}",
+            "backoff_until": None,
+            "newest_item_at": None,
+            "verified_at": None,
+            "verify_report": None,
+        }
+
     def source_view(key):
-        spec, state = news_sources.SOURCES[key], news_sources.feed_state(current_store(), key)
-        report = json.loads(state["verify_report"]) if state["verify_report"] else None
-        return {"key": key, "label": spec.label, "source_class": spec.source_class, "enabled": bool(state["enabled"]),
-                "status": state["status"], "url": state["url"] or spec.candidate_url, "url_is_candidate": not state["url"],
-                "domains": sorted(spec.domains), "last_ok_at": state["last_ok_at"], "last_error": state["last_error"],
-                "backoff_until": state["backoff_until"], "newest_item_at": state["newest_item_at"],
-                "verified_at": state["verified_at"], "verify_report": report}
+        spec = news_sources.SOURCES[key]
+        try:
+            state = news_sources.feed_state(current_store(), key)
+        except (sqlite3.Error, KeyError, TypeError, ValueError, RuntimeError, OSError) as error:
+            logger.warning("News source %s state unavailable: %s: %s", key, type(error).__name__, error)
+            return _degraded_source(key, spec, error)
+        if not isinstance(state, dict):
+            return _degraded_source(key, spec, TypeError("feed_state returned non-dict"))
+        status = state.get("status") or "UNVERIFIED"
+        last_error = state.get("last_error")
+        raw_report = state.get("verify_report")
+        report = None
+        if raw_report:
+            try:
+                report = json.loads(raw_report)
+            except (TypeError, ValueError) as error:
+                logger.warning("News source %s has corrupt verify_report JSON: %s", key, error)
+                status = "DEGRADED"
+                detail = f"Corrupt verify_report JSON: {error}"
+                last_error = f"{last_error}; {detail}" if last_error else detail
+        url = state.get("url")
+        return {
+            "key": key,
+            "label": spec.label,
+            "source_class": spec.source_class,
+            "enabled": bool(state.get("enabled")),
+            "status": status,
+            "url": url or spec.candidate_url,
+            "url_is_candidate": not url,
+            "domains": sorted(spec.domains),
+            "last_ok_at": state.get("last_ok_at"),
+            "last_error": last_error,
+            "backoff_until": state.get("backoff_until"),
+            "newest_item_at": state.get("newest_item_at"),
+            "verified_at": state.get("verified_at"),
+            "verify_report": report,
+        }
 
     @router.get("/sources")
     def sources(request: Request):
         localhost_settings(request)
-        return {"sources": [source_view(k) for k in news_sources.SOURCES]}
+        items = []
+        for k, spec in news_sources.SOURCES.items():
+            try:
+                items.append(source_view(k))
+            except Exception as error:
+                logger.warning("News source %s view failed: %s: %s", k, type(error).__name__, error)
+                items.append(_degraded_source(k, spec, error))
+        return {"sources": items}
 
     @router.put("/sources/{key}")
     def update(key: str, body: SourceBody, request: Request):

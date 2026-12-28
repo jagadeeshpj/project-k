@@ -11,10 +11,13 @@ from __future__ import annotations
 
 from datetime import datetime
 import json
+import logging
 import sqlite3
 from time import time
 
 from backend.lifecycle import IST
+
+log = logging.getLogger("nexus.lifecycle")
 
 GRACEFUL_MARKER_KEY = "graceful_restart_marker"
 DEFAULT_DRAIN_DEADLINE_S = 90
@@ -132,8 +135,7 @@ def handle_open_session_on_startup(
             "SELECT id, state, ends FROM trading_sessions WHERE state IN ('ACTIVE','PAUSED','ENDING') LIMIT 1"
         ).fetchone()
         if sess is None:
-            if marker is not None:
-                conn.execute("DELETE FROM settings WHERE key=?", (GRACEFUL_MARKER_KEY,))
+            conn.execute("DELETE FROM settings WHERE key=?", (GRACEFUL_MARKER_KEY,))
             return {"session_id": None, "action": "NONE", "valid_marker": marker is not None}
         sid, st, ends = sess["id"], sess["state"], int(sess["ends"])
         if marker is not None and ends > ts:
@@ -145,12 +147,13 @@ def handle_open_session_on_startup(
                 {"session_id": sid, "previous_state": st, "downtime_s": downtime_s, "marker_drained_at": marker["drained_at"]},
                 conn,
             )
+            log.info("Graceful restart resumed session %s in PAUSED state (downtime_s=%s)", sid, downtime_s)
             return {"session_id": sid, "action": "RESUMED_PAUSED", "downtime_s": downtime_s, "valid_marker": True}
-        # Crash / stale marker path unchanged -> INTERRUPTED
+        # Crash / stale / corrupt marker path unchanged -> INTERRUPTED
         conn.execute("UPDATE trading_sessions SET state='INTERRUPTED', ended=? WHERE id=?", (ts, sid))
-        if marker is not None:
-            conn.execute("DELETE FROM settings WHERE key=?", (GRACEFUL_MARKER_KEY,))
+        conn.execute("DELETE FROM settings WHERE key=?", (GRACEFUL_MARKER_KEY,))
         store.audit("session_interrupted_on_startup", {"session_id": sid, "valid_marker": marker is not None}, conn)
+        log.warning("Startup marked session %s INTERRUPTED (valid_marker=%s)", sid, marker is not None)
         return {"session_id": sid, "action": "INTERRUPTED", "valid_marker": marker is not None}
 
 

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import threading
 from time import monotonic, time
 from typing import Literal
 
@@ -58,7 +59,8 @@ def local_resources(path):
             "memory_load": memory.load if measured else None, "gpu_adapters": gpus}
 
 
-READINESS_CACHE_TTL_SECONDS = 15.0
+ROUTE_CACHE_TTL_SECONDS = 2.0
+READINESS_CACHE_TTL_SECONDS = ROUTE_CACHE_TTL_SECONDS
 
 
 def _percentile(values, pct):
@@ -144,17 +146,42 @@ def _news_approvability(store, policy) -> dict:
 
 def engine_router(engine, providers, current_store, ai_router):
     router = APIRouter(prefix="/api")
+    cache_lock = threading.Lock()
+    engine_cache = {"key": None, "expires": 0.0, "payload": None}
     readiness_cache = {"key": None, "expires": 0.0, "payload": None, "hits": 0, "misses": 0}
+    metrics_cache: dict[tuple[str, str | None, bool], tuple[float, dict]] = {}
+
+    def invalidate_caches():
+        with cache_lock:
+            engine_cache["key"] = None
+            engine_cache["expires"] = 0.0
+            engine_cache["payload"] = None
+            readiness_cache["key"] = None
+            readiness_cache["expires"] = 0.0
+            readiness_cache["payload"] = None
+            metrics_cache.clear()
 
     def invalidate_readiness():
-        readiness_cache["key"] = None
-        readiness_cache["expires"] = 0.0
-        readiness_cache["payload"] = None
+        invalidate_caches()
+
+    router.invalidate_caches = invalidate_caches
 
     @router.get("/engine")
     def engine_status(request: Request):
         localhost_settings(request)
-        return engine.status(current_store())
+        store = current_store()
+        cache_key = str(store.path)
+        now_m = monotonic()
+        with cache_lock:
+            if (engine_cache["key"] == cache_key and now_m < engine_cache["expires"]
+                    and engine_cache["payload"] is not None):
+                return JSONResponse(engine_cache["payload"], headers={"Cache-Control": "no-store"})
+        payload = engine.status(store)
+        with cache_lock:
+            engine_cache["key"] = cache_key
+            engine_cache["expires"] = monotonic() + ROUTE_CACHE_TTL_SECONDS
+            engine_cache["payload"] = payload
+        return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
     @router.put("/engine")
     def configure_engine(config: EngineConfig, request: Request):
@@ -163,6 +190,7 @@ def engine_router(engine, providers, current_store, ai_router):
             save_engine(current_store(), config)
         except ValueError as error:
             raise HTTPException(422, str(error)) from None
+        invalidate_caches()
         return engine.status(current_store())
 
     @router.get("/providers")
@@ -373,42 +401,23 @@ def engine_router(engine, providers, current_store, ai_router):
     async def router_readiness(request: Request):
         localhost_settings(request)
         store = current_store()
+        store_key = str(store.path)
+        now_m = monotonic()
+        with cache_lock:
+            if (readiness_cache["key"] == store_key and now_m < readiness_cache["expires"]
+                    and readiness_cache["payload"] is not None):
+                readiness_cache["hits"] += 1
+                cached = dict(readiness_cache["payload"])
+                return JSONResponse(cached, headers={"Cache-Control": "no-store"})
+            readiness_cache["misses"] += 1
+
         config = settings_for(store)
         policy = engine_config(store)
         session = active_session(store)
-        with store.connect() as conn:
-            circuit_sig = tuple(
-                (r[0], r[1], r[2], r[3] > int(__import__("time").time()))
-                for r in conn.execute("SELECT provider, model, failures, blocked_until FROM ai_router_circuits ORDER BY provider, model")
-            )
-        prov_cfgs = tuple((name, config_for(store, name).model_dump_json()) for name in ENDPOINTS)
-        creds = tuple(
-            (name, providers.key_count(store, name, tier="free"), providers.key_count(store, name, tier="paid"))
-            for name in ENDPOINTS if name not in {"ollama", "compatible"}
-        )
-        cache_key = (
-            str(store.path),
-            config.model_dump_json(),
-            policy.model_dump_json(),
-            prov_cfgs,
-            circuit_sig,
-            session["id"] if session else None,
-            creds,
-        )
-        now_m = monotonic()
         from backend.split_key_router import SplitKeyRoleRouter
         split_status = SplitKeyRoleRouter().status(store, providers=providers)
         spend_usd = _ai_spend_usd(store)
         news_app = _news_approvability(store, policy)
-        if readiness_cache["key"] == cache_key and now_m < readiness_cache["expires"] and readiness_cache["payload"] is not None:
-            readiness_cache["hits"] += 1
-            cached = {**readiness_cache["payload"], "paid_budget_locked": split_status["paid_budget_locked"],
-                      "shared_key_warning": split_status["shared_key_warning"],
-                      "split_key_routing": split_status,
-                      "ai_spend_usd": spend_usd,
-                      "news_approvability": news_app}
-            return JSONResponse(cached, headers={"Cache-Control": "no-store"})
-        readiness_cache["misses"] += 1
 
         installed = set()
         reachable = False
@@ -485,15 +494,22 @@ def engine_router(engine, providers, current_store, ai_router):
                    "ai_spend_usd": spend_usd,
                    "unified_spend": unified_spend,
                    "news_approvability": news_app}
-        readiness_cache["key"] = cache_key
-        readiness_cache["expires"] = now_m + READINESS_CACHE_TTL_SECONDS
-        readiness_cache["payload"] = payload
+        with cache_lock:
+            readiness_cache["key"] = store_key
+            readiness_cache["expires"] = monotonic() + READINESS_CACHE_TTL_SECONDS
+            readiness_cache["payload"] = payload
         return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
     @router.get("/metrics/research")
     def research_metrics(request: Request, since: str | None = None, include_legacy: bool = False):
         localhost_settings(request)
         store = current_store()
+        cache_key = (str(store.path), since, bool(include_legacy))
+        now_m = monotonic()
+        with cache_lock:
+            entry = metrics_cache.get(cache_key)
+            if entry is not None and now_m < entry[0]:
+                return JSONResponse(entry[1], headers={"Cache-Control": "no-store"})
         policy = engine_config(store)
         with store.connect() as conn:
             rows = conn.execute("SELECT action, reports, created_at FROM decisions").fetchall()
@@ -642,7 +658,7 @@ def engine_router(engine, providers, current_store, ai_router):
             "paid_active": bool(split_status.get("paid_monthly_inr") or split_status.get("main_brain_tier") == "paid_tier_1"),
             "paid_provider": "gemini_paid" if (split_status.get("paid_monthly_inr") or split_status.get("main_brain_tier") == "paid_tier_1") else None,
         }
-        return {
+        payload = {
             "total_decisions": total_decisions,
             "legacy_excluded_count": legacy_excluded_count,
             "all_five_complete": all_five_complete,
@@ -673,6 +689,9 @@ def engine_router(engine, providers, current_store, ai_router):
                 "ttl_seconds": READINESS_CACHE_TTL_SECONDS,
             },
         }
+        with cache_lock:
+            metrics_cache[cache_key] = (monotonic() + ROUTE_CACHE_TTL_SECONDS, payload)
+        return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
     @router.put("/ai-router")
     def save_router(config: RouterSettings, request: Request):
@@ -682,7 +701,7 @@ def engine_router(engine, providers, current_store, ai_router):
             conn.execute("INSERT OR REPLACE INTO settings VALUES('ai_router',?)", (config.model_dump_json(),))
             store.audit("ai_routing_settings_applied", {"mode": config.mode, "paid": config.paid_authorized,
                                                        "models": len(config.profiles)}, conn)
-        invalidate_readiness()
+        invalidate_caches()
         return config
 
     @router.post("/ai-router/reset")
@@ -692,7 +711,7 @@ def engine_router(engine, providers, current_store, ai_router):
         with store.connect() as conn:
             conn.execute("DELETE FROM ai_router_circuits")
             store.audit("ai_router_circuits_reset", {}, conn)
-        invalidate_readiness()
+        invalidate_caches()
         return {"reset": True}
 
     @router.post("/ai-router/test")

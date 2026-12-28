@@ -99,7 +99,7 @@ class EngineConfig(BaseModel):
     # RC1 opt-in flags (ALL default OFF so existing trading/approval behaviour is unchanged)
     continuous_queue_enabled: bool = False
     budget_pacing_enabled: bool = False
-    rate_limit_buckets_enabled: bool = False
+    rate_limit_buckets_enabled: bool = True
     evidence_dedupe_enabled: bool = False
     pre_ai_cheap_checks_enabled: bool = False
     two_wave_review_enabled: bool = False
@@ -296,6 +296,12 @@ def news_influence(conn, symbol, evidence, downgraded):
     items = ((evidence["evidence"].get("news") or {}).get("headlines") or {}).get("items") or []
     return {"given": [i["story_id"] for i in items], "downgraded": downgraded,
             "risk_block": risk.get("id") if risk else None}
+
+
+def _ensure_decision_synthesis_column(conn):
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(decisions)")}
+    if "synthesis" not in cols:
+        conn.execute("ALTER TABLE decisions ADD COLUMN synthesis TEXT")
 
 
 def candidate_details(conn, identifier, **details):
@@ -1145,7 +1151,14 @@ class Engine:
                             row = {**row, "strategy": "swing"}
                             cost_feas = swing_feas
                 with store.connect() as conn:
-                    candidate_details(conn, identifier, cost_feasibility=cost_feas)
+                    candidate_details(
+                        conn,
+                        identifier,
+                        cost_feasibility=cost_feas,
+                        net_rr=round(float(cost_feas["net_reward_risk"]), 4),
+                        spread_bps=int(cost_feas["spread_bps"]),
+                        modeled_charges=round(float(cost_feas["round_trip_cost_paise"]) / 100.0, 2),
+                    )
             except (ValueError, KeyError, TypeError):
                 cost_feas = None
         early_cost_skip = bool(not blocked and config.cost_feasibility_prescreen and cost_feas is not None and not cost_feas["feasible"])
@@ -1388,12 +1401,14 @@ class Engine:
             if paid_res and paid_res[0].strip():
                 payload["main_brain_synthesis"] = paid_res[0].strip()
                 paid_meta = paid_res[1]
+        synthesis_text = payload.get("main_brain_synthesis")
         with store.connect() as conn:
             if gate:
                 gate_record(store, conn, symbol.upper(), evidence, gate, forced,
                             {role: item[0].model_dump() for role, item in verdicts.items() if item[0]}, candidate_id=identifier)
-            result = conn.execute("INSERT INTO decisions(symbol,score,action,reports,created_at) VALUES (?,?,?,?,?)",
-                                  (symbol, payload["score"], payload["action"], json.dumps(summary), payload["created_at"]))
+            _ensure_decision_synthesis_column(conn)
+            result = conn.execute("INSERT INTO decisions(symbol,score,action,reports,created_at,synthesis) VALUES (?,?,?,?,?,?)",
+                                  (symbol, payload["score"], payload["action"], json.dumps(summary), payload["created_at"], synthesis_text))
             payload["id"] = result.lastrowid
             conn.execute("INSERT INTO research_decisions VALUES(?,?)", (identifier, payload["id"]))
             record_stage(conn, identifier, "CONSENSUS", self.market.quote_snapshot()[0].get(symbol))
@@ -1416,8 +1431,14 @@ class Engine:
             for report in summary:
                 remember(conn, session_id, payload["id"], symbol, report["agent"], report["rationale"],
                          report["verdict"], version)
+            main_brain_summary = (
+                f"{payload['action']} after {len(votes)} valid responses; "
+                + ("compliance hold" if blocked else "fresh approval required for a new entry")
+            )
+            if synthesis_text:
+                main_brain_summary += f" | {synthesis_text}"
             remember(conn, session_id, payload["id"], symbol, "Main Brain",
-                     f"{payload['action']} after {len(votes)} valid responses; " + ("compliance hold" if blocked else "fresh approval required for a new entry"),
+                     main_brain_summary,
                      payload["action"], version)
             for ev_name, ev_detail in deferred_audits:
                 store.audit(ev_name, ev_detail, conn)

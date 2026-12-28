@@ -229,7 +229,9 @@ class MarketRecorder:
         format_name: str = "auto",
         queue_size: int = 16384,
         max_part_rows: int = 50000,
-        flush_interval_s: float = 1.0,
+        flush_interval_s: float = 30.0,
+        flush_max_rows: int = 5000,
+        manifest_flush_interval_s: float = 300.0,
         min_free_mb: int = 512,
         dq_gate: DQGate | None = None,
         hop_timer: HopTimer | None = None,
@@ -242,6 +244,8 @@ class MarketRecorder:
         self.queue_size = max(1, int(queue_size))
         self.max_part_rows = max(1, int(max_part_rows))
         self.flush_interval_s = max(0.05, float(flush_interval_s))
+        self.flush_max_rows = max(1, int(flush_max_rows))
+        self.manifest_flush_interval_s = max(0.05, float(manifest_flush_interval_s))
         self.min_free_mb = max(0, int(min_free_mb))
         self.dq_gate = dq_gate
         self.hop_timer = hop_timer
@@ -272,6 +276,9 @@ class MarketRecorder:
         self._recovered_tmp_files = 0
         self._buffers: dict[tuple[str, str, str], list[Tick]] = {}
         self._part_counters: dict[tuple[str, str, str], int] = {}
+        self._manifests: dict[tuple[str, str, str], dict[str, Any]] = {}
+        self._dirty_manifests: set[tuple[str, str, str]] = set()
+        self._last_manifest_flush_mono: float = time.monotonic()
         self._dropped_since_flush = 0
         self._last_seen_dropped = 0
 
@@ -428,14 +435,14 @@ class MarketRecorder:
             "sha256": digest,
         }
 
-        manifest_path = pdir / "manifest.json"
-        if manifest_path.is_file():
-            try:
-                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                manifest = None
-        else:
-            manifest = None
+        manifest = self._manifests.get(key)
+        if manifest is None:
+            manifest_path = pdir / "manifest.json"
+            if manifest_path.is_file():
+                try:
+                    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    manifest = None
         if not manifest or manifest.get("format") != self.codec:
             manifest = {
                 "schema_version": SCHEMA_VERSION,
@@ -452,8 +459,11 @@ class MarketRecorder:
         manifest["total_rows"] = int(manifest.get("total_rows", 0)) + len(records)
         manifest["total_dropped_queue_full"] = int(manifest.get("total_dropped_queue_full", 0)) + dropped_delta
         manifest["last_verified_at"] = _utc_iso()
-        manifest_bytes = json.dumps(manifest, indent=2, sort_keys=True).encode("utf-8")
-        _atomic_write_bytes(manifest_path, manifest_bytes)
+        self._manifests[key] = manifest
+        self._dirty_manifests.add(key)
+
+        if (time.monotonic() - self._last_manifest_flush_mono) >= self.manifest_flush_interval_s:
+            self.flush_manifests()
 
         elapsed_ns = time.perf_counter_ns() - t0
         if self.hop_timer is not None:
@@ -462,6 +472,25 @@ class MarketRecorder:
             self._written += len(records)
             self._partitions_written += 1
             self._last_flush_at = _utc_iso()
+
+    def flush_manifests(self) -> int:
+        """Atomically persist and fsync all dirty cached partition manifests."""
+        keys = list(self._dirty_manifests)
+        flushed = 0
+        for key in keys:
+            manifest = self._manifests.get(key)
+            if manifest is None:
+                self._dirty_manifests.discard(key)
+                continue
+            date_str, venue, source = key
+            manifest_path = self._partition_dir(date_str, venue, source) / "manifest.json"
+            manifest_bytes = json.dumps(manifest, indent=2, sort_keys=True).encode("utf-8")
+            _atomic_write_bytes(manifest_path, manifest_bytes)
+            self._dirty_manifests.discard(key)
+            flushed += 1
+        if keys:
+            self._last_manifest_flush_mono = time.monotonic()
+        return flushed
 
     def _flush_all(self) -> None:
         items = list(self._buffers.items())
@@ -489,7 +518,7 @@ class MarketRecorder:
         key = (date_str, tick.venue, tick.source)
         buf = self._buffers.setdefault(key, [])
         buf.append(tick)
-        if len(buf) >= self.max_part_rows:
+        if len(buf) >= min(self.max_part_rows, self.flush_max_rows):
             del self._buffers[key]
             try:
                 self._flush_partition(key, buf)
@@ -511,9 +540,17 @@ class MarketRecorder:
             except queue.Empty:
                 if self._stop.is_set():
                     break
-                if (time.monotonic() - last_flush) >= self.flush_interval_s and self._buffers:
+                now_mono = time.monotonic()
+                if (now_mono - last_flush) >= self.flush_interval_s and self._buffers:
                     self._flush_all()
-                    last_flush = time.monotonic()
+                    last_flush = now_mono
+                if self._dirty_manifests and (now_mono - self._last_manifest_flush_mono) >= self.manifest_flush_interval_s:
+                    try:
+                        self.flush_manifests()
+                    except Exception as exc:  # noqa: BLE001
+                        with self._stats_lock:
+                            self._write_errors += 1
+                        log.warning("Recorder manifest flush error (%s)", type(exc).__name__)
                 continue
             if item is None:
                 # Drain any already-queued items before final flush
@@ -534,10 +571,24 @@ class MarketRecorder:
             except Exception:  # noqa: BLE001
                 with self._stats_lock:
                     self._write_errors += 1
-            if (time.monotonic() - last_flush) >= self.flush_interval_s and self._buffers:
+            now_mono = time.monotonic()
+            if (now_mono - last_flush) >= self.flush_interval_s and self._buffers:
                 self._flush_all()
-                last_flush = time.monotonic()
+                last_flush = now_mono
+            if self._dirty_manifests and (now_mono - self._last_manifest_flush_mono) >= self.manifest_flush_interval_s:
+                try:
+                    self.flush_manifests()
+                except Exception as exc:  # noqa: BLE001
+                    with self._stats_lock:
+                        self._write_errors += 1
+                    log.warning("Recorder manifest flush error (%s)", type(exc).__name__)
         self._flush_all()
+        try:
+            self.flush_manifests()
+        except Exception as exc:  # noqa: BLE001
+            with self._stats_lock:
+                self._write_errors += 1
+            log.warning("Recorder manifest flush error (%s)", type(exc).__name__)
 
     def metrics(self) -> dict[str, Any]:
         enqueued = self._enqueued
@@ -563,6 +614,10 @@ class MarketRecorder:
                 "recovered_tmp_files": self._recovered_tmp_files,
                 "integrity_errors": list(self._integrity_errors),
                 "last_flush_at": self._last_flush_at,
+                "flush_interval_s": self.flush_interval_s,
+                "flush_max_rows": self.flush_max_rows,
+                "manifest_flush_interval_s": self.manifest_flush_interval_s,
+                "dirty_manifests": len(self._dirty_manifests),
                 "dq_gate": self.dq_gate.stats() if self.dq_gate is not None else None,
                 "hop_timing": self.hop_timer.snapshot() if self.hop_timer is not None else None,
             }

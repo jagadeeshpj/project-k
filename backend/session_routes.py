@@ -69,26 +69,33 @@ class SessionService:
                          if row["source"] == "LIVE" and row["segment"] in {"NSE_EQ", "BSE_EQ"}}
                 if not fresh or settings.symbols and not any(symbol in fresh for symbol in settings.symbols):
                     raise ValueError("Wait for fresh Upstox equity data in the selected universe")
-                timings = await run_in_threadpool(self.market.get, config, "/v2/market/timings/" + day_key(now))
                 venues = ({("BSE" if symbol.startswith("BSE:") else "NSE") for symbol in settings.symbols}
                           if settings.symbols else {row["segment"].split("_")[0] for row in fresh.values()})
-                closes = {item["exchange"]: item["end_time"] // 1000 for item in timings
-                          if item.get("exchange") in venues and 0 < item["start_time"] <= now * 1000 < item["end_time"]}
-                if closes.keys() != venues:
-                    raise ValueError("Official cash market timing is unavailable or closed")
-                close = min(closes.values())
                 probe_symbols = (
                     [name for name in settings.symbols if name in fresh][:5]
                     if settings.symbols
                     else [name for name, _ in sorted(fresh.items(), key=lambda kv: -(float(kv[1].get("volume") or 0)))[:5]]
                 )
+
+                async def _probe_candle(cand):
+                    try:
+                        return cand, await run_in_threadpool(self.market.candles, config, cand, "5m")
+                    except MarketError:
+                        return cand, None
+
+                timings_and_candles = await asyncio.gather(
+                    run_in_threadpool(self.market.get, config, "/v2/market/timings/" + day_key(now)),
+                    *(_probe_candle(cand) for cand in probe_symbols),
+                )
+                timings = timings_and_candles[0]
+                closes = {item["exchange"]: item["end_time"] // 1000 for item in timings
+                          if item.get("exchange") in venues and 0 < item["start_time"] <= now * 1000 < item["end_time"]}
+                if closes.keys() != venues:
+                    raise ValueError("Official cash market timing is unavailable or closed")
+                close = min(closes.values())
                 symbol = None
                 bars = None
-                for cand in probe_symbols:
-                    try:
-                        cand_bars = await run_in_threadpool(self.market.candles, config, cand, "5m")
-                    except MarketError:
-                        continue
+                for cand, cand_bars in timings_and_candles[1:]:
                     if cand_bars and now - cand_bars[-1]["time"] <= 900:
                         symbol, bars = cand, cand_bars
                         break
