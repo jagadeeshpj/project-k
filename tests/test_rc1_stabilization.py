@@ -290,7 +290,7 @@ def test_shortlist_supersede_health_classifier_and_revalidation(tmp_path):
         assert qh["expired_unrun"] == 2
         assert qh["ai_used_today"] == 96
         assert qh["budget_free_for_ordinary"] == 9
-        assert qh["dispatch_blocked_reason"] == "DAILY_BUDGET_BELOW_JOB_MIN"
+        assert qh["dispatch_blocked_reason"] == "BUDGET_RESERVED"
 
         # Backlog classification
         classified = classify_queue_backlog(conn, now=now, active_exchange="NSE", authorized_horizons={"intraday", "swing"})
