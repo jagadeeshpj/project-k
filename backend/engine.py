@@ -18,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from typing import Any, Literal
 
 from backend.ai_providers import ENDPOINTS, ProviderError, config_for, local_inference
-from backend.activity import publish
+from backend.activity import SECRET, publish
 from backend.cash_equity_costs import adverse_price, horizon_cost_feasibility
 from backend.core import execute, precheck_paper_costs, utcnow
 from backend.execution_trace import managed_candidate, record_stage
@@ -86,6 +86,8 @@ class EngineConfig(BaseModel):
     evidence_failure_limit: int = Field(3, ge=1, le=20)  # MR-32: consecutive failed evidence fetches before admission pauses
     cost_feasibility_prescreen: bool = False  # Task B5: opt-in skip AI when horizon net R:R < floor after costs
     llm_enabled: bool = True  # Set False or NEXUS_LLM_ENABLED=false for zero-LLM deterministic fast path
+    allow_cloud_public_news: bool = False  # Opt-in: send scrubbed public RSS/NSE/BSE headlines to cloud News LLM
+    allow_no_news_neutral_pass: bool = False  # Opt-in: when 0 news in 72h & 0 open news risks & other 4 APPROVE, seal neutral-pass
 
 
 class Review(BaseModel):
@@ -577,11 +579,59 @@ class Engine:
                 local_required = local_evidence_required(policy, role, independent=bool(research_id))
                 projection = research_backup_bundle(bundle) if backup else cloud_bundle(bundle) if not local_required else None
                 heads = (allowed.get("news", {}).get("headlines") or {}).get("items") or []
-                if projection is not None and role == "News" and not local_required and heads:
-                    # D1/Security: cloud sees publisher domain, date, class and category only, never titles
-                    projection["evidence"].setdefault("news", {"documents": []})["headlines"] = [
-                        {"publisher_domain": urlsplit(str(h.get("link") or "")).hostname or "", "date": datetime.fromtimestamp(h["published_at"], UTC).date().isoformat() if h.get("published_at") else "",
-                         "item_class": h.get("item_class"), "category": h.get("category")} for h in heads]
+                articles_raw = (allowed.get("news") or {}).get("articles") or []
+
+                def _scrub_public_text(raw_val, limit: int) -> str:
+                    txt = str(raw_val or "").strip()
+                    if not txt or SECRET.search(txt) or SUSPECT.search(txt):
+                        return ""
+                    return txt[:limit]
+
+                if projection is not None and role == "News" and not local_required:
+                    if policy.allow_cloud_public_news:
+                        pub_docs = []
+                        for a in articles_raw[:4]:
+                            if not isinstance(a, dict):
+                                continue
+                            try:
+                                domain = urlsplit(str(a.get("ref") or "")).hostname or ""
+                            except ValueError:
+                                domain = ""
+                            if not domain:
+                                continue
+                            doc = {
+                                "publisher": domain,
+                                "date": str(a.get("published_at") or "")[:10],
+                                "kind": str(a.get("kind") or "headline")[:32],
+                            }
+                            safe_title = _scrub_public_text(a.get("title"), 180)
+                            safe_summary = _scrub_public_text(a.get("summary"), 220)
+                            if safe_title:
+                                doc["title"] = safe_title
+                            if safe_summary:
+                                doc["summary"] = safe_summary
+                            pub_docs.append(doc)
+                        if pub_docs:
+                            projection["evidence"].setdefault("news", {"documents": []})["documents"] = pub_docs
+                        if heads:
+                            pub_heads = []
+                            for h in heads:
+                                item = {
+                                    "publisher_domain": urlsplit(str(h.get("link") or "")).hostname or "",
+                                    "date": datetime.fromtimestamp(h["published_at"], UTC).date().isoformat() if h.get("published_at") else "",
+                                    "item_class": h.get("item_class"),
+                                    "category": h.get("category"),
+                                }
+                                safe_title = _scrub_public_text(h.get("title"), 180)
+                                if safe_title:
+                                    item["title"] = safe_title
+                                pub_heads.append(item)
+                            projection["evidence"].setdefault("news", {"documents": []})["headlines"] = pub_heads
+                    elif heads:
+                        # D1/Security: cloud sees publisher domain, date, class and category only, never titles
+                        projection["evidence"].setdefault("news", {"documents": []})["headlines"] = [
+                            {"publisher_domain": urlsplit(str(h.get("link") or "")).hostname or "", "date": datetime.fromtimestamp(h["published_at"], UTC).date().isoformat() if h.get("published_at") else "",
+                             "item_class": h.get("item_class"), "category": h.get("category")} for h in heads]
                 scope = {"research_id": research_id} if research_id else {"session_id": session_id}
                 reason = None
                 if not policy.allow_cloud_market_evidence and not backup:
@@ -591,11 +641,15 @@ class Engine:
                 elif not projection or required not in projection["evidence"]:
                     reason = "Required evidence is available only in the local projection."
                 elif role == "News":
-                    projection["evidence"]["news"]["limitations"] = "Publisher and publication dates only. Use HOLD or REJECT when news content is unavailable."
+                    projection["evidence"]["news"]["limitations"] = (
+                        "Public exchange filings and news headlines cleared by operator for cloud review. Reject material adverse news or unverified hype."
+                        if policy.allow_cloud_public_news else
+                        "Publisher and publication dates only. Use HOLD or REJECT when news content is unavailable."
+                    )
                 if projection and role == "Critical Review" and bundle.get("contradictions"):
                     projection["unresolved_disagreement"] = True
 
-                may_approve = bool(projection and role != "News" and not projection.get("unresolved_disagreement"))
+                may_approve = bool(projection and (role != "News" or policy.allow_cloud_public_news) and not projection.get("unresolved_disagreement"))
 
                 def validate_projected(raw):
                     parsed = validate(raw, set(projection["evidence"]))
@@ -976,6 +1030,52 @@ class Engine:
             adjusted, downgraded = apply_news_policy({role: item[0] for role, item in verdicts.items()}, evidence["evidence"])
             if downgraded:
                 verdicts["News"] = (adjusted["News"], *verdicts["News"][1:])
+        no_news_handled = False
+        no_news_neutral_approved = False
+        if (not blocked and not prescreen_skip and config.allow_no_news_neutral_pass
+                and "News" not in verdicts and "news" not in available
+                and not str(evidence.get("issues", {}).get("news") or "").startswith("Upstox news request failed")):
+            with store.connect() as conn:
+                from backend import news_risk
+                open_risk = news_risk.blocking(conn, symbol, evidence.get("issuer"))
+            other_roles = [r for r in ROLES if r != "News"]
+            other_all_approve = all(
+                verdicts.get(r, (None,))[0] is not None
+                and verdicts[r][0].decision == "APPROVE"
+                and not verdicts[r][0].objections
+                for r in other_roles
+            )
+            ev_ref = ["market"] if "market" in available else (available[:1] or ["market"])
+            if open_risk is not None:
+                verdicts["News"] = (Review(
+                    decision="REJECT", evidence=ev_ref,
+                    rationale="Open news risk blocks entry despite absence of new headlines.",
+                    limitations="Open news risk on record.",
+                    objections=[f"Open news risk #{open_risk.get('id')}"],
+                ), 0, None)
+                no_news_handled = True
+            elif other_all_approve:
+                verdicts["News"] = (Review(
+                    decision="APPROVE", evidence=ev_ref,
+                    rationale="No material company news in the past 72h and zero open news risks; cleared as neutral-pass with unanimous 4-specialist approval.",
+                    limitations="No recent company-specific news catalyst; cleared by risk-free absence of news.",
+                    objections=[],
+                ), 0, None)
+                no_news_handled = True
+                no_news_neutral_approved = True
+            elif "market" in available or any(verdicts.get(r, (None,))[0] is not None for r in other_roles):
+                verdicts["News"] = (Review(
+                    decision="HOLD", evidence=ev_ref,
+                    rationale="No company news in the past 72h; news LLM skipped because other specialists are not unanimously approving.",
+                    limitations="No recent company-specific news catalyst.",
+                    objections=[],
+                ), 0, None)
+                no_news_handled = True
+            if no_news_handled:
+                store.audit("news_neutral_pass_evaluated", {
+                    "candidate": identifier, "symbol": symbol,
+                    "decision": verdicts["News"][0].decision, "open_risk": open_risk is not None,
+                })
         if not blocked:
             # MR-50: seal each report after apply_news_policy so the sealed record matches the final consensus vote.
             sealed = [seal({"agent": role, "state": item[0].decision, "objections": item[0].objections, "evidence": item[0].evidence},
@@ -1022,6 +1122,18 @@ class Engine:
                     sealed.append(seal({"agent": role, "state": verdicts[role][0].decision,
                                         "objections": verdicts[role][0].objections, "evidence": verdicts[role][0].evidence},
                                        owner=identifier, symbol=symbol, snapshot=snapshot, attempt=identifier + ":clarification"))
+                    if no_news_neutral_approved and verdicts[role][0].decision != "APPROVE":
+                        ev_ref = verdicts["News"][0].evidence
+                        verdicts["News"] = (Review(
+                            decision="HOLD", evidence=ev_ref,
+                            rationale="No company news in the past 72h; neutral-pass withdrawn after Critical Review downgrade.",
+                            limitations="No recent company-specific news catalyst.",
+                            objections=[],
+                        ), 0, None)
+                        no_news_neutral_approved = False
+                        sealed = [r for r in sealed if r.get("agent") != "News"]
+                        sealed.append(seal({"agent": "News", "state": "HOLD", "objections": [], "evidence": ev_ref},
+                                           owner=identifier, symbol=symbol, snapshot=snapshot, attempt=identifier + ":clarification"))
                     votes = {r_name: item[0].decision for r_name, item in verdicts.items() if item[0]}
             store.audit("clarification_completed", {"candidate": identifier, "symbol": symbol,
                                                     "latency_ms": latency, "rationale": clarification.rationale if clarification else error})
@@ -1063,7 +1175,7 @@ class Engine:
         gated = bool(consensus and gate and gate["verdict"] != "PASS")
         approved = bool(not prescreen_skip and consensus and gate and gate["verdict"] == "PASS")
         action = "BUY" if approved else "INCOMPLETE" if self.discovery and not prescreen_skip and len(votes) < len(ROLES) else "HOLD"
-        missing = [EVIDENCE_LABELS[key] for key in EVIDENCE_LABELS if key not in available]
+        missing = [EVIDENCE_LABELS[key] for key in EVIDENCE_LABELS if key not in available and not (key == "news" and no_news_handled)]
         failed = [role for role, (result, _, _) in verdicts.items() if not result]
         objections = [role for role, item in verdicts.items() if item[0] and (item[0].decision != "APPROVE" or item[0].objections)]
         reason = ("Information compliance hold" if blocked else

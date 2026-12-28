@@ -119,6 +119,11 @@ def _news_approvability(store, policy) -> dict:
         approvals_possible = verified_recent > 0
         if not approvals_possible:
             reasons.append("No recent verified exchange_filing or regulatory articles in last 72h")
+    elif not is_local and getattr(policy, "allow_cloud_public_news", False):
+        route_mode = "CLOUD_PUBLIC_NEWS"
+        approvals_possible = bool(verified_recent > 0 or getattr(policy, "allow_no_news_neutral_pass", False))
+        if not approvals_possible:
+            reasons.append("No recent verified exchange_filing or regulatory articles in last 72h")
     elif not is_local:
         route_mode = "CLOUD_PROJECTED"
         approvals_possible = False

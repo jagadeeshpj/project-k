@@ -215,3 +215,193 @@ def test_session_create_probes_multiple_liquid_symbols_and_fails_closed(tmp_path
     with pytest.raises(ValueError, match="Recent intraday history is unavailable"):
         asyncio.run(svc_fail.create(store2, settings, fixture=False))
     assert len(fm_fail.probed) == 3
+
+
+def test_cloud_public_news_allows_news_approve_and_scrubs_secrets(tmp_path, monkeypatch):
+    from backend.ai_router import AIRouter, ModelProfile, RouterSettings
+    from backend.engine import EngineConfig, save_engine
+    from backend.lifecycle import authorize, SessionSettings
+
+    store = _mk_store(tmp_path)
+    session_id = authorize(store, SessionSettings(mode="monitor", ai_calls=20, duration="30"), int(time()) + 3600)
+    with store.connect() as conn:
+        conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES ('ai_router', ?)", (RouterSettings(
+            mode="free", automatic=True,
+            profiles=[ModelProfile(provider="groq", model="openai/gpt-oss-20b", tier="free", complex=False, json_mode=True)],
+        ).model_dump_json(),))
+        conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES ('ai_provider:groq', ?)", (
+            ProviderConfig(enabled=True, model="openai/gpt-oss-20b", free_tier_confirmed=True, daily_tokens=100_000, monthly_tokens=1_000_000).model_dump_json(),
+        ))
+
+    captured_payloads = []
+
+    def handler(req: httpx2.Request) -> httpx2.Response:
+        body = json.loads(req.content.decode("utf-8"))
+        user_msg = json.loads(body["messages"][1]["content"])
+        captured_payloads.append(user_msg)
+        return httpx2.Response(200, json={
+            "choices": [{"message": {"content": json.dumps({
+                "decision": "APPROVE",
+                "evidence": ["news"],
+                "rationale": "Positive exchange filing verified.",
+                "limitations": "Headline summary only.",
+                "objections": [],
+            })}}],
+            "usage": {"prompt_tokens": 20, "completion_tokens": 30},
+        })
+
+    providers = _make_providers(tmp_path, handler)
+    providers.secret("groq").save("gsk_testkey_0123456789abcdef")
+    router = AIRouter(providers, pacing_seconds={"groq": 0.0})
+    eng = Engine(None, providers, router)
+
+    ev = {
+        "symbol": "OLECTRA",
+        "evidence": {
+            "news": {
+                "articles": [
+                    {
+                        "title": "Olectra wins Rs 500 Cr EV bus order from state transport",
+                        "summary": "Confirmed BSE exchange filing.",
+                        "published_at": "2026-12-28T03:00:00+00:00",
+                        "ref": "https://www.bseindia.com/filing/1",
+                        "kind": "filing",
+                    },
+                    {
+                        "title": "Bearer sk-1234567890abcdef1234567890 leak",
+                        "summary": "internal memo confidential",
+                        "published_at": "2026-12-28T03:00:00+00:00",
+                        "ref": "https://example.com/bad",
+                        "kind": "headline",
+                    },
+                ],
+                "headlines": {
+                    "items": [
+                        {"title": "Clean public filing headline", "link": "https://www.bseindia.com/h/1", "published_at": int(time()), "item_class": "exchange_filing", "category": "contracts"},
+                        {"title": "confidential insider draft", "link": "https://example.com/h/2", "published_at": int(time()), "item_class": "media", "category": "news"},
+                    ],
+                },
+            },
+        },
+    }
+
+    # Opt-in ON: title sent (scrubbing secret/suspect), APPROVE accepted
+    save_engine(store, EngineConfig(allow_cloud_market_evidence=True, allow_cloud_research_review=True, allow_cloud_public_news=True))
+    res_on, _, err_on = asyncio.run(eng.review(store, "News", "groq", ev, 15, "openai/gpt-oss-20b", session_id=session_id))
+    assert err_on is None and res_on is not None and res_on.decision == "APPROVE"
+    sent_news = captured_payloads[-1]["evidence"]["news"]
+    sent_dump = json.dumps(sent_news)
+    assert "Olectra wins Rs 500 Cr EV bus order" in sent_dump
+    assert "Clean public filing headline" in sent_dump
+    assert "sk-1234567890abcdef1234567890" not in sent_dump
+    assert "confidential insider draft" not in sent_dump
+
+    # Default OFF: APPROVE rejected with existing privacy error
+    save_engine(store, EngineConfig(allow_cloud_market_evidence=True, allow_cloud_research_review=True, allow_cloud_public_news=False))
+    res_off, _, err_off = asyncio.run(eng.review(store, "News", "groq", ev, 15, "openai/gpt-oss-20b", session_id=session_id))
+    assert res_off is None and err_off is not None
+
+
+def test_no_news_neutral_pass_approves_only_when_other_four_unanimous_and_no_risk(tmp_path):
+    from backend.engine import CriticalReview, EngineConfig, Review
+    from backend.lifecycle import authorize, SessionSettings
+
+    def _mk_ev(news_issue="No verified instrument articles in the past 72 hours"):
+        return {
+            "symbol": "CLEANCO",
+            "issuer": "INE000000099",
+            "evidence": {
+                "market": {"indicators": {"completed_bars": 12, "return_pct": 1.2}},
+                "fundamental": {"ratios": []},
+            },
+            "issues": {"news": news_issue},
+            "investor_analysis": {"red_flags": []},
+            "blocked": False,
+        }
+
+    class _DummyMkt:
+        connection = "CONNECTED"
+        def quote_snapshot(self):
+            return {"CLEANCO": {"price": 100.0, "source": "LIVE"}}, "LIVE"
+
+    def _mk_eng(tmp_path_sub, role_decisions, *, ev_issue="No verified instrument articles in the past 72 hours", open_risk=False):
+        st = _mk_store(tmp_path_sub)
+        sid = authorize(st, SessionSettings(mode="monitor", ai_calls=20, duration="30"), int(time()) + 3600)
+        if open_risk:
+            from backend import news_risk
+            with st.connect() as conn:
+                conn.executescript(news_risk.SCHEMA)
+                conn.execute(
+                    "INSERT INTO news_risks(isin, symbol, tier, topic, source_class, opened_at, next_review_at) "
+                    "VALUES ('INE000000099', 'CLEANCO', 'CONFIRMED_CRITICAL', 'fraud', 'exchange_filing', unixepoch(), unixepoch()+3600)"
+                )
+        ev_obj = _mk_ev(ev_issue)
+        eng = Engine(_DummyMkt(), Providers())
+
+        async def fake_evidence(store, row, *, historical=None):
+            return ev_obj
+
+        async def fake_review(store, role, provider, evidence, timeout, model=None, session_id=None, work=None, research_id=None):
+            dec = role_decisions[role]
+            if role == "Critical Review":
+                return CriticalReview(
+                    decision=dec, evidence=["market"], rationale="checked", limitations="none",
+                    objections=[] if dec == "APPROVE" else ["hold reason"],
+                    objections_checked=["volume checked"] if dec == "APPROVE" else [],
+                    unresolved_risks=[] if dec == "APPROVE" else ["open concern"],
+                ), 10, None
+            return Review(
+                decision=dec, evidence=["market" if role != "Fundamental Research" else "fundamental"],
+                rationale="ok", limitations="none", objections=[] if dec == "APPROVE" else ["hold reason"],
+            ), 10, None
+
+        eng.evidence = fake_evidence
+        eng.review = fake_review
+        eng.discovery = object()  # enables INCOMPLETE action on missing reviews
+        cfg = EngineConfig(allow_no_news_neutral_pass=True, clarification_rounds=0)
+        row = {"symbol": "CLEANCO", "price": 100.0, "momentum_score": 85.0, "strategy": "intraday"}
+        out = asyncio.run(eng._evaluate_candidate_body(st, cfg, row, f"cand-{tmp_path_sub.name}", allow_entry=False, session_id=sid))
+        return out
+
+    # 1. All 4 others APPROVE + 0 news + 0 risk -> News neutral-pass APPROVE (no INCOMPLETE, no missing news)
+    out1 = _mk_eng(tmp_path / "c1", {r: "APPROVE" for r in ("Momentum", "Fundamental Research", "Quantitative", "Critical Review")})
+    news1 = next(r for r in out1["reports"] if r["agent"] == "News")
+    assert news1["verdict"] == "BUY"
+    assert "neutral-pass" in news1["rationale"].lower()
+    assert out1["action"] in ("BUY", "HOLD")  # may be HOLD only if Investor Gate lacks financials
+
+    # 2. One of 4 others HOLD -> News seals HOLD (NOT APPROVE)
+    out2 = _mk_eng(tmp_path / "c2", {"Momentum": "APPROVE", "Fundamental Research": "HOLD", "Quantitative": "APPROVE", "Critical Review": "APPROVE"})
+    news2 = next(r for r in out2["reports"] if r["agent"] == "News")
+    assert news2["verdict"] == "HOLD"
+    assert out2["action"] != "BUY"
+
+    # 3. Open blocking news_risk -> News seals REJECT even if all 4 others APPROVE
+    out3 = _mk_eng(tmp_path / "c3", {r: "APPROVE" for r in ("Momentum", "Fundamental Research", "Quantitative", "Critical Review")}, open_risk=True)
+    news3 = next(r for r in out3["reports"] if r["agent"] == "News")
+    assert news3["verdict"] == "REJECT"
+    assert out3["action"] != "BUY"
+
+    # 4. News API failure -> NEVER neutral-pass (stays INCOMPLETE)
+    out4 = _mk_eng(tmp_path / "c4", {r: "APPROVE" for r in ("Momentum", "Fundamental Research", "Quantitative", "Critical Review")}, ev_issue="Upstox news request failed")
+    news4 = next(r for r in out4["reports"] if r["agent"] == "News")
+    assert news4["verdict"] == "INCOMPLETE"
+    assert out4["action"] == "INCOMPLETE"
+
+
+def test_news_approvability_reflects_cloud_public_news_opt_in(tmp_path):
+    from backend.engine import EngineConfig
+    from backend.engine_routes import _news_approvability
+
+    store = _mk_store(tmp_path)
+    with store.connect() as conn:
+        conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES ('ai_provider:groq', ?)", (
+            ProviderConfig(enabled=True, model="openai/gpt-oss-20b", free_tier_confirmed=True).model_dump_json(),
+        ))
+    default_diag = _news_approvability(store, EngineConfig(provider="groq", llm_enabled=True))
+    assert default_diag["route_mode"] == "CLOUD_PROJECTED"
+    assert default_diag["approvals_possible"] is False
+
+    opt_in_diag = _news_approvability(store, EngineConfig(provider="groq", llm_enabled=True, allow_cloud_public_news=True, allow_no_news_neutral_pass=True))
+    assert opt_in_diag["route_mode"] == "CLOUD_PUBLIC_NEWS"
+    assert opt_in_diag["approvals_possible"] is True
