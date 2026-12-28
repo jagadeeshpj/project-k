@@ -417,8 +417,9 @@ class UpstoxMarket:
         claims = self.token_metadata() if not settings.created or not settings.expires else {}
         expires_at = claims.get("exp") if not settings.expires else None
         seconds = max(0, int(expires_at - time())) if expires_at else None
+        soon_seconds = 2 * 3600 if settings.auth_type == "oauth" else 7 * 86400
         token_status = ("EXPIRED" if seconds == 0 or remaining is not None and remaining < 0 else
-                        "EXPIRING_SOON" if (seconds is not None and seconds <= 7 * 86400 or remaining is not None and remaining <= 7) else
+                        "EXPIRING_SOON" if (seconds is not None and seconds <= soon_seconds or remaining is not None and remaining <= 7) else
                         "VALID" if seconds is not None or remaining is not None else "UNKNOWN")
         with self.lock:
             latency = sorted(self.api_latency_samples)
@@ -664,8 +665,10 @@ class UpstoxMarket:
         for symbol in focused:
             reasons.setdefault(symbol, "Selected workstation instrument")
         reasons.update({symbol: reason for symbol, reason in discoveries.items() if symbol not in reasons})
-        critical = [symbol for symbol in priority if symbol in candidates and discoveries.get(symbol) in
-                    {"Open paper position", "Current opportunity review"}]
+        protected_set = set(protected)
+        critical = [symbol for symbol in priority if symbol in candidates and (
+            symbol in protected_set or discoveries.get(symbol) in {"Open paper position", "Current opportunity review"}
+        )]
         limit, _ = effective_stream_limits(settings)
         scout_capacity = max(1, limit // 4) if settings.rotate_subscriptions and exploration else 0
         ranked = list(dict.fromkeys([*critical, *priority]))
