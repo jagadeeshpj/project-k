@@ -22,7 +22,8 @@ from backend.activity import SECRET, publish
 from backend.cash_equity_costs import adverse_price, horizon_cost_feasibility
 from backend.core import execute, precheck_paper_costs, utcnow
 from backend.execution_trace import managed_candidate, record_stage
-from backend.investor_gate import FlagReview, evaluate_gate, forced_override, load_gate_settings, record_verdict
+from backend.investor_gate import FlagReview, evaluate_gate, forced_override, load_gate_settings, preadmission_gate_check, record_verdict
+from backend.quant_features import compute_volume_features, load_5m_slot_history
 from backend.investment import financial_series, ratio_values
 from backend.investor_analysis import earnings_view, investor_summary, ownership_view, red_flags, tag_news
 from backend.market_intelligence import collect, validate_candidate
@@ -358,6 +359,7 @@ class Engine:
         self._synthesize_hybrid = synthesize_hybrid
         from backend.split_key_router import SplitKeyRoleRouter
         self.split_key_router = SplitKeyRoleRouter()
+        self._preadmission_gate_cache: dict = {}
 
     def wake_protection(self) -> None:
         self.protection_wake_count += 1
@@ -814,6 +816,15 @@ class Engine:
                             "bar_volatility_pct": round(100 * pstdev(returns), 4),
                             "relative_volume": round(complete[-1]["volume"] / volume_baseline, 3) if volume_baseline else None,
                             "completed_bars": len(complete)}
+                # Additive time-of-day RVOL & volume acceleration (does NOT alter relative_volume).
+                target_bar_date = datetime.fromtimestamp(complete[-1]["time"], IST).date()
+                slot_history = await run_in_threadpool(
+                    load_5m_slot_history, store, key, before_date=target_bar_date, limit_days=40
+                )
+                vol_feats = compute_volume_features(complete, slot_history)
+                computed["rvol_tod"] = vol_feats["rvol_tod"]
+                computed["rvol_tod_sessions"] = vol_feats["rvol_tod_sessions"]
+                computed["volume_acceleration"] = vol_feats["volume_acceleration"]
                 # Task B2a: additive deterministic metrics (never alters existing scoring weights or gates).
                 ret_pct = computed["return_pct"]
                 trend_state = "UP" if ret_pct > 0.1 else "DOWN" if ret_pct < -0.1 else "FLAT"
@@ -1608,16 +1619,36 @@ class Engine:
                                 store.audit("public_event_research_queued", {"event_id": event["id"], "symbol": row["symbol"]})
                     already = {row["symbol"] for row in self.queue}
                     ranked = []
+                    broad_decline_floor_dropped = 0
+                    broad_decline_floor_candidates = []
                     for row in fresh:
                         if row["symbol"] in already:
                             record_drop(row["symbol"], "ALREADY_QUEUED")
                             continue
+                        base_floor = max(config.minimum_score, strategies[row.get("strategy", "intraday")].min_score)
                         floor = max(config.minimum_score, 85) if row.get("market_regime") == "BROAD_DECLINE" else config.minimum_score
                         floor = max(floor, strategies[row.get("strategy", "intraday")].min_score)  # raises only
                         if row["momentum_score"] < floor:
                             record_drop(row["symbol"], "SCORE_BELOW_THRESHOLD")
+                            if row.get("market_regime") == "BROAD_DECLINE" and row["momentum_score"] >= base_floor:
+                                broad_decline_floor_dropped += 1
+                                if len(broad_decline_floor_candidates) < 40:
+                                    broad_decline_floor_candidates.append({
+                                        "symbol": row["symbol"],
+                                        "score": row["momentum_score"],
+                                        "base_floor": base_floor,
+                                        "floor": floor,
+                                    })
                             continue
                         ranked.append(row)
+                    self.admission["broad_decline_floor_dropped"] = broad_decline_floor_dropped
+                    self.admission["broad_decline_floor_candidates"] = broad_decline_floor_candidates
+                    if broad_decline_floor_dropped:
+                        store.audit("broad_decline_floor_measured", {
+                            "dropped": broad_decline_floor_dropped,
+                            "floor": max(config.minimum_score, 85),
+                            "sample": broad_decline_floor_candidates[:10],
+                        })
                     ranked.sort(key=lambda row: row["symbol"] not in rotations)
                     if self.discovery:
                         with store.connect() as conn:
@@ -1631,6 +1662,27 @@ class Engine:
                                 for remaining_row in ranked[index:available * 3]:
                                     record_drop(remaining_row["symbol"], "CAPACITY_CAP")
                                 break
+                            isin_for_gate = row.get("isin")
+                            if not isin_for_gate and row.get("instrument_key") and "|" in str(row.get("instrument_key")):
+                                isin_for_gate = str(row["instrument_key"]).split("|")[1]
+                            if not isin_for_gate and hasattr(self.market, "catalog"):
+                                m_lock = getattr(self.market, "lock", None)
+                                if m_lock is not None:
+                                    with m_lock:
+                                        entry = self.market.catalog.get(row["symbol"]) or {}
+                                else:
+                                    entry = self.market.catalog.get(row["symbol"]) or {}
+                                isin_for_gate = entry.get("isin") or (
+                                    str(entry.get("instrument_key", "")).split("|")[1]
+                                    if "|" in str(entry.get("instrument_key", "")) else None
+                                )
+                            gate_skip = preadmission_gate_check(
+                                store, row["symbol"], isin_for_gate, cache=self._preadmission_gate_cache
+                            )
+                            if gate_skip:
+                                record_drop(row["symbol"], gate_skip)
+                                store.audit("preadmission_investor_gate_skip", {"symbol": row["symbol"], "reason": gate_skip})
+                                continue
                             rotation = rotations.get(row["symbol"])
                             try:
                                 instrument = self.market.fee_instrument(row["symbol"], row)

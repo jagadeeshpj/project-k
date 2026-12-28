@@ -94,7 +94,13 @@ def cloud_bundle(bundle):
     target = result["evidence"]
     if "market" in source:
         indicators = source["market"].get("indicators", {})
-        metrics = numeric(indicators, ("return_pct", "bar_volatility_pct", "relative_volume", "completed_bars"))
+        metrics = numeric(indicators, ("return_pct", "bar_volatility_pct", "relative_volume", "completed_bars",
+                                       "volume_acceleration", "rvol_tod_sessions"))
+        rvol_tod_raw = indicators.get("rvol_tod") if isinstance(indicators, dict) else None
+        if rvol_tod_raw == "MISSING":
+            metrics["rvol_tod"] = "MISSING"
+        elif number(rvol_tod_raw) is not None:
+            metrics["rvol_tod"] = rvol_tod_raw
         det_raw = indicators.get("deterministic_metrics") if isinstance(indicators, dict) else None
         if isinstance(det_raw, dict):
             det_clean = {
