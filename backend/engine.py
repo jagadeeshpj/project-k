@@ -1258,18 +1258,38 @@ class Engine:
         main_brain_started = monotonic()
         summary = []
         deferred_audits = []
+        skip_reason = ("Information compliance hold" if blocked else
+                       "Skipped by cost-feasibility prescreen: net R:R below floor after modeled costs" if early_cost_skip else
+                       "Skipped: quarterly financials missing" if early_missing_financials else None)
         for role in ROLES:
             source = REQUIRED_EVIDENCE[role]
             absent = evidence.get("issues", {}).get(source, f"Missing {EVIDENCE_LABELS[source]}")
-            report, latency, error = verdicts.get(role, (None, None, "Information compliance hold" if blocked else absent))
-            route = self.get_route_assignment(identifier, role) if report else {}
-            summary.append({"agent": role, "verdict": "BUY" if report and report.decision == "APPROVE"
+            fallback_msg = skip_reason if skip_reason is not None else absent
+            report, latency, error = verdicts.get(role, (None, None, fallback_msg))
+            if report is not None:
+                if role == "News" and no_news_handled:
+                    spec_status = "NEUTRAL_PASS"
+                else:
+                    spec_status = "SUCCESS"
+            elif role in verdicts:
+                err_l = str(error or "").lower()
+                spec_status = "TIMEOUT" if ("timeout" in err_l or "timed out" in err_l) else "PROVIDER_ERROR"
+            elif skip_reason is not None:
+                spec_status = "SKIPPED"
+            else:
+                spec_status = "INSUFFICIENT_DATA"
+            route = self.get_route_assignment(identifier, role) if (report and spec_status != "NEUTRAL_PASS") else {}
+            summary.append({"agent": role, "symbol": symbol, "status": spec_status,
+                            "verdict": "BUY" if report and report.decision == "APPROVE"
                             else report.decision if report else "INCOMPLETE", "score": 0,
-                            "rationale": report.rationale if report else error, "source": ", ".join(report.evidence) if report else "Unavailable",
+                            "rationale": report.rationale if report else error,
+                            "source": ", ".join(report.evidence) if report else ("Prescreen" if spec_status == "SKIPPED" else "Unavailable"),
+                            "evidence_refs": list(report.evidence) if report else [],
                             "timestamp": utcnow(), "provider": route.get("provider"), "model": route.get("model"),
                             "attempts": route.get("attempts"), "provider_note": route.get("reason"),
                             "timing": {name: route[name] for name in ("queue_ms", "provider_roundtrip_ms", "parse_ms", "retry_ms") if name in route},
-                            "duration_ms": latency, "limitations": report.limitations if report else error,
+                            "duration_ms": latency, "latency_ms": latency,
+                            "limitations": report.limitations if report else error,
                             "objections": report.objections if report else [error]})
             if role == "Critical Review" and report is not None:
                 summary[-1]["objections_checked"] = list(getattr(report, "objections_checked", ()) or ())
