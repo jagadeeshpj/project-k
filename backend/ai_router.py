@@ -5,6 +5,7 @@ from collections import defaultdict
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from json import dumps
+import logging
 from random import uniform
 from time import monotonic, time
 from typing import Literal
@@ -19,6 +20,7 @@ from backend.research_state import activity_key
 # Default code order preserved for contract compatibility; runtime deployments demote Gemini via RouterSettings.priority
 # (groq first, gemini behind local/compatible). Reduced cross-provider diversity is documented as a limitation.
 PRIORITY = ("gemini", "groq", "openrouter", "ollama", "openai", "anthropic", "compatible")
+log = logging.getLogger(__name__)
 FREE_CLOUD = {"gemini", "groq", "openrouter"}
 COMPLEX = {"Fundamental Research", "Critical Review"}
 AGENTS = {"Momentum", "News", "Fundamental Research", "Quantitative", "Critical Review"}
@@ -452,7 +454,14 @@ class AIRouter:
                         check = external_validator if projected and external_validator else validator
                         result = check(raw)
                         parse_ms = round((monotonic() - parse_started) * 1000)
-                    except (ValidationError, ValueError, ProviderError):
+                    except (ValidationError, ValueError, ProviderError) as val_err:
+                        detail = type(val_err).__name__
+                        if isinstance(val_err, ValidationError):
+                            locs = [f"{'.'.join(str(p) for p in e.get('loc', ()))}:{e.get('type', '')}" for e in val_err.errors(include_url=False)[:4]]
+                            detail += "(" + ", ".join(locs) + ")"
+                        elif isinstance(val_err, ProviderError):
+                            detail += "(" + str(val_err)[:120] + ")"
+                        log.warning("AI output schema rejected: agent=%s provider=%s model=%s err=%s", agent, model.provider, model.model, detail)
                         raise ProviderError("Model output failed the required evidence or JSON schema", 422,
                                             scope="model", kind="invalid_schema") from None
             except (ProviderError, TimeoutError) as error:

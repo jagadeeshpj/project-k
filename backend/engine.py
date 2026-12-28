@@ -2,7 +2,7 @@
 
 import asyncio
 from collections import deque
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import json
 import logging
 import os
@@ -26,7 +26,7 @@ from backend.investor_gate import FlagReview, evaluate_gate, forced_override, lo
 from backend.investment import financial_series, ratio_values
 from backend.investor_analysis import earnings_view, investor_summary, ownership_view, red_flags, tag_news
 from backend.market_intelligence import collect, validate_candidate
-from backend.upstox import DEFAULT_TICK_SIZE, INDEX_KEYS, MarketError, load_settings, normalize_tick_size, round_to_tick
+from backend.upstox import DEFAULT_TICK_SIZE, INDEX_KEYS, MarketError, load_settings, market_day, normalize_tick_size, round_to_tick
 from backend.intelligence import (SUSPECT, canonical_symbol, claim_research, events as intelligence_events,
                                   held as intelligence_hold, preferences as intel_settings, public_url, research_evidence, set_hold)
 from backend.lifecycle import (IST, active_session, cached, checkpoint, claim, day_key, digest, enqueue, entry_cutoff, expire_claim, held_ai_calls, memories,
@@ -533,6 +533,10 @@ class Engine:
             prompt += " Cite only keys present under evidence. Use one brief sentence each for rationale and limitations."
 
             critical = role == "Critical Review"
+            req_fields = (
+                "decision, evidence, rationale, limitations, objections, flag_reviews, objections_checked, unresolved_risks"
+                if critical else "decision, evidence, rationale, limitations, objections"
+            )
             review_model, base = (CriticalReview, CRITICAL_REVIEW_SCHEMA) if critical else (Review, REVIEW_SCHEMA)
             flag_count = len((((evidence or {}).get("investor_analysis") or {}).get("red_flags")) or [])
 
@@ -599,6 +603,13 @@ class Engine:
                         raise ProviderError("Projected evidence is insufficient for approval")
                     return parsed
 
+                prompt_keys = sorted(projection["evidence"]) if projection else sorted(available)
+                prompt += (
+                    f" Allowed evidence values: {prompt_keys}. "
+                    f"Return ONLY these exact JSON keys ({req_fields}) with no extra keys and no markdown code fences. "
+                    "Keep rationale under 400 chars and limitations under 250 chars."
+                )
+
                 parsed, _ = await self.router.complete(store, role, prompt, bundle, validate, timeout=timeout,
                                                        preferred=f"{provider}/{preferred}" if preferred else None,
                                                        work=work, local_only=bool(reason), local_reason=reason,
@@ -610,6 +621,11 @@ class Engine:
             elif not local_inference(provider, config_for(store, provider)):
                 return None, round((monotonic() - started) * 1000), "Router required for cloud inference"
             else:
+                prompt += (
+                    f" Allowed evidence values: {sorted(available)}. "
+                    f"Return ONLY these exact JSON keys ({req_fields}) with no extra keys and no markdown code fences. "
+                    "Keep rationale under 400 chars and limitations under 250 chars."
+                )
                 async with asyncio.timeout(timeout):
                     options = {"session_id": session_id, "agent": role, "work": work} if session_id else {}
                     parsed = validate(await self.providers.complete(store, provider, prompt, bundle, 400, model, **options))
@@ -711,6 +727,23 @@ class Engine:
         now_epoch = time()
         if historical is None:
             complete = [bar for bar in bars if bar["time"] + 300 <= now_epoch][-40:] if isinstance(bars, list) else []
+            if 1 <= len(complete) < 8 and now_epoch - complete[-1]["time"] <= 900:
+                today = market_day()
+                try:
+                    prior_bars = await run_in_threadpool(
+                        self.market.candles, config, symbol, "5m",
+                        today - timedelta(days=7), today - timedelta(days=1), store=store,
+                    )
+                except Exception:
+                    prior_bars = []
+                if isinstance(prior_bars, list) and prior_bars:
+                    merged = {
+                        bar["time"]: bar for bar in prior_bars
+                        if isinstance(bar, dict) and bar.get("time", 0) + 300 <= now_epoch
+                    }
+                    for bar in complete:
+                        merged[bar["time"]] = bar
+                    complete = [merged[t] for t in sorted(merged)][-40:]
             if len(complete) >= 8 and now_epoch - complete[-1]["time"] <= 900:
                 closes = [bar["close"] for bar in complete]
                 returns = [current / previous - 1 for previous, current in zip(closes, closes[1:])]

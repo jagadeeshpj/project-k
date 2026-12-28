@@ -77,9 +77,22 @@ class SessionService:
                 if closes.keys() != venues:
                     raise ValueError("Official cash market timing is unavailable or closed")
                 close = min(closes.values())
-                symbol = next((name for name in settings.symbols if name in fresh), next(iter(fresh)))
-                bars = await run_in_threadpool(self.market.candles, config, symbol, "5m")
-                if not bars or now - bars[-1]["time"] > 900:
+                probe_symbols = (
+                    [name for name in settings.symbols if name in fresh][:5]
+                    if settings.symbols
+                    else [name for name, _ in sorted(fresh.items(), key=lambda kv: -(float(kv[1].get("volume") or 0)))[:5]]
+                )
+                symbol = None
+                bars = None
+                for cand in probe_symbols:
+                    try:
+                        cand_bars = await run_in_threadpool(self.market.candles, config, cand, "5m")
+                    except MarketError:
+                        continue
+                    if cand_bars and now - cand_bars[-1]["time"] <= 900:
+                        symbol, bars = cand, cand_bars
+                        break
+                if not symbol or not bars:
                     raise ValueError("Recent intraday history is unavailable")
                 key = await run_in_threadpool(self.market.symbol_key, config, symbol)
                 await run_in_threadpool(self.market.get, config, "/v2/news",

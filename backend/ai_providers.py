@@ -246,6 +246,18 @@ def load_rate_limits(store, now=None):
 MAX_EXTRA_KEYS = 10
 
 
+def _strip_json_fence(text: str) -> str:
+    """Remove outer ```json / ``` markdown code fences when a model wraps its JSON object."""
+    s = text.strip()
+    if s.startswith("```") and s.endswith("```"):
+        first_nl = s.find("\n")
+        if first_nl != -1:
+            inner = s[first_nl + 1 : -3].strip()
+            if inner:
+                return inner
+    return text
+
+
 VALID_KEY_TIERS = ("free", "paid")
 VALID_ROLE_SCOPES = ("any", "main_agent")
 MAIN_AGENT_ROLES = frozenset({"main brain", "main_brain", "main_agent", "buddy"})
@@ -904,12 +916,17 @@ class Providers:
             if name == "openai":
                 body["max_completion_tokens"] = body.pop("max_tokens")
             if json_mode:
-                groq_structured = name == "groq" and model in {"openai/gpt-oss-20b", "openai/gpt-oss-120b"}
-                if output_schema and (groq_structured or name == "compatible" and local_inference(name, config)):
+                groq_structured = name == "groq" and model in {"openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b"}
+                gemini_structured = name == "gemini" and model.startswith("gemini-3.")
+                if output_schema and (groq_structured or gemini_structured or name == "compatible" and local_inference(name, config)):
                     body["response_format"] = {"type": "json_schema", "json_schema": {
                         "name": "nexus_response", "strict": True, "schema": output_schema}}
                     if groq_structured:
                         body["reasoning_effort"] = "low"
+                        body["max_tokens"] = max(int(max_tokens), 560)
+                    elif gemini_structured:
+                        if "-lite" not in model:
+                            body["reasoning_effort"] = "low"
                         body["max_tokens"] = max(int(max_tokens), 560)
                 else:
                     body["response_format"] = {"type": "json_object"}
@@ -920,6 +937,8 @@ class Providers:
                         body["max_tokens"] = max(int(max_tokens), 560)
                     elif name == "gemini" and model.startswith("gemini-3.") and "-lite" in model:
                         body["max_tokens"] = max(int(max_tokens), 520)
+                    elif name == "openrouter":
+                        body["max_tokens"] = max(int(max_tokens), 560)
             path = "/chat/completions"
         options = {"native": True} if local_native else {}
         if request_id:
@@ -932,12 +951,12 @@ class Providers:
         try:
             data = await self.request(name, config, path, body, store=store, key_tier="free", role=agent, **options)
         except ProviderError as error:
-            used_groq_schema = (
-                name == "groq"
+            used_strict_schema = (
+                name in {"groq", "gemini"}
                 and isinstance(body.get("response_format"), dict)
                 and body["response_format"].get("type") == "json_schema"
             )
-            if used_groq_schema and error.kind == "invalid_schema":
+            if used_strict_schema and error.kind == "invalid_schema":
                 fallback_body = {**body, "response_format": {"type": "json_object"}}
                 try:
                     data = await self.request(name, config, path, fallback_body, store=store, key_tier="free", role=agent, **options)
@@ -985,6 +1004,8 @@ class Providers:
                         )
             if not isinstance(answer, str):
                 raise ValueError
+            if json_mode:
+                answer = _strip_json_fence(answer)
         except ProviderError:
             raise
         except (KeyError, ValueError, IndexError, TypeError, AttributeError):
