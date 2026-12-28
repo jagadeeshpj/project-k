@@ -73,6 +73,12 @@ from backend.nse_mcp import NseMcpClient, NseMcpError
 from backend.dq_gate import DQGate
 from backend.hop_timing import EventLoopLagMonitor, HopTimer
 from backend.recorder import MarketRecorder, available_codecs
+from backend.continuous_scheduler import PriorityReviewQueue, SchedulerSettings, load_scheduler_settings, save_scheduler_settings
+from backend.budget_pacing import SessionPacer
+from backend.rate_limit_buckets import RateLimitBucketStore
+from backend.review_dedupe import ReviewDedupeGate
+from backend.pre_ai_checks import PreAICheckTracker
+from backend.graceful_lifecycle import DrainController, StartupStateMachine
 
 
 def _env_flag(name: str, default: bool = False) -> bool:
@@ -117,6 +123,22 @@ ai_router = AIRouter(providers)
 discovery = MarketDiscovery(market)
 engine = Engine(market, providers, ai_router, discovery)
 engine.fast_path = fast_path
+drain_controller = DrainController()
+startup_machine = StartupStateMachine(cooloff_s=0 if os.environ.get("NEXUS_MARKET_MODE") == "fixture" else 180)
+priority_queue = PriorityReviewQueue(store)
+session_pacer = SessionPacer(store)
+rate_buckets = RateLimitBucketStore(store)
+dedupe_gate = ReviewDedupeGate()
+pre_ai_checker = PreAICheckTracker()
+engine.drain_controller = drain_controller
+engine.startup_machine = startup_machine
+engine.priority_queue = priority_queue
+engine.pacer = session_pacer
+engine.rate_buckets = rate_buckets
+engine.dedupe_gate = dedupe_gate
+engine.pre_ai_checker = pre_ai_checker
+if os.environ.get("NEXUS_MARKET_MODE") == "fixture":
+    startup_machine.advance(reconcile_ok=True, feeds_ok=True)
 fast_path.on_protection_trigger(lambda _sym, _alerts: engine.wake_protection())
 intelligence = IntelligenceWorker(market)
 sessions = SessionService(market, providers, ai_router)
@@ -962,3 +984,60 @@ def emergency_stop(body: StopRequest):
             cancel_rotations(store, conn, now, "Emergency stop activated")
         store.audit("emergency_stop", {"active": body.active}, conn, actor="user")
     return {"emergency_stop": body.active}
+
+
+@app.post("/api/system/drain")
+async def system_drain(request: Request, deadline_s: int = Query(90, ge=0, le=300), expected_return_s: int = Query(120, ge=10, le=3600)):
+    localhost_settings(request)
+    drain_controller.deadline_s = deadline_s
+    drain_controller.begin_drain(store, expected_return_s=expected_return_s)
+    # Wait up to deadline_s for in-flight reviews to finish cleanly before checkpointing remainder
+    in_flight = [j for j in list(engine.review_jobs) if not j.done()]
+    if in_flight and deadline_s > 0:
+        await asyncio.wait(in_flight, timeout=deadline_s)
+    result = drain_controller.finish_drain(
+        store,
+        queue=priority_queue,
+        pacer=session_pacer,
+        buckets=rate_buckets,
+        expected_return_s=expected_return_s,
+    )
+    return result
+
+
+@app.get("/api/system/lifecycle")
+def system_lifecycle(request: Request):
+    localhost_settings(request)
+    policy = active_session(store)
+    ai_cap = 0
+    if policy is not None:
+        try:
+            ai_cap = settings_of(policy).ai_calls
+        except Exception:
+            ai_cap = 0
+    return {
+        "drain": drain_controller.status(),
+        "startup": startup_machine.status(),
+        "queue": priority_queue.stats(),
+        "pacing": session_pacer.snapshot(ai_cap),
+        "rate_limits": rate_buckets.all_snapshots(),
+        "dedupe": dedupe_gate.stats(),
+        "pre_ai": pre_ai_checker.stats(),
+        "emergency_stop": store.setting("emergency_stop") == "true",
+    }
+
+
+@app.get("/api/scheduler/settings")
+def get_scheduler_settings(request: Request):
+    localhost_settings(request)
+    return load_scheduler_settings(store).model_dump()
+
+
+@app.put("/api/scheduler/settings")
+def put_scheduler_settings(body: SchedulerSettings, request: Request):
+    localhost_settings(request)
+    saved = save_scheduler_settings(store, body, actor="user")
+    priority_queue.reload_settings()
+    engine.max_concurrent_reviews = saved.max_concurrent_reviews
+    engine._review_sem = asyncio.Semaphore(saved.max_concurrent_reviews)
+    return saved.model_dump()

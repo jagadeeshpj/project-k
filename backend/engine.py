@@ -96,6 +96,13 @@ class EngineConfig(BaseModel):
     llm_enabled: bool = True  # Set False or NEXUS_LLM_ENABLED=false for zero-LLM deterministic fast path
     allow_cloud_public_news: bool = False  # Opt-in: send scrubbed public RSS/NSE/BSE headlines to cloud News LLM
     allow_no_news_neutral_pass: bool = False  # Opt-in: when 0 news in 72h & 0 open news risks & other 4 APPROVE, seal neutral-pass
+    # RC1 opt-in flags (ALL default OFF so existing trading/approval behaviour is unchanged)
+    continuous_queue_enabled: bool = False
+    budget_pacing_enabled: bool = False
+    rate_limit_buckets_enabled: bool = False
+    evidence_dedupe_enabled: bool = False
+    pre_ai_cheap_checks_enabled: bool = False
+    two_wave_review_enabled: bool = False
 
 
 class Review(BaseModel):
@@ -365,6 +372,14 @@ class Engine:
         from backend.split_key_router import SplitKeyRoleRouter
         self.split_key_router = SplitKeyRoleRouter()
         self._preadmission_gate_cache: dict = {}
+        # RC1 optional lifecycle/scheduler hooks (attached by app.py; gated by EngineConfig flags default OFF)
+        self.drain_controller = None
+        self.startup_machine = None
+        self.priority_queue = None
+        self.pacer = None
+        self.rate_buckets = None
+        self.dedupe_gate = None
+        self.pre_ai_checker = None
 
     def wake_protection(self) -> None:
         self.protection_wake_count += 1
@@ -496,11 +511,15 @@ class Engine:
             adm.get("limit") is not None and adm.get("used", 0) >= adm["limit"]
             or (adm.get("complete_reviews_remaining") is not None and adm["complete_reviews_remaining"] <= 0 and not adm.get("queued"))
         )
-        state = ("DEGRADED" if session and (self.error or self.market.connection != "CONNECTED" or stale) else
+        drain_state = self.drain_controller.state if self.drain_controller else "RUNNING"
+        startup_state = self.startup_machine.state if self.startup_machine else "READY"
+        state = (drain_state if drain_state in ("DRAINING", "DRAINED") else
+                 "DEGRADED" if session and (self.error or self.market.connection != "CONNECTED" or stale) else
                  "STOPPED" if not session else
                  "PAUSED" if config.scan_paused or session["state"] != "ACTIVE" or time() >= entry_cutoff(session) else
                  "CAP_REACHED" if cap_reached else "RUNNING")
         return {"settings": config.model_dump(), "state": state, "cap_reached": cap_reached,
+                "drain_state": drain_state, "startup_state": startup_state,
                 "last_scan": datetime.fromtimestamp(last_discovery, IST).isoformat() if last_discovery else self.last_scan,
                 "last_shortlist_pass": self.last_scan, "heartbeat": self.last_tick, "next_scan": self.next_scan,
                 "scheduler_heartbeat_age_seconds": round(monotonic() - self.scheduler_heartbeat, 1) if self.scheduler_heartbeat else None,
@@ -1606,8 +1625,19 @@ class Engine:
             try:
                 self.scheduler_heartbeat = monotonic()
                 config = engine_config(store)
+                if self.priority_queue is not None:
+                    live_sched = self.priority_queue.reload_settings()
+                    if live_sched.max_concurrent_reviews != self.max_concurrent_reviews:
+                        self.max_concurrent_reviews = live_sched.max_concurrent_reviews
+                        self._review_sem = asyncio.Semaphore(self.max_concurrent_reviews)
+                if config.rate_limit_buckets_enabled and self.rate_buckets is not None and self.router is not None:
+                    self.router.rate_buckets = self.rate_buckets
                 session = active_session(store)
                 allowed = session and session["state"] == "ACTIVE" and time() < entry_cutoff(session) and not config.scan_paused
+                if allowed and self.drain_controller is not None and not self.drain_controller.entries_allowed():
+                    allowed = False  # DRAINING/DRAINED: no new reviews/entries; protection keeps running
+                if allowed and self.startup_machine is not None and not self.startup_machine.entries_allowed():
+                    allowed = False  # STARTING/RECONCILING/FEED_WAIT/BLOCKED: entries stay blocked until READY
                 if allowed and store.setting("emergency_stop") == "true":
                     allowed = False  # Emergency Stop: no new autonomous entries (protective exits run elsewhere)
                 if allowed and self.evidence_paused(store):
@@ -1665,6 +1695,48 @@ class Engine:
                     # Shortlist Stage 5 hint: ordering only. Every filter above, capacity, cost, the 5 reviews and the
                     # investor gate still apply; this loop only runs inside an ACTIVE session with Emergency Stop off.
                     fresh.sort(key=lambda row: row["symbol"] not in hints)
+                    if config.evidence_dedupe_enabled and self.dedupe_gate is not None:
+                        deduped = []
+                        for row in fresh:
+                            ev_h = _digest([row["symbol"], row.get("price"), row.get("momentum_score"), row.get("market_regime")])[:16]
+                            ok_d, d_reason = self.dedupe_gate.should_review(row["symbol"], ev_h)
+                            if ok_d:
+                                deduped.append(row)
+                            else:
+                                record_drop(row["symbol"], d_reason or "DEDUPE_SKIP")
+                        fresh = deduped
+                    if config.pre_ai_cheap_checks_enabled and self.pre_ai_checker is not None:
+                        checked = []
+                        for row in fresh:
+                            strat_ok = bool(strategies.get(row.get("strategy", "intraday")) and strategies[row.get("strategy", "intraday")].authorized)
+                            ok_p, p_reason = self.pre_ai_checker.check(
+                                quote_fresh=row.get("source") == "LIVE",
+                                closed_5m_bars=int(row.get("completed_bars", 8)),
+                                has_cached_financials=bool(row.get("has_cached_financials", True)),
+                                strategy_authorized=strat_ok,
+                            )
+                            if ok_p:
+                                checked.append(row)
+                            else:
+                                record_drop(row["symbol"], p_reason or "PRE_AI_SKIP")
+                        fresh = checked
+                    if config.budget_pacing_enabled and self.pacer is not None:
+                        p_dec = self.pacer.evaluate(policy.ai_calls, calls_needed=REVIEW_REQUEST_SLOTS)
+                        if not p_dec.allowed:
+                            for row in fresh:
+                                record_drop(row["symbol"], p_dec.state)
+                            fresh = []
+                    if config.continuous_queue_enabled and self.priority_queue is not None:
+                        with store.connect() as conn:
+                            held_syms = {r[0] for r in conn.execute("SELECT symbol FROM managed_positions")}
+                        for row in fresh:
+                            self.priority_queue.enqueue(
+                                row["symbol"],
+                                horizon=row.get("strategy", "intraday"),
+                                is_held_position=row["symbol"] in held_syms,
+                                score=float(row.get("momentum_score") or 0.0),
+                                payload={"strategy": row.get("strategy", "intraday")},
+                            )
                     queued = sum(item["state"] == "DISCOVERED" for item in visits)
                     remaining = max(0, policy.ai_calls - calls - held)
                     capacity = max(0, min(config.shortlist, config.max_reviews_per_day - len(visits),

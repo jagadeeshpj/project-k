@@ -468,6 +468,13 @@ def engine_router(engine, providers, current_store, ai_router):
         suggestion = ("Register a free Gemini or Groq profile for permitted cloud evidence. Enable Ollama and register a local model for restricted evidence."
                       if not config.profiles else "Check the listed specialist routes in AI Router." if blocked else
                       "All specialists have a configured route. Each run still checks evidence and provider responses.")
+        unified_spend = {
+            "usd": round(float(spend_usd or 0.0), 4),
+            "paid_daily_inr": round(float(split_status.get("paid_daily_inr") or 0.0), 4),
+            "paid_monthly_inr": round(float(split_status.get("paid_monthly_inr") or 0.0), 4),
+            "paid_active": bool(split_status.get("paid_monthly_inr") or split_status.get("main_brain_tier") == "paid_tier_1"),
+            "paid_provider": "gemini_paid" if (split_status.get("paid_monthly_inr") or split_status.get("main_brain_tier") == "paid_tier_1") else None,
+        }
         payload = {"eligible_models": len(eligible), "registered_models": len(config.profiles),
                    "can_run_full_research": bool(eligible) and not blocked, "agents_blocked": blocked,
                    "suggestion": suggestion, "local_inference_available": local, "ollama_reachable": reachable,
@@ -475,6 +482,7 @@ def engine_router(engine, providers, current_store, ai_router):
                    "shared_key_warning": split_status["shared_key_warning"],
                    "split_key_routing": split_status,
                    "ai_spend_usd": spend_usd,
+                   "unified_spend": unified_spend,
                    "news_approvability": news_app}
         readiness_cache["key"] = cache_key
         readiness_cache["expires"] = now_m + READINESS_CACHE_TTL_SECONDS
@@ -624,6 +632,14 @@ def engine_router(engine, providers, current_store, ai_router):
         rc_misses = readiness_cache["misses"]
         from backend.split_key_router import SplitKeyRoleRouter
         split_status = SplitKeyRoleRouter().status(store, providers=providers)
+        spend_usd_val = _ai_spend_usd(store)
+        unified_spend = {
+            "usd": round(float(spend_usd_val or 0.0), 4),
+            "paid_daily_inr": round(float(split_status.get("paid_daily_inr") or 0.0), 4),
+            "paid_monthly_inr": round(float(split_status.get("paid_monthly_inr") or 0.0), 4),
+            "paid_active": bool(split_status.get("paid_monthly_inr") or split_status.get("main_brain_tier") == "paid_tier_1"),
+            "paid_provider": "gemini_paid" if (split_status.get("paid_monthly_inr") or split_status.get("main_brain_tier") == "paid_tier_1") else None,
+        }
         return {
             "total_decisions": total_decisions,
             "legacy_excluded_count": legacy_excluded_count,
@@ -631,7 +647,8 @@ def engine_router(engine, providers, current_store, ai_router):
             "all_five_completion_rate_pct": round(all_five_complete / max(1, total_decisions) * 100, 1),
             "complete_reviews_remaining_today": complete_reviews_rem,
             "wasted_calls_today": wasted_by_provider,
-            "ai_spend_usd": _ai_spend_usd(store),
+            "ai_spend_usd": spend_usd_val,
+            "unified_spend": unified_spend,
             "news_approvability": _news_approvability(store, policy),
             "split_key_routing": split_status,
             "v222_split_utc": v222_split,

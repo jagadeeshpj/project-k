@@ -493,6 +493,11 @@ async function refresh(force = false) {
     ["dash", "dashboard"], ["ws", "workstation/state"], ["events", "workstation/events"],
     ["disc", "discovery"], ["dec", "decisions"], ["opps", "opportunities?view=preliminary&limit=8"],
   ].map(([k, p]) => get(k, p)));
+  await Promise.all([
+    get("eng", "engine"),
+    get("ready", "ai-router/readiness"),
+    get("lc", "system/lifecycle"),
+  ]);
   if (!wsData?.research) await get("research", "research/sessions");
   if (!opps?.rows?.length) await get("scan", "scanner"); else last = { ...last, scan: null };
   paintAlertsBanner();
@@ -510,6 +515,30 @@ function paintAlertsBanner() {
   const msgs = [];
   if (last.dash?.emergency_stop) msgs.push("Emergency stop is ACTIVE — new paper BUY entries are paused.");
   if (last.ws?.evidence_pause) msgs.push("Evidence pause active — automated entries halted pending fresh data.");
+  const engState = last.eng?.state;
+  const drainState = last.lc?.drain?.state || last.eng?.drain_state;
+  if (drainState === "DRAINING" || drainState === "DRAINED") msgs.push(`System ${drainState} — new reviews and entries stopped; protection remains active.`);
+  else if (engState === "CAP_REACHED" || last.eng?.cap_reached) msgs.push("CAP_REACHED — daily review/AI-call budget reached.");
+  if (last.ready?.paid_budget_locked) msgs.push("BUDGET LOCKED — paid Gemini cap reached; falling back to free/deterministic.");
+  if (last.ready?.shared_key_warning) msgs.push("SHARED KEY WARNING — paid and free Gemini keys appear identical.");
+  const us = last.ready?.unified_spend;
+  if (ui.rcStatusStrip) {
+    const parts = [];
+    if (drainState === "DRAINING" || drainState === "DRAINED") parts.push(badge(drainState, "warn"));
+    if (engState === "CAP_REACHED" || last.eng?.cap_reached) parts.push(badge("CAP_REACHED", "warn"));
+    if (last.ready?.paid_budget_locked) parts.push(badge("BUDGET LOCKED", "warn"));
+    if (last.ready?.shared_key_warning) parts.push(badge("SHARED KEY WARNING", "neg"));
+    if (us) {
+      const inr = Number(us.paid_monthly_inr || 0);
+      const usd = Number(us.usd || 0);
+      const spendLabel = us.paid_active
+        ? `Spend: $${usd.toFixed(2)} USD + ₹${inr.toFixed(2)} INR (Paid Main Brain active)`
+        : `Spend: $${usd.toFixed(2)} USD (Free tier)`;
+      parts.push(h("span", { class: `home-telemetry-pill ${us.paid_active ? "warn" : "pos"}`, "data-testid": "home-unified-spend" }, spendLabel));
+    }
+    ui.rcStatusStrip.replaceChildren(...parts);
+    ui.rcStatusStrip.hidden = !parts.length;
+  }
   ui.alertBanner.hidden = !msgs.length;
   ui.alertBanner.textContent = msgs.join(" ");
 }
@@ -534,6 +563,7 @@ function build(root) {
     radarSrc: h("small", { class: "mission-note" }),
     updated: updatedTag(null, { label: "Updated", testid: "home-last-updated" }),
     alertBanner: h("div", { class: "home-alert-banner", role: "alert", hidden: true }),
+    rcStatusStrip: h("div", { class: "home-telemetry-grid", dataset: { testid: "home-rc-status-banner" }, hidden: true }),
     newsBox: h("div", { class: "news-box" }, stateMsg("loading", "Loading critical alerts & blockers...")),
     systemDetails: h("details", { id: "home-system-details", class: "home-system-details" },
       h("summary", {}, "System Details · Scanner telemetry, API/AI usage, freshness & diagnostics")),
@@ -554,6 +584,8 @@ function build(root) {
 
   root.replaceChildren(
     h("header", { class: "home-head" }, ui.actions, h("div", { class: "home-actions" }, ui.updated, monitorLink)),
+    ui.alertBanner,
+    ui.rcStatusStrip,
     ui.msg,
     ui.metrics,
     h("div", { class: "home-pipeline-bar" },
