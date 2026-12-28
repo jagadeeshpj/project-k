@@ -525,16 +525,19 @@ function paintAlertsBanner() {
   if (ui.rcStatusStrip) {
     const parts = [];
     if (drainState === "DRAINING" || drainState === "DRAINED") parts.push(badge(drainState, "warn"));
-    if (engState === "CAP_REACHED" || last.eng?.cap_reached) parts.push(badge("CAP_REACHED", "warn"));
     if (last.ready?.paid_budget_locked) parts.push(badge("BUDGET LOCKED", "warn"));
     if (last.ready?.shared_key_warning) parts.push(badge("SHARED KEY WARNING", "neg"));
     if (us) {
       const inr = Number(us.paid_monthly_inr || 0);
       const usd = Number(us.usd || 0);
+      const cap = Number(us.paid_monthly_cap_inr || 0);
+      const nearCap = Boolean(last.ready?.paid_budget_locked) || (cap > 0 && inr >= cap * 0.8);
       const spendLabel = us.paid_active
-        ? `Spend: $${usd.toFixed(2)} USD + ₹${inr.toFixed(2)} INR (Paid Main Brain active)`
+        ? (cap > 0
+            ? `Spend: $${usd.toFixed(2)} USD + ₹${inr.toFixed(2)} / ₹${cap.toFixed(0)} INR (Paid Main Brain)`
+            : `Spend: $${usd.toFixed(2)} USD + ₹${inr.toFixed(2)} INR (Paid Main Brain)`)
         : `Spend: $${usd.toFixed(2)} USD (Free tier)`;
-      parts.push(h("span", { class: `home-telemetry-pill ${us.paid_active ? "warn" : "pos"}`, "data-testid": "home-unified-spend" }, spendLabel));
+      parts.push(h("span", { class: `home-telemetry-pill ${nearCap ? "warn" : "pos"}`, "data-testid": "home-unified-spend" }, spendLabel));
     }
     ui.rcStatusStrip.replaceChildren(...parts);
     ui.rcStatusStrip.hidden = !parts.length;

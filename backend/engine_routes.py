@@ -472,6 +472,7 @@ def engine_router(engine, providers, current_store, ai_router):
             "usd": round(float(spend_usd or 0.0), 4),
             "paid_daily_inr": round(float(split_status.get("paid_daily_inr") or 0.0), 4),
             "paid_monthly_inr": round(float(split_status.get("paid_monthly_inr") or 0.0), 4),
+            "paid_monthly_cap_inr": round(float(split_status.get("paid_monthly_cap_inr") or 0.0), 2),
             "paid_active": bool(split_status.get("paid_monthly_inr") or split_status.get("main_brain_tier") == "paid_tier_1"),
             "paid_provider": "gemini_paid" if (split_status.get("paid_monthly_inr") or split_status.get("main_brain_tier") == "paid_tier_1") else None,
         }
@@ -637,6 +638,7 @@ def engine_router(engine, providers, current_store, ai_router):
             "usd": round(float(spend_usd_val or 0.0), 4),
             "paid_daily_inr": round(float(split_status.get("paid_daily_inr") or 0.0), 4),
             "paid_monthly_inr": round(float(split_status.get("paid_monthly_inr") or 0.0), 4),
+            "paid_monthly_cap_inr": round(float(split_status.get("paid_monthly_cap_inr") or 0.0), 2),
             "paid_active": bool(split_status.get("paid_monthly_inr") or split_status.get("main_brain_tier") == "paid_tier_1"),
             "paid_provider": "gemini_paid" if (split_status.get("paid_monthly_inr") or split_status.get("main_brain_tier") == "paid_tier_1") else None,
         }

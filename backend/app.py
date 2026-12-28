@@ -32,7 +32,7 @@ from backend.core import (FEE_RATE, INSTRUMENTS, PAPER_BUY_CAP, STARTING_CAPITAL
 from backend.terminal import INTERVALS, Preferences, candles, disk_status, preference_history, preferences, save_preferences, scanner_rows
 from backend.upstox import INDEX_KEYS, MarketError, MarketSettings, UpstoxMarket, load_settings
 from backend.upstox_routes import algo_data_router, localhost_settings, upstox_router
-from backend.engine import Engine
+from backend.engine import Engine, engine_config
 from backend.engine_routes import engine_router
 from backend.guardian_routes import guardian_router
 from backend.holdings import holdings_router
@@ -1021,11 +1021,42 @@ def system_lifecycle(request: Request):
             ai_cap = settings_of(policy).ai_calls
         except Exception:
             ai_cap = 0
+    pacing_enabled = engine_config(store).budget_pacing_enabled
+    if not pacing_enabled:
+        pacing = {
+            "allowed": True,
+            "state": "DISABLED",
+            "reason": "Budget pacing disabled",
+            "window": None,
+            "total_budget_calls": ai_cap,
+            "used_calls": 0,
+            "remaining_calls": ai_cap,
+            "held_reserve_calls": 0,
+            "afternoon_reserve_calls": 0,
+            "window_allowance": ai_cap,
+            "next_window_at": None,
+        }
+    elif ai_cap <= 0:
+        pacing = {
+            "allowed": True,
+            "state": "MONITOR",
+            "reason": "Monitor-only or idle session (0 AI calls configured)",
+            "window": None,
+            "total_budget_calls": 0,
+            "used_calls": 0,
+            "remaining_calls": 0,
+            "held_reserve_calls": 0,
+            "afternoon_reserve_calls": 0,
+            "window_allowance": 0,
+            "next_window_at": None,
+        }
+    else:
+        pacing = session_pacer.snapshot(ai_cap)
     return {
         "drain": drain_controller.status(),
         "startup": startup_machine.status(),
         "queue": priority_queue.stats(),
-        "pacing": session_pacer.snapshot(ai_cap),
+        "pacing": pacing,
         "rate_limits": rate_buckets.all_snapshots(),
         "dedupe": dedupe_gate.stats(),
         "pre_ai": pre_ai_checker.stats(),

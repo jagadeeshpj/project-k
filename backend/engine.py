@@ -509,8 +509,13 @@ class Engine:
         stale = self.scheduler_heartbeat is None or monotonic() - self.scheduler_heartbeat > 10
         adm = self.admission or {}
         cap_reached = bool(
-            adm.get("limit") is not None and adm.get("used", 0) >= adm["limit"]
-            or (adm.get("complete_reviews_remaining") is not None and adm["complete_reviews_remaining"] <= 0 and not adm.get("queued"))
+            (adm.get("limit") is not None and adm.get("used", 0) >= adm["limit"])
+            or (
+                (adm.get("ai_calls_limit") or 0) > 0
+                and adm.get("complete_reviews_remaining") is not None
+                and adm["complete_reviews_remaining"] <= 0
+                and not adm.get("queued")
+            )
         )
         drain_state = self.drain_controller.state if self.drain_controller else "RUNNING"
         startup_state = self.startup_machine.state if self.startup_machine else "READY"

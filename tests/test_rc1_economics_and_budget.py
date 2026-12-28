@@ -281,3 +281,63 @@ def test_end_to_end_queue_stale_revalidation_expiry_and_restart_recovery(tmp_pat
     with store.connect() as conn:
         cnt = conn.execute("SELECT COUNT(*) FROM shortlist_research WHERE symbol='RESTARTCO' AND fingerprint='fp-r1'").fetchone()[0]
     assert cnt == 1
+
+
+def test_monitor_mode_does_not_trigger_false_cap_reached(tmp_path):
+    from time import monotonic, time
+
+    store = Store(tmp_path / "mon_cap.db")
+    now = int(time())
+    with store.connect() as conn:
+        conn.execute(
+            """INSERT INTO trading_sessions(id,trading_day,state,started,ends,market_close,settings,opening)
+               VALUES('s-mon','2026-12-28','ACTIVE',?,?,?,?,'{}')""",
+            (now - 60, now + 3600, now + 3600, json.dumps({"mode": "monitor", "ai_calls": 0})),
+        )
+    market = _make_market(tmp_path)
+    market.lock = __import__("threading").RLock()
+    market.instruments = {}
+    market.quote_snapshot = lambda: ({}, 0)
+    eng = Engine(market, SimpleNamespace(key_count=lambda *_a, **_kw: 0), MagicMock(), discovery=None)
+    eng.scheduler_heartbeat = monotonic()
+
+    # Monitor session (ai_calls_limit=0) must NOT report false CAP_REACHED
+    eng.admission = {"used": 174, "limit": 250, "ai_calls_limit": 0, "complete_reviews_remaining": 0, "queued": 0}
+    snap_mon = eng.status(store)
+    assert snap_mon["cap_reached"] is False
+    assert snap_mon["state"] == "RUNNING"
+
+    # Paper session with positive ai_calls_limit and 0 remaining reviews MUST still report CAP_REACHED
+    eng.admission = {"used": 174, "limit": 250, "ai_calls_limit": 50, "complete_reviews_remaining": 0, "queued": 0}
+    snap_exhausted = eng.status(store)
+    assert snap_exhausted["cap_reached"] is True
+    assert snap_exhausted["state"] == "CAP_REACHED"
+
+    # Review limit hit (used >= limit) MUST report CAP_REACHED even if ai_calls_limit == 0
+    eng.admission = {"used": 250, "limit": 250, "ai_calls_limit": 0, "complete_reviews_remaining": 0, "queued": 0}
+    snap_limit = eng.status(store)
+    assert snap_limit["cap_reached"] is True
+    assert snap_limit["state"] == "CAP_REACHED"
+
+
+def test_system_lifecycle_pacing_disabled_not_cap_reached(tmp_path, monkeypatch):
+    import backend.app as app_mod
+    from starlette.requests import Request
+
+    orig_store = app_mod.store
+    iso_store = Store(tmp_path / "lc_iso.db")
+    monkeypatch.setattr(app_mod, "store", iso_store)
+    req = Request({
+        "type": "http",
+        "method": "GET",
+        "scheme": "http",
+        "server": ("127.0.0.1", 8001),
+        "path": "/api/system/lifecycle",
+        "headers": [(b"host", b"127.0.0.1:8001")],
+        "client": ("127.0.0.1", 12345),
+    })
+    res = app_mod.system_lifecycle(req)
+    assert res["pacing"]["state"] == "DISABLED"
+    assert res["pacing"]["allowed"] is True
+    monkeypatch.setattr(app_mod, "store", orig_store)
+
