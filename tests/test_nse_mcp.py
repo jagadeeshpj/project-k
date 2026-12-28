@@ -142,3 +142,65 @@ def test_nse_mcp_api_routes_and_fixture_mode_guard(tmp_path, monkeypatch):
     assert client.post("/api/nse-mcp/sync-fast-path?limit=5").json()["ingested"] == 1
     assert client.get("/api/hybrid/status").json()["nse_mcp"]["calls"] >= 1
     assert REAL_ORDERS_PERMITTED is False
+
+
+def test_ingest_uses_canonical_catalog_keys():
+    def _transport(_url, _body):
+        return _mcp_json({
+            "stocks": [
+                {"symbol": "INFY", "lastTradedPrice": 1083.5, "preClosePrice": 1106.0, "perChange": -2.03, "volume": 1000},
+            ]
+        })
+
+    fp = FastPathEngine()
+    client = NseMcpClient(transport_fn=_transport)
+    res = client.ingest_into_fast_path(fp, limit=5, catalog={"INFY": "NSE_EQ|INE009A01021"})
+    assert res["ingested"] == 1
+    assert "NSE_EQ|INE009A01021" in fp.states
+    assert "NSE_EQ|INFY" not in fp.states
+
+
+def test_sync_eod_bars_upserts_valid_ohlcv_and_skips_invalid(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "bars.sqlite"))
+    store.init()
+    with store.connect() as conn:
+        conn.execute(
+            "INSERT INTO discovery_catalog (instrument_key, symbol, exchange, eligible, active, first_seen, last_seen) VALUES (?,?,?,?,?,?,?)",
+            ("NSE_EQ|INE009A01021", "INFY", "NSE", 1, 1, "2026-12-01", "2026-12-24"),
+        )
+        conn.execute(
+            "INSERT INTO discovery_catalog (instrument_key, symbol, exchange, eligible, active, first_seen, last_seen) VALUES (?,?,?,?,?,?,?)",
+            ("NSE_EQ|INE000000001", "BAD", "NSE", 1, 1, "2026-12-01", "2026-12-24"),
+        )
+        conn.commit()
+
+    def _transport(url, body):
+        assert url == NSE_BHAVCOPY_URL
+        assert body["params"]["name"] == "get_bulk_quote"
+        return _mcp_json({
+            "count": 2,
+            "quotes": [
+                {"symbol": "INFY", "open": 1105.8, "high": 1109.5, "low": 1079.0, "close": 1083.5, "volume": 6044106, "date": "2026-12-24"},
+                {"symbol": "BAD", "open": 0, "high": 0, "low": 0, "close": 0, "volume": 0, "date": "2026-12-24"},
+            ],
+        })
+
+    client_obj = NseMcpClient(transport_fn=_transport)
+    out = client_obj.sync_eod_bars(store, limit=10)
+    assert out["source"] == "NSE_BHAVCOPY_EOD"
+    assert out["execution_authorized"] is False
+    assert out["symbols_checked"] == 2
+    assert out["updated_bars"] == 1
+    assert out["latest_date"] == "2026-12-24"
+    with store.connect() as conn:
+        rows = conn.execute("SELECT instrument_key, interval, trade_date, close, volume FROM candle_cache_bars").fetchall()
+    assert [tuple(r) for r in rows] == [("NSE_EQ|INE009A01021", "1d", "2026-12-24", 1083.5, 6044106)]
+
+    monkeypatch.setattr(server, "store", store)
+    monkeypatch.setattr(server, "nse_mcp", client_obj)
+    monkeypatch.setenv("NEXUS_MARKET_MODE", "fixture")
+    api = TestClient(server.app, base_url="http://localhost")
+    resp = api.post("/api/nse-mcp/sync-bars?limit=10")
+    assert resp.status_code == 200
+    assert resp.json()["updated_bars"] == 1
+    assert REAL_ORDERS_PERMITTED is False

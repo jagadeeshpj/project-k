@@ -42,7 +42,8 @@ def test_quotas_respect_totals():
 
 def test_overnight_workload_runs_stage1_without_broad_fetch():
     from backend.shortlist_config import _WORKLOAD
-    assert {"positions", "stage1", "stage3", "stage4"}.issubset(_WORKLOAD["overnight"])
+    assert {"positions", "stage1", "stage3"}.issubset(_WORKLOAD["overnight"])
+    assert "stage4" not in _WORKLOAD["overnight"]
     assert "broad_fetch" not in _WORKLOAD["overnight"]
 
 

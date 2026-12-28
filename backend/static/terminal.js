@@ -1309,7 +1309,11 @@ async function refreshUpstox(fill) {
     ["API latency p50 / p95", status.api_p50_ms == null ? "—" : `${status.api_p50_ms} / ${status.api_p95_ms} ms`],
     ["Last successful connection test", stampIst(status.last_test)],
     ["Last REST quote", status.last_rest_quote_at ? stampIst(status.last_rest_quote_at * 1000) : "—"],
-    ["Token status", status.token_status === "EXPIRING_SOON" ? `${tokenStatusLabel} (Upstox OAuth resets daily at 03:30 IST)` : tokenStatusLabel],
+    ["Token status", (status.auth_type === "oauth" && (status.token_status === "EXPIRING_SOON" || status.token_status === "EXPIRED"))
+      ? `${tokenStatusLabel} — Standard OAuth expires daily at 03:30 IST (Upstox rule). Reconnect now or switch to Analytics read-only token (valid up to 1 year, no 03:30 IST expiry).`
+      : status.token_status === "EXPIRING_SOON"
+        ? `${tokenStatusLabel} (Upstox OAuth resets daily at 03:30 IST)`
+        : tokenStatusLabel],
     ["Token issuance", status.created || (status.issued_at ? stampIst(status.issued_at * 1000) : "Unknown")],
     ["Token expiry", status.expires || (status.expires_at ? stampIst(status.expires_at * 1000) : "Unknown · Set expiry")],
     ["Market permissions", "Read-only GET + V3 feed"],

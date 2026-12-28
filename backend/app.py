@@ -211,6 +211,40 @@ async def supervise(name, worker, shutdown):
                 pass
 
 
+def nse_mcp_catalog() -> dict[str, str]:
+    try:
+        with store.connect() as conn:
+            return {
+                str(sym).strip().upper(): str(key)
+                for key, sym in conn.execute(
+                    "SELECT instrument_key, symbol FROM discovery_catalog WHERE exchange='NSE' AND active=1"
+                )
+                if sym
+            }
+    except Exception:
+        return {}
+
+
+async def nse_mcp_keepalive(_database, shutdown: asyncio.Event) -> None:
+    """Keep NSE MCP delayed snapshots warm whenever Upstox WebSocket is not CONNECTED."""
+    try:
+        await asyncio.wait_for(shutdown.wait(), timeout=5)
+        return
+    except TimeoutError:
+        pass
+    while not shutdown.is_set():
+        try:
+            if market.connection != "CONNECTED":
+                cat = await run_in_threadpool(nse_mcp_catalog)
+                await run_in_threadpool(nse_mcp.ingest_into_fast_path, fast_path, limit=500, catalog=cat)
+        except Exception:
+            pass
+        try:
+            await asyncio.wait_for(shutdown.wait(), timeout=300)
+        except TimeoutError:
+            pass
+
+
 @asynccontextmanager
 async def lifespan(_app):
     shutdown = asyncio.Event()
@@ -243,6 +277,7 @@ async def lifespan(_app):
             tasks.append(asyncio.create_task(research.worker(store, shutdown)))
             tasks.append(asyncio.create_task(research.reopen_worker(store, shutdown)))
             tasks.append(asyncio.create_task(ipo_worker(store, market, shutdown)))
+            tasks.append(asyncio.create_task(supervise("nse_mcp_keepalive", nse_mcp_keepalive, shutdown)))
         if shortlist_worker_allowed():
             tasks.append(asyncio.create_task(supervise("shortlist", shortlist.worker, shutdown)))
         if hop_timer is not None:
@@ -509,9 +544,21 @@ def nse_mcp_research(symbol: str, request: Request, months: int = Query(6, ge=1,
 def nse_mcp_sync_fast_path(request: Request, limit: int = Query(500, ge=1, le=2500)):
     localhost_settings(request)
     try:
-        return nse_mcp.ingest_into_fast_path(fast_path, limit=limit)
+        return nse_mcp.ingest_into_fast_path(fast_path, limit=limit, catalog=nse_mcp_catalog())
     except NseMcpError as exc:
         raise HTTPException(exc.status, str(exc)) from None
+
+
+@app.post("/api/nse-mcp/sync-bars")
+def nse_mcp_sync_bars(request: Request, limit: int = Query(250, ge=1, le=500)):
+    localhost_settings(request)
+    try:
+        result = nse_mcp.sync_eod_bars(store, limit=limit)
+    except NseMcpError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
+    if result.get("updated_bars", 0) > 0:
+        shortlist.wake("nse_mcp_eod_sync", force=True)
+    return result
 
 
 @app.get("/api/hybrid/status")

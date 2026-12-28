@@ -520,6 +520,7 @@ async function render(root, force = false) {
   const volChk = h("input", { type: "checkbox", checked: chartShowVol ? "" : null, onchange: (e) => { chartShowVol = e.target.checked; mountPriceChart(chartHost); } });
 
   const gateBox = h("div", { id: "rt-gate" });
+  const mcpRefBox = h("div", { id: "rt-nse-mcp-ref", class: "air-muted" });
   const tabBody = h("div", { class: "rt-view" }, stateMsg("loading", "Loading…"));
 
   const hero = symbol && SYMBOL_RE.test(symbol) ? h("div", { class: "air-hero" },
@@ -535,6 +536,7 @@ async function render(root, force = false) {
 
   root.replaceChildren(
     buildHeader(root, analysis, vInfo),
+    mcpRefBox,
     hero,
     tabs("ai-research", VIEWS, tab),
     symbol && SYMBOL_RE.test(symbol) ? panel(`${symbol} · ${VIEWS.find((v) => v[0] === tab)?.[1] ?? tab}`, tabBody) : "",
@@ -544,6 +546,28 @@ async function render(root, force = false) {
   if (!symbol || !SYMBOL_RE.test(symbol)) return;
   mountPriceChart(chartHost);
   mountGatePanel(gateBox, symbol).catch(() => {});
+  const pObj = analysis?.price;
+  const pSrc = pObj?.state === "ok" ? String(pObj.source || "") : "UNAVAILABLE";
+  if (!symbol.startsWith("BSE:") && (!pObj || pObj.state !== "ok" || /STALE|UNAVAILABLE/i.test(pSrc))) {
+    safeRead(`nse-mcp/quote/${encodeURIComponent(symbol)}`).then(({ data }) => {
+      const stk = data?.data?.stock;
+      if (!stk || !mcpRefBox.isConnected) return;
+      const ltp = Number(stk.lastTradedPrice);
+      const chg = Number(stk.perChange);
+      const h52 = Number(stk.fiftyTwoWeekHigh);
+      const l52 = Number(stk.fiftyTwoWeekLow);
+      if (!(ltp > 0)) return;
+      const bits = [
+        `NSE MCP (Delayed): ${fmtMoney(ltp)}`,
+        Number.isFinite(chg) ? `(${fmtPct(chg)})` : null,
+        (h52 > 0 && l52 > 0) ? `· 52W ${fmtMoney(l52)}–${fmtMoney(h52)}` : null,
+        stk.latestTimestamp ? `· ${stk.latestTimestamp} IST` : null,
+        "· Reference only — Upstox live feed required for BUY",
+      ].filter(Boolean);
+      mcpRefBox.replaceChildren(h("p", { class: "mission-note", "data-testid": "nse-mcp-delayed-ref" },
+        badge("NSE_MCP_DELAYED", "info"), " ", bits.join(" ")));
+    }).catch(() => {});
+  }
 
   try {
     if (tab === "technical") await tabTechnical(tabBody);

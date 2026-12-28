@@ -303,7 +303,10 @@ function paintMetrics() {
     tile("Today's P&L", pnl == null ? "—" : fmtMoney(pnl), pnl == null ? "Portfolio unavailable" : `Realized ${fmtMoney(realized)} · unrealized ${unreal == null ? "unavailable" : fmtMoney(unreal)}`, tone(pnl)),
     tile("Open positions", dash ? int(dash.positions.length) : "—", dash ? `Protection managed: ${int(ws?.protection?.managed)}` : "Portfolio unavailable"),
     tile("AI research status", aiLabel, `${int(agentsBusy)} specialists · ${int(jobs)} runs · ${int(todays)} decisions today`),
-    tile("Market/data status", mktLabel, ws?.connection ? `Feed ${pretty(ws.connection)}${sess?.ends && sessionLive() ? ` · ends ${clock(sess.ends)} IST` : ""}` : "Feed status unavailable"),
+    tile("Market/data status", mktLabel,
+      ws?.connection === "AUTH_FAILED"
+        ? "Upstox OAuth expired (03:30 IST) · switch to Analytics token"
+        : ws?.connection ? `Feed ${pretty(ws.connection)}${sess?.ends && sessionLive() ? ` · ends ${clock(sess.ends)} IST` : ""}` : "Feed status unavailable"),
   );
 }
 
@@ -725,6 +728,26 @@ async function paintResearchHealth() {
           ? `NSE MCP: ${nm.calls} calls · ${nm.cache_hits ?? 0} cached · p50=${nm.p50_ms ?? 0}ms`
           : "NSE MCP: ready";
         pills.push(h("span", { class: "home-telemetry-pill info", "data-testid": "home-nse-mcp-pill" }, nmTxt));
+        pills.push(h("button", {
+          type: "button",
+          class: "home-telemetry-pill",
+          "data-testid": "home-nse-mcp-sync",
+          onclick: async (e) => {
+            const b = e.currentTarget;
+            b.disabled = true;
+            b.textContent = "Syncing NSE MCP…";
+            try {
+              const r = await fetch("/api/nse-mcp/sync-fast-path?limit=500", { method: "POST" });
+              if (!r.ok) throw new Error(`HTTP ${r.status}`);
+              const j = await r.json();
+              b.textContent = `Synced ${j.ingested ?? 0} (Delayed)`;
+              setTimeout(() => paintResearchHealth(), 300);
+            } catch {
+              b.textContent = "Sync unavailable";
+              b.disabled = false;
+            }
+          },
+        }, "Sync NSE MCP"));
       }
       rows.push(h("div", { class: "home-telemetry-grid", "data-testid": "home-split-key-routing" }, ...pills));
     }

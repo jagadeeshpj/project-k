@@ -320,7 +320,13 @@ class NseMcpClient:
             "preliminary_review": preview,
         }
 
-    def ingest_into_fast_path(self, fast_path, *, limit: int = 500) -> dict[str, Any]:
+    def ingest_into_fast_path(
+        self,
+        fast_path,
+        *,
+        limit: int = 500,
+        catalog: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
         """Fetch NSE equities in ONE MCP call, load into FastPathEngine, and return instant screen."""
         from backend.fast_path import InstrumentState
 
@@ -339,7 +345,7 @@ class NseMcpClient:
             if not sym or ltp <= 0.0:
                 skipped += 1
                 continue
-            key = f"NSE_EQ|{sym}"
+            key = (catalog.get(sym) if catalog else None) or f"NSE_EQ|{sym}"
             st = fast_path.states.get(key)
             if st is None:
                 st = InstrumentState(instrument_key=key, symbol=sym, segment="NSE_EQ")
@@ -368,4 +374,94 @@ class NseMcpClient:
             "ingest_ms": ingest_ms,
             "screen_ms": screen["elapsed_ms"],
             "screen": screen,
+        }
+
+    def sync_eod_bars(self, store, *, limit: int = 250, batch_size: int = 50) -> dict[str, Any]:
+        """Refresh stale/missing NSE 1d bars in candle_cache_bars from free NSE MCP Bhavcopy EOD."""
+        from datetime import datetime, timedelta, timezone
+
+        ist = timezone(timedelta(hours=5, minutes=30))
+        cap = max(1, min(500, int(limit)))
+        step = max(1, min(50, int(batch_size)))
+        t0 = perf_counter()
+
+        with store.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT d.instrument_key, d.symbol, MAX(b.trade_date) AS last_date
+                FROM discovery_catalog d
+                LEFT JOIN candle_cache_bars b
+                  ON b.instrument_key = d.instrument_key AND b.interval = '1d'
+                WHERE d.exchange = 'NSE' AND d.eligible = 1 AND d.active = 1
+                GROUP BY d.instrument_key, d.symbol
+                ORDER BY (MAX(b.trade_date) IS NOT NULL) ASC, MAX(b.trade_date) ASC, d.symbol ASC
+                LIMIT ?
+                """,
+                (cap,),
+            ).fetchall()
+
+        targets = [(str(k), str(s).strip().upper()) for k, s, _ in rows if s]
+        key_by_sym = {sym: key for key, sym in targets}
+        updated_rows: list[tuple] = []
+        errors: list[str] = []
+        latest_date: str | None = None
+
+        for i in range(0, len(targets), step):
+            chunk_syms = [sym for _, sym in targets[i:i + step]]
+            try:
+                res = self.bulk_quote(chunk_syms)
+            except NseMcpError as exc:
+                errors.append(str(exc))
+                continue
+            quotes = ((res.get("data") or {}).get("quotes")) or []
+            for q in quotes:
+                if not isinstance(q, dict):
+                    continue
+                sym = str(q.get("symbol") or "").strip().upper()
+                key = key_by_sym.get(sym)
+                trade_date = str(q.get("date") or "").strip()
+                if not key or len(trade_date) != 10:
+                    continue
+                try:
+                    dt = datetime.fromisoformat(trade_date).replace(hour=15, minute=30, tzinfo=ist)
+                    o = float(q.get("open") or 0.0)
+                    h = float(q.get("high") or 0.0)
+                    low = float(q.get("low") or 0.0)
+                    c = float(q.get("close") or 0.0)
+                    v = int(float(q.get("volume") or 0))
+                except (ValueError, TypeError):
+                    continue
+                if o <= 0 or h <= 0 or low <= 0 or c <= 0 or h < low or v < 0:
+                    continue
+                updated_rows.append((key, "1d", int(dt.timestamp()), trade_date, o, h, low, c, v))
+                if latest_date is None or trade_date > latest_date:
+                    latest_date = trade_date
+
+        if updated_rows:
+            with store.connect() as conn:
+                conn.executemany(
+                    """
+                    INSERT INTO candle_cache_bars
+                        (instrument_key, interval, time, trade_date, open, high, low, close, volume)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(instrument_key, interval, time) DO UPDATE SET
+                        trade_date=excluded.trade_date,
+                        open=excluded.open,
+                        high=excluded.high,
+                        low=excluded.low,
+                        close=excluded.close,
+                        volume=excluded.volume
+                    """,
+                    updated_rows,
+                )
+                conn.commit()
+
+        return {
+            "source": "NSE_BHAVCOPY_EOD",
+            "execution_authorized": False,
+            "symbols_checked": len(targets),
+            "updated_bars": len(updated_rows),
+            "latest_date": latest_date,
+            "elapsed_ms": round((perf_counter() - t0) * 1000.0, 2),
+            "errors": errors,
         }
