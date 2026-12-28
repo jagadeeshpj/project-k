@@ -370,8 +370,11 @@ class AIRouter:
         session = active_session(store) if session_id else None
         policy = None
         key = activity_key(research_id, agent)
+        scoped_key = (work, agent) if work else key
         if not diagnostic:
             self.assignments.pop(key, None)
+            if work:
+                self.assignments.pop(scoped_key, None)
         if research_id:
             from backend.research_state import configuration, research_window
             with store.connect() as conn:
@@ -434,7 +437,7 @@ class AIRouter:
                         continue
                     attempted += 1
                     if not diagnostic:
-                        self.inflight[key] = {"provider": model.provider, "model": label(model.model), "started": time()}
+                        self.inflight[scoped_key] = {"provider": model.provider, "model": label(model.model), "started": time()}
                     if last_route and (session_id or research_id):
                         with store.connect() as conn:
                             publish(conn, "PROVIDER_SWITCHED", "providers", 1,
@@ -486,7 +489,7 @@ class AIRouter:
             finally:
                 self._active_by_provider[model.provider] = max(0, self._active_by_provider[model.provider] - 1)
                 if not diagnostic:
-                    self.inflight.pop(key, None)
+                    self.inflight.pop(scoped_key, None)
             elapsed = round((monotonic() - before) * 1000)
             reason = "Switched after: " + str(last_problem) if last_problem else "Highest-ranked eligible model"
             self.finish(store, request, model, "VALID", elapsed, reason=reason)
@@ -494,10 +497,13 @@ class AIRouter:
                          "reason": reason, "profile": model.tier, "queue_ms": queue_ms, "parse_ms": parse_ms,
                          "provider_roundtrip_ms": round((parse_started - provider_started) * 1000), "retry_ms": retry_ms}
             if not diagnostic:
+                self.assignments[scoped_key] = selection
                 self.assignments[key] = selection
             return result, selection
         if not diagnostic:
-            self.assignments.pop(key, None)
+            self.assignments.pop(scoped_key, None)
+            if not work:
+                self.assignments.pop(key, None)
         if session_id:
             with store.connect() as conn:
                 publish(conn, "AI_UNAVAILABLE", "providers", 2, "An analyst had no eligible provider. Entry approval stayed incomplete.",

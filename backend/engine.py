@@ -339,6 +339,8 @@ class Engine:
         self.review_jobs: set[asyncio.Task] = set()
         self._active_symbols: set[str] = set()
         self._symbol_locks: dict[str, asyncio.Lock] = {}
+        # Interim safe single-review mode: set NEXUS_MAX_CONCURRENT_REVIEWS=1 on older unpatched builds.
+        # With per-review state keying (_review_visible / _review_assignments / _active_by_review), concurrent reviews are isolated.
         self.max_concurrent_reviews = max(1, min(8, int(os.environ.get("NEXUS_MAX_CONCURRENT_REVIEWS", "4"))))
         self._review_sem = asyncio.Semaphore(self.max_concurrent_reviews)
         self.scheduler_wake = asyncio.Event()
@@ -352,6 +354,9 @@ class Engine:
         self.evidence_failures = 0
         self.news_warmup = None
         self.visible = {}
+        self._review_visible: dict[tuple[str, str], set[str]] = {}
+        self._review_assignments: dict[tuple[str, str], dict] = {}
+        self._active_by_review: dict[tuple[str, str], tuple[str, float]] = {}
         from backend.fast_path import VersionedEvidenceCache
         from backend.hybrid_v3 import MaterialChangeGate, synthesize_hybrid
         self.material_gate = MaterialChangeGate()
@@ -389,6 +394,38 @@ class Engine:
                 loop.call_soon_threadsafe(self.scheduler_wake.set)
         else:
             self.scheduler_wake.set()
+
+    def get_visible(self, review_id: str | None, role: str) -> set[str] | None:
+        if review_id:
+            found = self._review_visible.get((review_id, role))
+            if found is not None:
+                return set(found)
+            return None
+        found = self.visible.get(role)
+        return set(found) if found is not None else None
+
+    def get_route_assignment(self, review_id: str | None, role: str) -> dict:
+        if review_id:
+            found = self._review_assignments.get((review_id, role))
+            if found is not None:
+                return dict(found)
+            if self.router and (review_id, role) in self.router.assignments:
+                return dict(self.router.assignments[(review_id, role)])
+            return {}
+        return dict(self.router.assignments.get(role, {})) if self.router else {}
+
+    def clear_review_state(self, review_id: str | None) -> None:
+        if not review_id:
+            return
+        for store_map in (self._review_visible, self._review_assignments, self._active_by_review):
+            for k in [k for k in store_map if k[0] == review_id]:
+                store_map.pop(k, None)
+        if self.router and hasattr(self.router, "assignments"):
+            for k in [k for k in list(self.router.assignments) if isinstance(k, tuple) and k[0] == review_id]:
+                self.router.assignments.pop(k, None)
+        if self.router and hasattr(self.router, "inflight"):
+            for k in [k for k in list(self.router.inflight) if isinstance(k, tuple) and k[0] == review_id]:
+                self.router.inflight.pop(k, None)
 
     def main_brain_route(self, store=None):
         return self.split_key_router.select_route("MAIN_BRAIN", store)
@@ -474,6 +511,9 @@ class Engine:
     async def review(self, store, role, provider, evidence, timeout, model=None, session_id=None, work=None, research_id=None):
         started = monotonic()
         key = activity_key(research_id, role)
+        review_key = (work, role) if work else None
+        if review_key is not None:
+            self._active_by_review[review_key] = (evidence["symbol"], time())
         self.active[key] = evidence["symbol"]
         self.active_since[key] = time()
         try:
@@ -500,6 +540,8 @@ class Engine:
                         unresolved_risks=rep.get("unresolved_risks") or [],
                     )
                     self.visible[key] = set(ev_keys)
+                    if review_key is not None:
+                        self._review_visible[review_key] = set(ev_keys)
                 else:
                     parsed = Review(
                         decision=dec, evidence=ev_keys, rationale=rep.get("reason", "Deterministic check"),
@@ -576,9 +618,15 @@ class Engine:
                 if cached_hit is not None:
                     cached_parsed, cached_vis, cached_route = cached_hit.value
                     if critical and cached_vis is not None:
-                        self.visible[key] = set(cached_vis)
-                    if self.router and cached_route:
-                        self.router.assignments[role] = dict(cached_route)
+                        if review_key is not None:
+                            self._review_visible[review_key] = set(cached_vis)
+                        else:
+                            self.visible[key] = set(cached_vis)
+                    if cached_route:
+                        if review_key is not None:
+                            self._review_assignments[review_key] = dict(cached_route)
+                        if self.router:
+                            self.router.assignments[review_key or role] = dict(cached_route)
                     return cached_parsed, round((monotonic() - started) * 1000), None
 
             if self.router is not None:
@@ -674,7 +722,7 @@ class Engine:
                     "Keep rationale under 400 chars and limitations under 250 chars."
                 )
 
-                parsed, _ = await self.router.complete(store, role, prompt, bundle, validate, timeout=timeout,
+                parsed, route_sel = await self.router.complete(store, role, prompt, bundle, validate, timeout=timeout,
                                                        preferred=f"{provider}/{preferred}" if preferred else None,
                                                        work=work, local_only=bool(reason), local_reason=reason,
                                                        external=projection, external_validator=validate_projected if projection else None,
@@ -682,6 +730,8 @@ class Engine:
                                                        external_output_schema=review_schema(projection["evidence"], may_approve, base) if projection else None,
                                                        max_tokens=((420 if critical else 260) if session_id else 320) + (min(240, 60 * flag_count) if critical else 0),
                                                        **scope)
+                if review_key is not None and isinstance(route_sel, dict):
+                    self._review_assignments[review_key] = dict(route_sel)
             elif not local_inference(provider, config_for(store, provider)):
                 return None, round((monotonic() - started) * 1000), "Router required for cloud inference"
             else:
@@ -694,9 +744,12 @@ class Engine:
                     options = {"session_id": session_id, "agent": role, "work": work} if session_id else {}
                     parsed = validate(await self.providers.complete(store, provider, prompt, bundle, 400, model, **options))
             if critical:
-                self.visible[key] = set(seen["visible"])  # the evidence keys the model actually received
+                if review_key is not None:
+                    self._review_visible[review_key] = set(seen["visible"])
+                else:
+                    self.visible[key] = set(seen["visible"])  # the evidence keys the model actually received
             if ai_cache_key is not None:
-                route_meta = dict(self.router.assignments.get(role, {})) if self.router else None
+                route_meta = self.get_route_assignment(work, role) or None
                 self.hybrid_cache.put(
                     ai_cache_key,
                     (parsed, set(seen["visible"]) if critical else None, route_meta),
@@ -710,6 +763,8 @@ class Engine:
                 "Agent deadline elapsed" if isinstance(error, TimeoutError) else "Invalid structured agent response")
             return None, round((monotonic() - started) * 1000), message
         finally:
+            if review_key is not None:
+                self._active_by_review.pop(review_key, None)
             self.active.pop(key, None)
             self.active_since.pop(key, None)
 
@@ -993,6 +1048,8 @@ class Engine:
         try:
             return await self._evaluate_candidate_body(store, config, row, identifier, allow_entry=allow_entry, session_id=session_id)
         finally:
+            self.clear_review_state(identifier)
+            self.clear_review_state(identifier + ":clarification")
             self.active.pop("Main Brain", None)
             self.active_since.pop("Main Brain", None)
 
@@ -1055,7 +1112,7 @@ class Engine:
                                                          evidence, config.timeout, config.agent_models.get(role), session_id,
                                                          identifier) for role in ready_roles))
             verdicts = dict(zip(ready_roles, reports))
-        visible = self.visible.pop("Critical Review", None)
+        visible = self.get_visible(identifier, "Critical Review")
         downgraded = []
         if "News" in verdicts and verdicts["News"][0]:
             adjusted, downgraded = apply_news_policy({role: item[0] for role, item in verdicts.items()}, evidence["evidence"])
@@ -1120,7 +1177,7 @@ class Engine:
                 store, role, config.agent_providers.get(role, config.provider),
                 {**evidence, "contradictions": votes}, config.timeout, config.agent_models.get(role), session_id, identifier + ":clarification",
             )
-            clarification_visible = self.visible.pop("Critical Review", None)
+            clarification_visible = self.get_visible(identifier + ":clarification", "Critical Review")
             if clarification is not None:
                 rank = {"APPROVE": 0, "HOLD": 1, "REJECT": 2}
                 initial_entry = verdicts.get(role)
@@ -1179,7 +1236,7 @@ class Engine:
             source = REQUIRED_EVIDENCE[role]
             absent = evidence.get("issues", {}).get(source, f"Missing {EVIDENCE_LABELS[source]}")
             report, latency, error = verdicts.get(role, (None, None, "Information compliance hold" if blocked else absent))
-            route = self.router.assignments.get(role, {}) if report and self.router else {}
+            route = self.get_route_assignment(identifier, role) if report else {}
             summary.append({"agent": role, "verdict": "BUY" if report and report.decision == "APPROVE"
                             else report.decision if report else "INCOMPLETE", "score": 0,
                             "rationale": report.rationale if report else error, "source": ", ".join(report.evidence) if report else "Unavailable",
