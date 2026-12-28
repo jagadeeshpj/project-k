@@ -21,9 +21,12 @@ from backend.investor_gate import (
 from backend.lifecycle import IST, SessionSettings, active_session, authorize
 from backend.news_store import SCHEMA as NEWS_SCHEMA
 from backend.quant_features import (
+    compute_rvol_cum_tod,
     compute_volume_features,
+    estimate_intraday_cum_curve,
     load_5m_slot_history,
     load_closed_holidays,
+    load_session_calendar,
     smooth_regime_series,
 )
 
@@ -57,12 +60,9 @@ def _prior_weekdays(before: date, count: int) -> list[date]:
 def test_rvol_tod_exact_20_sessions_and_no_same_day_leak():
     today = date(2026, 12, 28)
     history = []
-    # 25 prior weekdays: oldest 5 have volume=9999 (must be excluded by 20-session cap),
-    # most recent 20 sessions have volume=100 at 10:15 IST and volume=5000 at all other regular slots.
     for idx, d in enumerate(_prior_weekdays(today, 25), start=1):
         vol = 100.0 if idx <= 20 else 9999.0
         history.extend(_full_session_bars(d, target_slot=(10, 15), target_vol=vol, other_vol=5000.0))
-    # Same-day and future-day bars must NEVER leak into the baseline.
     history.extend(_full_session_bars(today, target_slot=(10, 15), target_vol=88888.0, other_vol=88888.0))
     history.extend(_full_session_bars(today + timedelta(days=1), target_slot=(10, 15), target_vol=77777.0, other_vol=77777.0))
 
@@ -75,6 +75,7 @@ def test_rvol_tod_exact_20_sessions_and_no_same_day_leak():
     assert res["rvol_tod_skipped_sessions"] == 0
     assert res["rvol_tod_status"] == "OK"
     assert res["rvol_tod"] == 2.5
+    assert res["rvol_tod_median"] == 2.5
     assert res["volume_acceleration"] == 5.0
 
 
@@ -90,58 +91,110 @@ def test_rvol_tod_missing_below_10_sessions_and_accel_window():
     res = compute_volume_features(complete, history)
     assert res["rvol_tod_sessions"] == 9
     assert res["rvol_tod"] == "MISSING"
+    assert res["rvol_tod_median"] == "MISSING"
     assert res["rvol_tod_status"] == "INSUFFICIENT_SESSIONS"
     assert res["volume_acceleration"] == 1.8
 
-    # Fewer than 7 bars -> volume_acceleration is None
     short = compute_volume_features(complete[-6:], history)
     assert short["volume_acceleration"] is None
 
 
-def test_rvol_tod_skips_holidays_and_shortened_sessions():
+def test_rvol_tod_skips_calendar_holidays_shortened_and_zero_fills_missing_bar():
     today = date(2026, 12, 28)
     days = _prior_weekdays(today, 22)
     holiday_day = days[0]
     short_day = days[1]
-    full_days = days[2:]  # exactly 20 full prior sessions
+    full_days = days[2:]  # 20 full prior sessions
 
     history = []
-    # Explicit holiday with huge volume must be skipped
+    # Explicit closed holiday with huge volume -> skipped
     history.extend(_full_session_bars(holiday_day, target_slot=(10, 15), target_vol=99999.0))
-    # Shortened session (e.g. Muhurat, only 12 regular bars) with huge volume must be skipped
+    # Calendar-declared shortened session (e.g. Muhurat) -> skipped
     history.extend(_full_session_bars(short_day, target_slot=(10, 15), target_vol=88888.0, bars_count=12))
-    # 20 full sessions with volume=100 at 10:15 IST + post-close 15:30 bar (ignored)
-    for d in full_days:
-        history.extend(_full_session_bars(d, target_slot=(10, 15), target_vol=100.0))
-        history.append({"time": _ts(d, 15, 30), "volume": 77777.0})
+    # 19 full sessions with volume=100 at 10:15 IST, plus 1 full session missing ONLY the 10:15 bar
+    # Missing bar in a known full session MUST be treated as 0.0 (mean = 19*100/20 = 95.0, median = 100.0)!
+    for idx, d in enumerate(full_days):
+        bars = _full_session_bars(d, target_slot=(10, 15), target_vol=100.0)
+        if idx == 0:
+            bars = [b for b in bars if (datetime.fromtimestamp(b["time"], IST).hour, datetime.fromtimestamp(b["time"], IST).minute) != (10, 15)]
+        history.extend(bars)
+        history.append({"time": _ts(d, 15, 30), "volume": 77777.0})  # post-close ignored
 
     complete = [
         {"time": _ts(today, 9, 45) + i * 300, "volume": 100.0} for i in range(6)
-    ] + [{"time": _ts(today, 10, 15), "volume": 200.0}]
+    ] + [{"time": _ts(today, 10, 15), "volume": 190.0}]
 
-    res = compute_volume_features(complete, history, holidays={holiday_day})
+    res = compute_volume_features(complete, history, holidays={holiday_day}, shortened_sessions={short_day})
     assert res["rvol_tod_sessions"] == 20
-    assert res["rvol_tod_skipped_sessions"] >= 2
-    assert res["rvol_tod_status"] == "OK"
-    assert res["rvol_tod"] == 2.0
+    assert res["rvol_tod_skipped_sessions"] == 2
+    assert res["rvol_tod"] == round(190.0 / 95.0, 3)  # 2.0 exact because missing bar zero-filled
+    assert res["rvol_tod_median"] == round(190.0 / 100.0, 3)  # 1.9 exact
 
 
-def test_load_closed_holidays_from_research_cache(tmp_path):
+def test_rvol_tod_median_and_capping():
+    today = date(2026, 12, 28)
+    history = []
+    # 19 sessions at volume=100, 1 extreme spike at volume=10000 -> mean=595, median=100
+    for idx, d in enumerate(_prior_weekdays(today, 20)):
+        vol = 10000.0 if idx == 0 else 100.0
+        history.extend(_full_session_bars(d, target_slot=(10, 15), target_vol=vol))
+    complete = [{"time": _ts(today, 10, 15), "volume": 1500.0}]
+    res = compute_volume_features(complete, history, ratio_cap=10.0)
+    assert res["rvol_tod"] == round(1500.0 / 595.0, 3)
+    assert res["rvol_tod_median"] == 15.0
+    assert res["rvol_tod_median_capped"] == 10.0
+    assert res["rvol_tod_capped"] == res["rvol_tod"]
+
+
+def test_load_session_calendar_detects_closed_and_shortened(tmp_path):
     store = Store(tmp_path / "cal.sqlite")
     cal = [
         {"date": "2026-12-25", "closed_exchanges": ["NSE", "BSE"], "open_exchanges": []},
-        {"date": "2026-11-08", "closed_exchanges": ["NSE"], "open_exchanges": [{"exchange": "NSE"}]},  # Muhurat special open
-        {"date": "2026-10-02", "closed_exchanges": ["BSE"], "open_exchanges": []},  # BSE-only closed
+        {
+            "date": "2026-11-08",
+            "holiday_type": "SPECIAL_TIMING",
+            "closed_exchanges": [],
+            "open_exchanges": [{"exchange": "NSE", "start_time": _ts(date(2026, 11, 8), 18, 15) * 1000, "end_time": _ts(date(2026, 11, 8), 19, 25) * 1000}],
+        },
+        {
+            "date": "2026-02-01",
+            "holiday_type": "SPECIAL_TIMING",
+            "closed_exchanges": [],
+            "open_exchanges": [{"exchange": "NSE", "start_time": _ts(date(2026, 2, 1), 9, 15) * 1000, "end_time": _ts(date(2026, 2, 1), 15, 30) * 1000}],
+        },
+        {"date": "2026-10-02", "closed_exchanges": ["BSE"], "open_exchanges": []},
     ]
     with store.connect() as conn:
         conn.execute(
             "INSERT OR REPLACE INTO research_cache(key,expires,body) VALUES(?,?,?)",
             ("upstox-cash-calendar:2026", int(time()) + 3600, json.dumps(cal)),
         )
-    nse_closed = load_closed_holidays(store, {2026}, "NSE")
-    bse_closed = load_closed_holidays(store, {2026}, "BSE")
+    nse_closed, nse_short = load_session_calendar(store, {2026}, "NSE")
+    bse_closed, bse_short = load_session_calendar(store, {2026}, "BSE")
     assert nse_closed == {date(2026, 12, 25)}
+    assert nse_short == {date(2026, 11, 8)}  # 70-min Muhurat flagged; 375-min Budget Day NOT flagged
     assert bse_closed == {date(2026, 12, 25), date(2026, 10, 2)}
+    assert bse_short == set()
+    assert load_closed_holidays(store, {2026}, "NSE") == {date(2026, 12, 25)}
+
+
+def test_rvol_cum_tod_curve_and_adv_floor():
+    today = date(2026, 12, 28)
+    sym_days = {"SYM1": {}}
+    for d in _prior_weekdays(today, 5):
+        sym_days["SYM1"][d] = _full_session_bars(d, target_slot=(9, 15), target_vol=1000.0, other_vol=100.0)
+    curve = estimate_intraday_cum_curve(sym_days, min_sessions_per_symbol=5)
+    assert len(curve) == 75
+    assert 0.0 < curve[(9, 15)]["median"] < curve[(12, 0)]["median"] < curve[(15, 25)]["median"] == 1.0
+
+    day_bars = [{"time": _ts(today, 9, 15), "volume": 20000.0}]
+    ok = compute_rvol_cum_tod(day_bars, adv20_shares=100_000.0, cum_curve=curve, min_adv_shares=50_000.0)
+    assert ok["rvol_cum_tod_status"] == "OK"
+    assert ok["rvol_cum_tod"] == round(20000.0 / (100_000.0 * curve[(9, 15)]["median"]), 3)
+
+    low = compute_rvol_cum_tod(day_bars, adv20_shares=10_000.0, cum_curve=curve, min_adv_shares=50_000.0)
+    assert low["rvol_cum_tod"] == "MISSING"
+    assert low["rvol_cum_tod_status"] == "LOW_ADV"
 
 
 def test_load_5m_slot_history_read_only(tmp_path):
@@ -298,7 +351,7 @@ def test_preadmission_gate_check_skips_stale_and_insufficient_and_invalidates(tm
 
 def test_broad_decline_floor_unchanged_and_instrumented(tmp_path):
     store = Store(tmp_path / "bd.sqlite")
-    now = int(datetime(2026, 12, 28, 10, 0, tzinfo=IST).timestamp())
+    now = int(time())
     save_engine(store, EngineConfig(running=True, mode="paper", minimum_score=70, shortlist=3, cooldown=300, max_reviews_per_day=10))
     authorize(store, SessionSettings(mode="paper", duration="60", capital_rupees=10000, max_daily_loss_rupees=500), now + 3600, now=now)
 

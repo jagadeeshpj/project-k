@@ -1,23 +1,26 @@
-"""Additive quantitative features: time-of-day RVOL, volume acceleration, and regime smoothing.
+"""Additive quantitative features: calendar-aware RVOL, cumulative TOD RVOL, and regime smoothing.
 
 Read-only, zero REST calls, and never mutates existing scoring weights or gates.
 """
 
 from __future__ import annotations
 
-from collections import deque
-from datetime import date, datetime, timedelta
+from collections import defaultdict, deque
+from datetime import date, datetime
 import json
 import math
 import sqlite3
-from statistics import fmean
-from typing import Iterable, Sequence
+from statistics import fmean, median, pstdev
+from typing import Iterable, Mapping, Sequence
 
 from backend.lifecycle import IST
 
-REGULAR_START_MINUTE = 9 * 60 + 15  # 09:15 IST
-REGULAR_END_MINUTE = 15 * 60 + 25   # 15:25 IST (last regular 5m bar of 75-bar session)
-DEFAULT_MIN_BARS_PER_SESSION = 60   # skips shortened/Muhurat/truncated sessions
+REGULAR_START_MINUTE = 9 * 60 + 15   # 09:15 IST
+REGULAR_END_MINUTE = 15 * 60 + 25    # 15:25 IST (last regular 5m bar of 75-bar session)
+FULL_SESSION_MIN_MINUTES = 360.0     # standard NSE/BSE session is 375 min (09:15-15:30)
+REGULAR_5M_SLOTS: tuple[tuple[int, int], ...] = tuple(
+    (m // 60, m % 60) for m in range(REGULAR_START_MINUTE, REGULAR_END_MINUTE + 1, 5)
+)
 
 
 def _finite_nonneg(value) -> float | None:
@@ -27,9 +30,9 @@ def _finite_nonneg(value) -> float | None:
     return f if math.isfinite(f) and f >= 0.0 else None
 
 
-def _normalize_holidays(holidays: Iterable[date | str] | None) -> set[date]:
+def _normalize_dates(items: Iterable[date | str] | None) -> set[date]:
     out: set[date] = set()
-    for item in holidays or ():
+    for item in items or ():
         if isinstance(item, date) and not isinstance(item, datetime):
             out.add(item)
         elif isinstance(item, str):
@@ -40,15 +43,28 @@ def _normalize_holidays(holidays: Iterable[date | str] | None) -> set[date]:
     return out
 
 
-def load_closed_holidays(store, years: Iterable[int], exchange: str = "NSE") -> set[date]:
-    """Read-only lookup of closed exchange holidays from cached Upstox calendars."""
+def _cap_ratio(value: float | str, cap: float | None) -> float | str:
+    if cap is None or not isinstance(value, (int, float)):
+        return value
+    return round(min(float(value), float(cap)), 3)
+
+
+def load_session_calendar(
+    store, years: Iterable[int], exchange: str = "NSE"
+) -> tuple[set[date], set[date]]:
+    """Read-only lookup of `(closed_holidays, shortened_sessions)` from cached Upstox calendars.
+
+    Shortened sessions are identified strictly from exchange-calendar `open_exchanges`
+    `(end_time - start_time)` timings (< `FULL_SESSION_MIN_MINUTES`), never from bar counts.
+    """
     ex = str(exchange or "NSE").upper()
     if ex not in {"NSE", "BSE"}:
         ex = "NSE"
     closed_days: set[date] = set()
+    shortened_days: set[date] = set()
     unique_years = sorted({int(y) for y in years if isinstance(y, int)})
     if not unique_years:
-        return closed_days
+        return closed_days, shortened_days
     try:
         with store.connect() as conn:
             for year in unique_years:
@@ -58,7 +74,7 @@ def load_closed_holidays(store, years: Iterable[int], exchange: str = "NSE") -> 
                         (f"upstox-cash-calendar:{year}",),
                     ).fetchone()
                 except sqlite3.OperationalError:
-                    return set()
+                    return set(), set()
                 if not row or not row[0]:
                     continue
                 try:
@@ -75,16 +91,34 @@ def load_closed_holidays(store, years: Iterable[int], exchange: str = "NSE") -> 
                     except (KeyError, ValueError, TypeError):
                         continue
                     closed_ex = item.get("closed_exchanges") or ()
-                    open_ex = {
-                        rec.get("exchange")
+                    open_map = {
+                        rec.get("exchange"): rec
                         for rec in (item.get("open_exchanges") or ())
                         if isinstance(rec, dict)
                     }
-                    if ex in closed_ex and ex not in open_ex:
+                    if ex in open_map:
+                        rec = open_map[ex]
+                        st, et = rec.get("start_time"), rec.get("end_time")
+                        if (
+                            isinstance(st, (int, float))
+                            and not isinstance(st, bool)
+                            and isinstance(et, (int, float))
+                            and not isinstance(et, bool)
+                            and et > st
+                        ):
+                            duration_min = (float(et) - float(st)) / 60_000.0
+                            if duration_min < FULL_SESSION_MIN_MINUTES:
+                                shortened_days.add(day)
+                    elif ex in closed_ex:
                         closed_days.add(day)
     except sqlite3.OperationalError:
-        return set()
-    return closed_days
+        return set(), set()
+    return closed_days, shortened_days
+
+
+def load_closed_holidays(store, years: Iterable[int], exchange: str = "NSE") -> set[date]:
+    """Backwards-compatible wrapper returning closed exchange holidays only."""
+    return load_session_calendar(store, years, exchange)[0]
 
 
 def compute_volume_features(
@@ -96,28 +130,27 @@ def compute_volume_features(
     min_sessions: int = 10,
     accel_window: int = 6,
     holidays: Iterable[date | str] | None = None,
-    min_bars_per_session: int = DEFAULT_MIN_BARS_PER_SESSION,
+    shortened_sessions: Iterable[date | str] | None = None,
     regular_session_only: bool = True,
+    ratio_cap: float | None = None,
 ) -> dict:
-    """Compute additive `rvol_tod` and `volume_acceleration` from completed 5m bars.
+    """Compute additive `rvol_tod` (mean & median baselines) and `volume_acceleration`.
 
-    - `rvol_tod`: last completed bar volume divided by the mean volume of the
-      exact same local 5-minute `(hour, minute)` clock slot across the previous
-      `max_sessions` usable full trading sessions strictly earlier than the
-      target bar's date. Weekends, closed exchange holidays, post-close bars,
-      and shortened/incomplete sessions (< `min_bars_per_session` regular bars)
-      are skipped. Returns `"MISSING"` when fewer than `min_sessions` usable
-      prior sessions exist or the baseline is zero.
-    - `volume_acceleration`: last completed bar volume divided by the mean of
-      the trailing `accel_window` completed bars strictly before it. Returns
-      `None` when fewer than `accel_window + 1` completed bars exist or the
-      trailing mean is zero.
+    - Uses **exchange-calendar** `holidays` and `shortened_sessions` only; never infers
+      shortened sessions from bar counts.
+    - A missing 5-minute bar in a known full prior trading session is treated as `0.0` volume.
+    - Computes both `rvol_tod` (mean baseline) and `rvol_tod_median` (median baseline) across
+      the most recent `max_sessions` usable full prior sessions strictly before `target_date`.
+    - Returns `"MISSING"` when fewer than `min_sessions` usable prior sessions exist or the
+      corresponding baseline is zero.
     """
-    out = {
+    out: dict = {
         "rvol_tod": "MISSING",
+        "rvol_tod_median": "MISSING",
         "rvol_tod_sessions": 0,
         "rvol_tod_skipped_sessions": 0,
         "rvol_tod_status": "INSUFFICIENT_BARS",
+        "rvol_tod_median_status": "INSUFFICIENT_BARS",
         "volume_acceleration": None,
     }
     if not complete:
@@ -128,19 +161,22 @@ def compute_volume_features(
     target_vol = _finite_nonneg(target.get("volume"))
     if isinstance(target_ts, bool) or not isinstance(target_ts, (int, float)) or not math.isfinite(target_ts):
         out["rvol_tod_status"] = "INVALID_TIMESTAMP"
+        out["rvol_tod_median_status"] = "INVALID_TIMESTAMP"
         return out
     if target_vol is None:
         out["rvol_tod_status"] = "INVALID_VOLUME"
+        out["rvol_tod_median_status"] = "INVALID_VOLUME"
         return out
 
     target_dt = datetime.fromtimestamp(float(target_ts), tz)
     target_date = target_dt.date()
     target_slot = (target_dt.hour, target_dt.minute)
-    holiday_dates = _normalize_holidays(holidays)
+    holiday_dates = _normalize_dates(holidays)
+    shortened_dates = _normalize_dates(shortened_sessions)
 
     # Strict no-same-day / no-future-session leak: keep only b_date < target_date.
-    # Also track distinct regular-session 5m slots per prior date to skip shortened sessions.
-    day_regular_slots: dict[date, set[tuple[int, int]]] = {}
+    # Every known full prior weekday session present in history_bars counts; missing target_slot => 0.0.
+    full_prior_dates: set[date] = set()
     day_target_vol: dict[date, float] = {}
     skipped_dates: set[date] = set()
 
@@ -155,45 +191,47 @@ def compute_volume_features(
         b_date = dt.date()
         if b_date >= target_date:
             continue
-        if dt.weekday() >= 5 or b_date in holiday_dates:
+        if dt.weekday() >= 5 or b_date in holiday_dates or b_date in shortened_dates:
             skipped_dates.add(b_date)
             continue
         hm = dt.hour * 60 + dt.minute
         slot = (dt.hour, dt.minute)
         if regular_session_only and not (REGULAR_START_MINUTE <= hm <= REGULAR_END_MINUTE):
             continue
-        day_regular_slots.setdefault(b_date, set()).add(slot)
+        full_prior_dates.add(b_date)
         if slot == target_slot:
             day_target_vol[b_date] = vol
 
-    usable_dates: list[date] = []
-    for b_date in sorted(day_target_vol.keys(), reverse=True):
-        if min_bars_per_session > 0 and len(day_regular_slots.get(b_date, ())) < min_bars_per_session:
-            skipped_dates.add(b_date)
-            continue
-        usable_dates.append(b_date)
-
-    # Also count any prior weekday/non-holiday session present in history_bars that failed min_bars_per_session
-    if min_bars_per_session > 0:
-        for b_date, slots in day_regular_slots.items():
-            if len(slots) < min_bars_per_session:
-                skipped_dates.add(b_date)
-
     out["rvol_tod_skipped_sessions"] = len(skipped_dates)
-    prior_dates = usable_dates[:max_sessions]
-    slot_vols = [day_target_vol[d] for d in prior_dates]
+    prior_dates = sorted(full_prior_dates, reverse=True)[:max_sessions]
+    slot_vols = [day_target_vol.get(d, 0.0) for d in prior_dates]
     out["rvol_tod_sessions"] = len(slot_vols)
+
     if len(slot_vols) < min_sessions:
         out["rvol_tod"] = "MISSING"
+        out["rvol_tod_median"] = "MISSING"
         out["rvol_tod_status"] = "INSUFFICIENT_SESSIONS"
+        out["rvol_tod_median_status"] = "INSUFFICIENT_SESSIONS"
     else:
-        baseline = fmean(slot_vols)
-        if baseline > 0.0:
-            out["rvol_tod"] = round(target_vol / baseline, 3)
+        mean_base = fmean(slot_vols)
+        if mean_base > 0.0:
+            out["rvol_tod"] = round(target_vol / mean_base, 3)
             out["rvol_tod_status"] = "OK"
         else:
             out["rvol_tod"] = "MISSING"
             out["rvol_tod_status"] = "ZERO_BASELINE"
+
+        med_base = median(slot_vols)
+        if med_base > 0.0:
+            out["rvol_tod_median"] = round(target_vol / med_base, 3)
+            out["rvol_tod_median_status"] = "OK"
+        else:
+            out["rvol_tod_median"] = "MISSING"
+            out["rvol_tod_median_status"] = "ZERO_MEDIAN_BASELINE"
+
+    if ratio_cap is not None and ratio_cap > 0:
+        out["rvol_tod_capped"] = _cap_ratio(out["rvol_tod"], ratio_cap)
+        out["rvol_tod_median_capped"] = _cap_ratio(out["rvol_tod_median"], ratio_cap)
 
     if accel_window > 0 and len(complete) >= accel_window + 1:
         trailing = [_finite_nonneg(b.get("volume")) for b in complete[-(accel_window + 1):-1]]
@@ -202,6 +240,220 @@ def compute_volume_features(
             if trailing_mean > 0.0:
                 out["volume_acceleration"] = round(target_vol / trailing_mean, 3)
 
+    return out
+
+
+def load_adv20(
+    store,
+    instrument_key: str,
+    *,
+    before_date: date | str | None = None,
+    window: int = 20,
+    min_sessions: int = 10,
+) -> tuple[float | None, float | None, int]:
+    """Read-only ADV20 lookup from `candle_cache_bars` (`interval='1d'`, strictly `< before_date`).
+
+    Returns `(adv20_shares, adv20_turnover_inr, n_sessions)`.
+    """
+    if not instrument_key or window <= 0:
+        return None, None, 0
+    before_iso = (
+        before_date.isoformat()
+        if isinstance(before_date, date)
+        else (str(before_date)[:10] if before_date else None)
+    )
+    try:
+        with store.connect() as conn:
+            if before_iso:
+                rows = conn.execute(
+                    """
+                    SELECT close, volume
+                    FROM candle_cache_bars
+                    WHERE instrument_key = ? AND interval = '1d' AND trade_date < ?
+                    ORDER BY trade_date DESC
+                    LIMIT ?
+                    """,
+                    (instrument_key, before_iso, int(window)),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT close, volume
+                    FROM candle_cache_bars
+                    WHERE instrument_key = ? AND interval = '1d'
+                    ORDER BY trade_date DESC
+                    LIMIT ?
+                    """,
+                    (instrument_key, int(window)),
+                ).fetchall()
+    except sqlite3.OperationalError:
+        return None, None, 0
+    vols = []
+    turnovers = []
+    for close_v, vol_v in rows:
+        vf = _finite_nonneg(vol_v)
+        cf = _finite_nonneg(close_v)
+        if vf is not None:
+            vols.append(vf)
+            if cf is not None:
+                turnovers.append(cf * vf)
+    n = len(vols)
+    if n < min_sessions:
+        return None, None, n
+    adv_shares = fmean(vols)
+    adv_turnover = fmean(turnovers) if len(turnovers) >= min_sessions else None
+    return adv_shares, adv_turnover, n
+
+
+def _percentile(sorted_vals: Sequence[float], q: float) -> float:
+    if not sorted_vals:
+        return 0.0
+    if len(sorted_vals) == 1:
+        return float(sorted_vals[0])
+    pos = (len(sorted_vals) - 1) * q
+    lo = int(math.floor(pos))
+    hi = int(math.ceil(pos))
+    if lo == hi:
+        return float(sorted_vals[lo])
+    return float(sorted_vals[lo] + (sorted_vals[hi] - sorted_vals[lo]) * (pos - lo))
+
+
+def estimate_intraday_cum_curve(
+    symbol_day_bars: Mapping[str, Mapping[date | str, Sequence[dict]]],
+    *,
+    tz=IST,
+    min_sessions_per_symbol: int = 5,
+    holidays: Iterable[date | str] | None = None,
+    shortened_sessions: Iterable[date | str] | None = None,
+) -> dict[tuple[int, int], dict]:
+    """Estimate an equal-symbol-weighted intraday cumulative-volume curve `C(slot)`.
+
+    For each full regular session (`09:15..15:25`, missing bars treated as `0.0`),
+    computes `cum_vol(slot) / total_session_vol`, averages per symbol first, and then
+    summarizes dispersion across symbols (`median`, `mean`, `std`, `iqr`, `min`, `max`, `n_symbols`).
+    """
+    holiday_dates = _normalize_dates(holidays)
+    shortened_dates = _normalize_dates(shortened_sessions)
+    per_symbol_curves: dict[tuple[int, int], list[float]] = defaultdict(list)
+
+    for _sym, days_map in symbol_day_bars.items():
+        sym_slot_fracs: dict[tuple[int, int], list[float]] = defaultdict(list)
+        usable_days = 0
+        for d_key, bars in days_map.items():
+            d_obj = d_key if isinstance(d_key, date) else date.fromisoformat(str(d_key)[:10])
+            if d_obj.weekday() >= 5 or d_obj in holiday_dates or d_obj in shortened_dates:
+                continue
+            slot_vols: dict[tuple[int, int], float] = {}
+            for bar in bars:
+                ts = bar.get("time")
+                vol = _finite_nonneg(bar.get("volume"))
+                if isinstance(ts, bool) or not isinstance(ts, (int, float)) or not math.isfinite(ts) or vol is None:
+                    continue
+                dt = datetime.fromtimestamp(float(ts), tz)
+                hm = dt.hour * 60 + dt.minute
+                if REGULAR_START_MINUTE <= hm <= REGULAR_END_MINUTE:
+                    slot_vols[(dt.hour, dt.minute)] = vol
+            total = sum(slot_vols.get(slot, 0.0) for slot in REGULAR_5M_SLOTS)
+            if total <= 0.0:
+                continue
+            usable_days += 1
+            running = 0.0
+            for slot in REGULAR_5M_SLOTS:
+                running += slot_vols.get(slot, 0.0)
+                sym_slot_fracs[slot].append(running / total)
+        if usable_days < min_sessions_per_symbol:
+            continue
+        for slot in REGULAR_5M_SLOTS:
+            per_symbol_curves[slot].append(fmean(sym_slot_fracs[slot]))
+
+    curve: dict[tuple[int, int], dict] = {}
+    for slot in REGULAR_5M_SLOTS:
+        vals = sorted(per_symbol_curves.get(slot, ()))
+        if not vals:
+            continue
+        curve[slot] = {
+            "median": round(median(vals), 5),
+            "mean": round(fmean(vals), 5),
+            "std": round(pstdev(vals), 5),
+            "iqr": round(_percentile(vals, 0.75) - _percentile(vals, 0.25), 5),
+            "min": round(vals[0], 5),
+            "max": round(vals[-1], 5),
+            "n_symbols": len(vals),
+        }
+    return curve
+
+
+def compute_rvol_cum_tod(
+    day_bars: Sequence[dict],
+    adv20_shares: float | None,
+    cum_curve: Mapping[tuple[int, int], Mapping | float],
+    *,
+    tz=IST,
+    min_adv_shares: float = 50_000.0,
+    ratio_cap: float | None = None,
+) -> dict:
+    """Compute `rvol_cum_tod = cum_vol_today / (ADV20 * C(slot))` with an ADV floor."""
+    out: dict = {
+        "rvol_cum_tod": "MISSING",
+        "rvol_cum_tod_status": "INSUFFICIENT_BARS",
+        "cum_vol_today": None,
+        "expected_cum_vol": None,
+        "curve_fraction": None,
+    }
+    if not day_bars:
+        return out
+    if adv20_shares is None or not math.isfinite(adv20_shares) or adv20_shares < min_adv_shares:
+        out["rvol_cum_tod_status"] = "LOW_ADV"
+        return out
+
+    target = day_bars[-1]
+    target_ts = target.get("time")
+    if isinstance(target_ts, bool) or not isinstance(target_ts, (int, float)) or not math.isfinite(target_ts):
+        out["rvol_cum_tod_status"] = "INVALID_TIMESTAMP"
+        return out
+    target_dt = datetime.fromtimestamp(float(target_ts), tz)
+    target_date = target_dt.date()
+    target_slot = (target_dt.hour, target_dt.minute)
+    target_hm = target_dt.hour * 60 + target_dt.minute
+    if not (REGULAR_START_MINUTE <= target_hm <= REGULAR_END_MINUTE):
+        out["rvol_cum_tod_status"] = "OUTSIDE_SESSION"
+        return out
+
+    entry = cum_curve.get(target_slot)
+    frac = float(entry["median"]) if isinstance(entry, Mapping) and "median" in entry else (
+        float(entry) if isinstance(entry, (int, float)) else None
+    )
+    if frac is None or not math.isfinite(frac) or frac <= 0.0:
+        out["rvol_cum_tod_status"] = "MISSING_CURVE"
+        return out
+
+    cum_vol = 0.0
+    for bar in day_bars:
+        ts = bar.get("time")
+        vol = _finite_nonneg(bar.get("volume"))
+        if isinstance(ts, bool) or not isinstance(ts, (int, float)) or not math.isfinite(ts) or vol is None:
+            continue
+        dt = datetime.fromtimestamp(float(ts), tz)
+        if dt.date() != target_date:
+            continue
+        hm = dt.hour * 60 + dt.minute
+        if REGULAR_START_MINUTE <= hm <= target_hm:
+            cum_vol += vol
+
+    expected = float(adv20_shares) * frac
+    if expected <= 0.0:
+        out["rvol_cum_tod_status"] = "LOW_ADV"
+        return out
+    ratio = round(cum_vol / expected, 3)
+    out.update({
+        "rvol_cum_tod": ratio,
+        "rvol_cum_tod_status": "OK",
+        "cum_vol_today": round(cum_vol, 2),
+        "expected_cum_vol": round(expected, 2),
+        "curve_fraction": round(frac, 5),
+    })
+    if ratio_cap is not None and ratio_cap > 0:
+        out["rvol_cum_tod_capped"] = _cap_ratio(ratio, ratio_cap)
     return out
 
 
@@ -314,8 +566,6 @@ def smooth_regime_series(
             sum_count -= old_cnt
             sum_adv -= old_adv
 
-        raw_reg = _raw_regime(sum_count, sum_adv, min_count=min_count,
-                              decline_enter=decline_enter, advance_enter=advance_enter)
         if sum_count < min_count:
             results.append({"ts": ts, "raw_ratio": None, "raw_regime": _raw_regime(cnt, adv, min_count=min_count),
                             "smoothed_regime": state})
