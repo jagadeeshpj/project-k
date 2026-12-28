@@ -1106,16 +1106,39 @@ class Engine:
             store.audit("risk_rejected", {"symbol": symbol, "candidate": identifier, "reason": "Information compliance hold"})
         horizon = row.get("strategy", "intraday")
         cost_feas = None
+        all_plans = {}
         with store.connect() as conn:
-            plan_for_feas = strategy_book.load(conn).strategies.get(horizon)
+            all_plans = strategy_book.load(conn).strategies
+            plan_for_feas = all_plans.get(horizon)
+        raw_spread = row.get("spread")
+        try:
+            spread_bps = max(0, min(200, int(round(float(raw_spread) * 10_000)))) if raw_spread is not None else 0
+        except (TypeError, ValueError):
+            spread_bps = 0
         if plan_for_feas and row.get("price") and float(row["price"]) > 0 and plan_for_feas.capital_rupees > 0:
             try:
                 cost_feas = horizon_cost_feasibility(
-                    horizon, paise(row["price"]), plan_for_feas.capital_rupees * 100, 0,
+                    horizon, paise(row["price"]), plan_for_feas.capital_rupees * 100, spread_bps,
                     stop_pct=plan_for_feas.stop_pct, target_pct=plan_for_feas.target_pct,
                     min_reward_risk=plan_for_feas.min_reward_risk,
                     slippage_bps=config.paper_slippage_bps, impact_bps=config.paper_impact_bps,
                 )
+                # Evaluate intraday and swing independently: an infeasible intraday bracket must not eliminate a valid swing setup.
+                if horizon == "intraday" and not cost_feas["feasible"]:
+                    swing_plan = all_plans.get("swing")
+                    if swing_plan and swing_plan.authorized and swing_plan.capital_rupees > 0:
+                        swing_feas = horizon_cost_feasibility(
+                            "swing", paise(row["price"]), swing_plan.capital_rupees * 100, spread_bps,
+                            stop_pct=swing_plan.stop_pct, target_pct=swing_plan.target_pct,
+                            min_reward_risk=swing_plan.min_reward_risk,
+                            slippage_bps=config.paper_slippage_bps, impact_bps=config.paper_impact_bps,
+                        )
+                        if swing_feas["feasible"]:
+                            with store.connect() as conn:
+                                candidate_details(conn, identifier, intraday_cost_feasibility=cost_feas, evaluated_horizon="swing")
+                            horizon = "swing"
+                            row = {**row, "strategy": "swing"}
+                            cost_feas = swing_feas
                 with store.connect() as conn:
                     candidate_details(conn, identifier, cost_feasibility=cost_feas)
             except (ValueError, KeyError, TypeError):
@@ -1376,9 +1399,12 @@ class Engine:
                               news_influence=news_influence(conn, symbol, evidence, bool(downgraded)))
             articles = evidence["evidence"].get("news", {}).get("articles", [])
             links = [{"ref": item["ref"], "published_at": item["published_at"]} for item in articles if item.get("ref")]
-            conn.execute("""UPDATE opportunity_records SET evidence_at=?,completed=unixepoch(),state=?,reason=?,evidence_links=?
+            is_budget_skip = outcome in ("BUDGET_EXHAUSTED", "BUDGET_RESERVED", "BUDGET_INSUFFICIENT", "CAP_REACHED")
+            opp_completed = None if is_budget_skip else int(time())
+            opp_state = "EXPIRED" if is_budget_skip else ("APPROVED" if approved else "REJECTED")
+            conn.execute("""UPDATE opportunity_records SET evidence_at=?,completed=?,state=?,reason=?,evidence_links=?
                             WHERE id=? AND state IN ('DISCOVERED','RESEARCHING')""",
-                         (int(time()) if available else None, "APPROVED" if approved else "REJECTED",
+                         (int(time()) if available else None, opp_completed, opp_state,
                           reason, json.dumps(links), identifier))
             version = digest({"prompt_version": 1, "strategy": "verified-momentum", "inputs": evidence["evidence"],
                               "provider": config.provider, "models": config.agent_models, "providers": config.agent_providers})
@@ -1760,13 +1786,20 @@ class Engine:
                     self.next_scan = time() + config.scan_seconds
                     store.audit("market_scan_started", {"provider": "Upstox"})
                     with store.connect() as conn:
-                        visits = conn.execute("""SELECT o.symbol,COALESCE(o.completed,o.discovered) AS seen,o.state
+                        visits = conn.execute("""SELECT o.symbol,COALESCE(o.completed,o.discovered) AS seen,o.state,
+                            COALESCE(o.reason,'') AS reason
                             FROM opportunity_records o JOIN trading_sessions s ON s.id=o.session_id
                             WHERE s.trading_day=? AND (o.state<>'EXPIRED' OR o.started IS NOT NULL)""", (day_key(),)).fetchall()
                         calls = conn.execute("SELECT COUNT(*) FROM ai_requests WHERE session_id=?", (session["id"],)).fetchone()[0]
                         held = held_ai_calls(conn, session["id"], int(time()))
                         hints = shortlist_hints(conn)
                         strategies = strategy_book.load(conn).strategies
+                    ai_reviews_used = sum(
+                        1 for item in visits
+                        if not item["reason"].startswith("Cost-feasibility prescreen")
+                        and not item["reason"].startswith("Investor gate insufficient data")
+                        and not item["reason"].startswith("Budget")
+                    )
                     recent = {item["symbol"] for item in visits if item["state"] in ("DISCOVERED", "RESEARCHING")
                               or time() - item["seen"] < config.cooldown}
                     policy = settings_of(session)
@@ -1841,9 +1874,26 @@ class Engine:
                             )
                     queued = sum(item["state"] == "DISCOVERED" for item in visits)
                     remaining = max(0, policy.ai_calls - calls - held)
-                    capacity = max(0, min(config.shortlist, config.max_reviews_per_day - len(visits),
+                    capacity = max(0, min(config.shortlist, config.max_reviews_per_day - ai_reviews_used,
                                           remaining // REVIEW_REQUEST_SLOTS - queued))
-                    self.admission = {"used": len(visits), "limit": config.max_reviews_per_day, "queued": queued,
+                    if ai_reviews_used >= config.max_reviews_per_day or calls >= policy.ai_calls:
+                        adm_code = "CAP_REACHED"
+                        adm_reason = "Daily shortlist limit reached" if ai_reviews_used >= config.max_reviews_per_day else "Daily AI call cap reached"
+                    elif not capacity and queued:
+                        adm_code = "BUDGET_RESERVED"
+                        adm_reason = "AI allowance reserved for queued reviews"
+                    elif not capacity:
+                        adm_code = "BUDGET_INSUFFICIENT"
+                        adm_reason = "Insufficient authorized AI calls for five specialists"
+                    elif not fresh:
+                        adm_code = None
+                        adm_reason = "No eligible fresh candidate"
+                    else:
+                        adm_code = None
+                        adm_reason = None
+                    self.admission = {"used": ai_reviews_used, "all_visits": len(visits),
+                                      "pre_ai_skips": len(visits) - ai_reviews_used,
+                                      "limit": config.max_reviews_per_day, "queued": queued,
                                       "shortlist_cap": config.shortlist, "cooldown_seconds": config.cooldown,
                                       "ai_calls_limit": policy.ai_calls,
                                       "remaining_ai_calls": remaining, "reserved_ai_calls": held,
@@ -1852,10 +1902,8 @@ class Engine:
                                       "dropped_count": sum(dropped_summary.values()),
                                       "dropped_summary": dropped_summary,
                                       "dropped_candidates": dropped_candidates,
-                                      "reason": "Daily shortlist limit reached" if len(visits) >= config.max_reviews_per_day
-                                      else "AI allowance reserved for queued reviews" if not capacity and queued
-                                      else "Insufficient authorized AI calls for five specialists" if not capacity
-                                      else "No eligible fresh candidate" if not fresh else None}
+                                      "reason_code": adm_code,
+                                      "reason": adm_reason}
                     corporate = intel_settings(store)
                     if capacity and corporate.enabled and corporate.ai_reviews_per_day:
                         suitable = {canonical_symbol(row["symbol"]): row for row in reversed(fresh)}

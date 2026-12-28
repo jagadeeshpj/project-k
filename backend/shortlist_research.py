@@ -153,6 +153,25 @@ def _day_start_epoch(now: int) -> int:
     return int(dt.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
 
 
+def budget_block_reason(
+    *,
+    daily_cap: int,
+    used_today: int,
+    outstanding_jobs: int,
+    reserves_total: int,
+    calls_per_job: int = CALLS_PER_JOB,
+) -> str | None:
+    """Classify daily budget block explicitly without ever consuming protected reserves."""
+    if used_today >= daily_cap:
+        return "CAP_REACHED"
+    free_raw = daily_cap - used_today - outstanding_jobs * calls_per_job
+    if free_raw < calls_per_job:
+        return "BUDGET_INSUFFICIENT"
+    if free_raw - reserves_total < calls_per_job:
+        return "BUDGET_RESERVED"
+    return None
+
+
 def queue_health(conn, *, settings, now: int, active_workers: int = 0) -> dict:
     """Return queue age, throughput, completion/failure rates, active workers, and any dispatch block reason."""
     now = int(now)
@@ -193,9 +212,14 @@ def queue_health(conn, *, settings, now: int, active_workers: int = 0) -> dict:
     free_ordinary = free_raw - reserves_total
     blocked_reason = None
     if counts.get("QUEUED", 0) > 0:
-        if free_ordinary < CALLS_PER_JOB:
-            blocked_reason = "DAILY_BUDGET_BELOW_JOB_MIN"
-        elif outstanding >= int(getattr(settings, "outstanding_ai_jobs", 1)):
+        blocked_reason = budget_block_reason(
+            daily_cap=daily_cap,
+            used_today=used_today,
+            outstanding_jobs=outstanding,
+            reserves_total=reserves_total,
+            calls_per_job=CALLS_PER_JOB,
+        )
+        if blocked_reason is None and outstanding >= int(getattr(settings, "outstanding_ai_jobs", 1)):
             blocked_reason = "OUTSTANDING_JOB_CAP"
     return {
         "queued": int(counts.get("QUEUED", 0)),
@@ -211,6 +235,7 @@ def queue_health(conn, *, settings, now: int, active_workers: int = 0) -> dict:
         "ai_daily_cap": daily_cap,
         "ai_used_today": used_today,
         "ai_reserves": reserves_total,
+        "budget_free_raw": free_raw,
         "budget_free_for_ordinary": free_ordinary,
         "dispatch_blocked_reason": blocked_reason,
     }
