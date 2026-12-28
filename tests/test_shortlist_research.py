@@ -204,7 +204,7 @@ def test_resume_respects_estop_and_caps(tmp_path):
     assert d.resume_interrupted(emergency_stop=False, window="market", cycle_dispatched=0,
                                 settings=ShortlistSettings(ai_daily_calls=40), now=NOW) == []  # under the reserves
     assert d.resume_interrupted(emergency_stop=False, window="market", cycle_dispatched=0,
-                                settings=ShortlistSettings(), now=NOW) == rids[:1]  # only A was RUNNING; B is still open
+                                settings=ShortlistSettings(), now=NOW) == rids[:min(len(rids), research_state.MAX_CONCURRENT_INDIVIDUAL)]
 
 
 def test_daily_cap_counts_outstanding_jobs_and_reserves(tmp_path):

@@ -181,8 +181,7 @@ class ResearchDispatcher:
         with self.store.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             expire_stale(conn, now)
-            # Note: research_state enforces UNIQUE INDEX one_running_research_per_lane (mode='individual'),
-            # so at most 1 individual job executes at a time; outstanding_ai_jobs bounds pre-claimed queue slots.
+            # research_state allows up to MAX_CONCURRENT_INDIVIDUAL running individual jobs in parallel.
             jobs = self._outstanding(conn)
             slots = settings.outstanding_ai_jobs - jobs
             if window == "market":

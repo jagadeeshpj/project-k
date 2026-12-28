@@ -517,6 +517,11 @@ class Providers:
                         body["max_tokens"] = max(int(max_tokens), 560)
                 else:
                     body["response_format"] = {"type": "json_object"}
+                    if name == "groq" and model == "qwen/qwen3.8-27b":
+                        body["max_tokens"] = max(int(max_tokens), 560)
+                    elif name == "gemini" and model.startswith("gemini-3.") and "-lite" not in model:
+                        body["reasoning_effort"] = "low"
+                        body["max_tokens"] = max(int(max_tokens), 560)
             path = "/chat/completions"
         options = {"native": True} if local_native else {}
         if request_id:

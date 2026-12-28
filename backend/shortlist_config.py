@@ -55,7 +55,7 @@ class ShortlistSettings(BaseModel, extra="forbid"):
     position_quote_seconds: int = Field(60, ge=10, le=600)
     market_ai_per_cycle: int = Field(10, ge=0, le=20)
     ai_daily_calls: int = Field(150, ge=0, le=500)
-    outstanding_ai_jobs: int = Field(2, ge=1, le=2)
+    outstanding_ai_jobs: int = Field(2, ge=1, le=4)
     read_share_idle: float = Field(0.5, ge=0.1, le=0.5)
     read_share_session: float = Field(0.25, ge=0.1, le=0.25)
     ttl_seconds: dict[str, int] = Field(default_factory=lambda: {

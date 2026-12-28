@@ -28,7 +28,7 @@ from backend.investment import financial_evidence
 from backend.lifecycle import IST, active_session, cached
 from backend.market_intelligence import collect, historical_rating, rank_history
 from backend.research_pressure import ResearchPressure
-from backend.research_state import (JOB_LIMIT, ResearchSettings, activity_key, begin, configuration, control, current_research,
+from backend.research_state import (JOB_LIMIT, MAX_CONCURRENT_INDIVIDUAL, ResearchSettings, activity_key, begin, configuration, control, current_research,
                                     event, finish, promote, research_window)
 from backend import candle_cache
 from backend.upstox import FULL_QUOTES_PATH, QUOTE_BATCH_LIMIT, MarketError, load_settings
@@ -1143,9 +1143,12 @@ class ResearchService:
                         "SELECT 1 FROM research_runs WHERE state IN ('RUNNING','PAUSED','QUEUED') LIMIT 1").fetchone()
                     transition_due = conn.execute("""SELECT 1 FROM research_runs AS candidate
                         WHERE (candidate.state IN ('RUNNING','PAUSED','QUEUED') AND candidate.expires<=?)
-                        OR (candidate.state='QUEUED' AND NOT EXISTS (SELECT 1 FROM research_runs AS active
+                        OR (candidate.state='QUEUED' AND (
+                            SELECT COUNT(*) FROM research_runs AS active
                             WHERE active.state='RUNNING' AND (active.settings->>'mode'='individual')
-                            =(candidate.settings->>'mode'='individual'))) LIMIT 1""", (now,)).fetchone()
+                            =(candidate.settings->>'mode'='individual'))
+                            < CASE WHEN candidate.settings->>'mode'='individual' THEN ? ELSE 1 END) LIMIT 1""",
+                        (now, MAX_CONCURRENT_INDIVIDUAL)).fetchone()
                     if transition_due:
                         conn.execute("BEGIN IMMEDIATE")
                         promote(conn, now)
@@ -1166,7 +1169,7 @@ class ResearchService:
                         self.screen_timings.pop(identifier, None)
                 # Cancellation may take one loop iteration. Keep the task count bounded during handover.
                 for identifier, row in running.items():
-                    if (len(self.tasks) < 2 and identifier not in self.tasks and identifier not in self.awaiting_review
+                    if (len(self.tasks) < MAX_CONCURRENT_INDIVIDUAL + 1 and identifier not in self.tasks and identifier not in self.awaiting_review
                             and monotonic() >= retry.get(identifier, 0)):
                         self.tasks[identifier] = asyncio.create_task(self.step(store, row))
                         self.tasks[identifier].add_done_callback(lambda _: self.wake.set())

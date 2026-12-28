@@ -98,8 +98,8 @@ class Route:
     retry_ready: bool
 
 
-DEFAULT_PROVIDER_CONCURRENCY = {"gemini": 1, "groq": 1, "openrouter": 1}
-DEFAULT_PROVIDER_PACING = {"gemini": 1.0, "groq": 1.0, "openrouter": 1.0}
+DEFAULT_PROVIDER_CONCURRENCY = {"gemini": 2, "groq": 2, "openrouter": 2}
+DEFAULT_PROVIDER_PACING = {"gemini": 0.4, "groq": 0.4, "openrouter": 0.5}
 
 
 def _cooldown_seconds(kind, status, count, retry_after=None):
@@ -149,6 +149,7 @@ class AIRouter:
         self.provider_slots = {}
         self._pace_locks = defaultdict(asyncio.Lock)
         self._next_dispatch = {}
+        self._active_by_provider = defaultdict(int)
         self.local_slot = asyncio.Condition()
         self.local_model = None
         self.local_active = 0
@@ -291,8 +292,9 @@ class AIRouter:
             # A verified, fast local routine model can conserve cloud quota while complex requests keep provider ordering.
             fast_local = not complex_task and profile.provider == "ollama" and route.latency is not None and latency < 1500 and ratio >= .9
             ordering = -1 if fast_local else config.priority.index(profile.provider)
+            busy = self._active_by_provider.get(profile.provider, 0) if (config.automatic and not preferred) else 0
             per_model = quality if complex_task else (profile.complex, latency, -ratio, not profile.json_mode)
-            return (tier, identifier != preferred, ordering, not route.retry_ready, *per_model,
+            return (tier, identifier != preferred, busy, ordering, not route.retry_ready, *per_model,
                     route.issued / profile.daily_requests, profile.model)
 
         return sorted(routes, key=rank)
@@ -409,6 +411,7 @@ class AIRouter:
             queue_ms = None
             projected = external is not None and not local
             allowance = window / 2 if index + 1 < len(routes) and attempted + 1 < limit else window
+            self._active_by_provider[model.provider] += 1
             try:
                 async with asyncio.timeout(min(route.config.timeout, max(1, allowance))), gate:
                     queue_ms = round((monotonic() - before) * 1000)
@@ -462,6 +465,7 @@ class AIRouter:
                         conn.execute("UPDATE ai_router_attempts SET status='INTERRUPTED' WHERE id=?", (request,))
                 raise
             finally:
+                self._active_by_provider[model.provider] = max(0, self._active_by_provider[model.provider] - 1)
                 if not diagnostic:
                     self.inflight.pop(key, None)
             elapsed = round((monotonic() - before) * 1000)
