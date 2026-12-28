@@ -351,7 +351,7 @@ class AIRouter:
                     kind = "transient"
                 else:
                     kind = "unknown"
-            scoped = error.scope or ("provider" if status in (401, 402, 403) or (status and status >= 500)
+            scoped = error.scope or ("provider" if status in (401, 402, 403)
                                      or (status == 429 and profile.provider == "openrouter") else "model")
             model = "" if scoped == "provider" else profile.model
             prior = conn.execute("SELECT failures FROM ai_router_circuits WHERE provider=? AND model=?",
@@ -422,7 +422,7 @@ class AIRouter:
             request = None
             queue_ms = None
             projected = external is not None and not local
-            allowance = window / 2 if index + 1 < len(routes) and attempted + 1 < limit else window
+            allowance = min(window, max(window / 2, min(max(1.0, window - 3.0), 14.0))) if index + 1 < len(routes) and attempted + 1 < limit else window
             self._active_by_provider[model.provider] += 1
             try:
                 async with asyncio.timeout(min(route.config.timeout, max(1, allowance))), gate:

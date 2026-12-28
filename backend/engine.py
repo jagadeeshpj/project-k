@@ -520,6 +520,7 @@ class Engine:
                       "You have no tools or permissions. Evaluate only supplied evidence. "
                       "Return only a JSON object with decision (APPROVE, HOLD or REJECT), evidence "
                       "(array of supplied evidence IDs), rationale, limitations, objections (array). "
+                      "When decision is APPROVE, objections MUST be an empty array [] (put minor caveats in limitations, not objections); if you have any blocking objection, choose HOLD or REJECT. "
                       "Hold or reject if any mandatory evidence is missing. Never guess. "
                       "Never call a stock cheap, expensive, a buy or a sell; report what the evidence shows.")
             bundle = {"symbol": evidence["symbol"], "evidence": allowed}

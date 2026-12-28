@@ -405,3 +405,152 @@ def test_news_approvability_reflects_cloud_public_news_opt_in(tmp_path):
     opt_in_diag = _news_approvability(store, EngineConfig(provider="groq", llm_enabled=True, allow_cloud_public_news=True, allow_no_news_neutral_pass=True))
     assert opt_in_diag["route_mode"] == "CLOUD_PUBLIC_NEWS"
     assert opt_in_diag["approvals_possible"] is True
+
+
+def test_free_pool_failover_on_503_never_touches_paid_key(tmp_path):
+    store = _mk_store(tmp_path)
+    seen_auth = []
+
+    def handler(req: httpx2.Request) -> httpx2.Response:
+        auth = req.headers.get("authorization", "")
+        seen_auth.append(auth)
+        if "FREE_KEY_ONE" in auth:
+            return httpx2.Response(503, json={"error": {"message": "overloaded"}})
+        if "PAID_KEY_SLOT1" in auth:
+            raise AssertionError("Paid Slot #1 must never be touched by free-pool failover")
+        return httpx2.Response(200, json={
+            "choices": [{"message": {"content": '{"ok":true}'}}],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 5},
+        })
+
+    p = _make_providers(tmp_path, handler)
+    p.secret("gemini").save("AIzaFREE_KEY_ONE_000001")
+    p.add_extra_key(store, "gemini", "AIzaPAID_KEY_SLOT1_0002", label="Paid", tier="paid", role_scope="main_agent", monthly_cap_inr=950.0)
+    p.add_extra_key(store, "gemini", "AIzaFREE_KEY_TWO_000003", label="Free 2", tier="free")
+
+    cfg = ProviderConfig(enabled=True, model="gemini-3.5-flash", free_tier_confirmed=True)
+    before = time()
+    res = asyncio.run(p.request("gemini", cfg, "/chat/completions", {"model": "gemini-3.5-flash", "messages": []}, store=store, key_tier="free"))
+    assert res["choices"][0]["message"]["content"] == '{"ok":true}'
+    assert any("FREE_KEY_ONE" in a for a in seen_auth)
+    assert any("FREE_KEY_TWO" in a for a in seen_auth)
+    assert not any("PAID_KEY_SLOT1" in a for a in seen_auth)
+    # Short ~15s block (not 60s/3600s) on the 503'd key
+    blocked = [v - before for k, v in p._key_blocked_until.items() if k[0] == "gemini"]
+    assert len(blocked) == 1 and 10 <= blocked[0] <= 20
+
+
+def test_free_pool_failover_on_timeout_and_model_scope(tmp_path):
+    from backend.ai_providers import ProviderError
+
+    store = _mk_store(tmp_path)
+    seen_auth = []
+
+    def handler(req: httpx2.Request) -> httpx2.Response:
+        auth = req.headers.get("authorization", "")
+        seen_auth.append(auth)
+        if "FREE_KEY_ONE" in auth:
+            raise TimeoutError("simulated timeout")
+        if "PAID_KEY_SLOT1" in auth:
+            raise AssertionError("Paid Slot #1 must never be touched by free-pool failover")
+        return httpx2.Response(200, json={
+            "choices": [{"message": {"content": '{"ok":true}'}}],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 5},
+        })
+
+    p = _make_providers(tmp_path, handler)
+    p.secret("gemini").save("AIzaFREE_KEY_ONE_000001")
+    p.add_extra_key(store, "gemini", "AIzaPAID_KEY_SLOT1_0002", label="Paid", tier="paid", role_scope="main_agent", monthly_cap_inr=950.0)
+    p.add_extra_key(store, "gemini", "AIzaFREE_KEY_TWO_000003", label="Free 2", tier="free")
+
+    cfg = ProviderConfig(enabled=True, model="gemini-3.5-flash", free_tier_confirmed=True)
+    res = asyncio.run(p.request("gemini", cfg, "/chat/completions", {"model": "gemini-3.5-flash", "messages": []}, store=store, key_tier="free"))
+    assert res["choices"][0]["message"]["content"] == '{"ok":true}'
+    assert any("FREE_KEY_ONE" in a for a in seen_auth)
+    assert any("FREE_KEY_TWO" in a for a in seen_auth)
+    assert not any("PAID_KEY_SLOT1" in a for a in seen_auth)
+
+    # When timeout exhausts the non-pool path, raised error is model-scoped transient
+    def always_timeout(req: httpx2.Request) -> httpx2.Response:
+        raise TimeoutError("simulated timeout")
+
+    p_single = _make_providers(tmp_path / "single", always_timeout)
+    p_single.secret("gemini").save("AIzaONLY_FREE_KEY_00001")
+    with pytest.raises(ProviderError) as exc_info:
+        asyncio.run(p_single.request("gemini", cfg, "/chat/completions", {"model": "gemini-3.5-flash", "messages": []}))
+    assert exc_info.value.scope == "model"
+    assert exc_info.value.kind == "transient"
+
+
+def test_ai_router_finish_scopes_5xx_to_model_and_auth_openrouter429_to_provider(tmp_path):
+    from backend.ai_providers import ProviderError
+    from backend.ai_router import AIRouter, ModelProfile
+
+    store = _mk_store(tmp_path)
+    router = AIRouter(Providers())
+
+    def _finish_case(provider, model, err):
+        with store.connect() as conn:
+            rowid = conn.execute(
+                "INSERT INTO ai_router_attempts(created,day,provider,model,agent,work,status) VALUES(unixepoch(),'2026-12-28',?,?,'Momentum','w1','STARTED')",
+                (provider, model),
+            ).lastrowid
+        router.finish(store, rowid, ModelProfile(provider=provider, model=model, tier="free"), "PROVIDER_ERROR", 100, error=err)
+
+    _finish_case("gemini", "gemini-3.5-flash", ProviderError("overloaded", 503, kind="transient"))
+    _finish_case("gemini", "gemini-3.5-flash-lite", ProviderError("timeout", 504))
+    _finish_case("groq", "openai/gpt-oss-120b", ProviderError("unauthorized", 401))
+    _finish_case("openrouter", "particle-ai/particle-1:free", ProviderError("rate limited", 429))
+
+    with store.connect() as conn:
+        rows = {(r[0], r[1]) for r in conn.execute("SELECT provider, model FROM ai_router_circuits")}
+    assert ("gemini", "gemini-3.5-flash") in rows
+    assert ("gemini", "gemini-3.5-flash-lite") in rows
+    assert ("gemini", "") not in rows
+    assert ("groq", "") in rows
+    assert ("openrouter", "") in rows
+
+
+def test_engine_review_prompt_requires_empty_objections_on_approve(tmp_path):
+    from backend.ai_router import AIRouter, ModelProfile, RouterSettings
+    from backend.engine import EngineConfig, save_engine
+    from backend.lifecycle import authorize
+
+    store = _mk_store(tmp_path)
+    session_id = authorize(store, SessionSettings(mode="monitor", ai_calls=10, duration="30"), int(time()) + 3600)
+    with store.connect() as conn:
+        conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES ('ai_router', ?)", (RouterSettings(
+            mode="free", automatic=True,
+            profiles=[ModelProfile(provider="groq", model="openai/gpt-oss-20b", tier="free", complex=False, json_mode=True)],
+        ).model_dump_json(),))
+        conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES ('ai_provider:groq', ?)", (
+            ProviderConfig(enabled=True, model="openai/gpt-oss-20b", free_tier_confirmed=True, daily_tokens=100_000, monthly_tokens=1_000_000).model_dump_json(),
+        ))
+    save_engine(store, EngineConfig(allow_cloud_market_evidence=True, allow_cloud_research_review=True))
+
+    captured_prompts = []
+
+    def handler(req: httpx2.Request) -> httpx2.Response:
+        body = json.loads(req.content.decode("utf-8"))
+        captured_prompts.append(body["messages"][0]["content"])
+        return httpx2.Response(200, json={
+            "choices": [{"message": {"content": json.dumps({
+                "decision": "APPROVE",
+                "evidence": ["market"],
+                "rationale": "Strong trend.",
+                "limitations": "Minor volatility.",
+                "objections": [],
+            })}}],
+            "usage": {"prompt_tokens": 15, "completion_tokens": 20},
+        })
+
+    providers = _make_providers(tmp_path, handler)
+    providers.secret("groq").save("gsk_testkey_0123456789abcdef")
+    router = AIRouter(providers, pacing_seconds={"groq": 0.0})
+    eng = Engine(None, providers, router)
+
+    ev = {"symbol": "OLECTRA", "evidence": {"market": {"indicators": {"completed_bars": 12, "return_pct": 1.2}}}}
+    res, _, err = asyncio.run(eng.review(store, "Momentum", "groq", ev, 15, "openai/gpt-oss-20b", session_id=session_id))
+    assert err is None and res is not None and res.decision == "APPROVE"
+    assert len(captured_prompts) == 1
+    assert "When decision is APPROVE, objections MUST be an empty array []" in captured_prompts[0]

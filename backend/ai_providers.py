@@ -637,11 +637,15 @@ class Providers:
                     )
                 except (httpx2.HTTPError, TimeoutError, ValueError, ProviderError) as error:
                     safe = error if isinstance(error, ProviderError) else ProviderError(
-                        "Provider unavailable or invalid response", scope="provider", kind="transient")
+                        "Provider unavailable or invalid response", scope="model", kind="transient")
                     last_err = safe
                     if safe.status in (429, 401, 402, 403):
                         cd = safe.retry_after if (safe.status == 429 and safe.retry_after) else (60 if safe.status == 429 else 3600)
                         self._key_blocked_until[(name, entry["id"])] = time() + min(86400, max(5, int(cd)))
+                        if idx + 1 < len(rotated):
+                            continue
+                    elif safe.status in (500, 502, 503, 504) or safe.kind == "transient":
+                        self._key_blocked_until[(name, entry["id"])] = time() + 15
                         if idx + 1 < len(rotated):
                             continue
                     break
@@ -652,7 +656,7 @@ class Providers:
             return await self._send_once(name, base, config, suffix, body, self.headers(name), on_dispatch, before)
         except (httpx2.HTTPError, TimeoutError, ValueError, ProviderError) as error:
             safe = error if isinstance(error, ProviderError) else ProviderError(
-                "Provider unavailable or invalid response", scope="provider", kind="transient")
+                "Provider unavailable or invalid response", scope="model", kind="transient")
             prior = self.health.get(name, {})
             self.health[name] = {**prior, "status": "ERROR", "last_error": str(safe)}
             raise safe from None
