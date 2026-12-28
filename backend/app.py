@@ -38,7 +38,7 @@ from backend.guardian_routes import guardian_router
 from backend.holdings import holdings_router
 from backend.intelligence_routes import intelligence_router
 from backend.intelligence_sources import IntelligenceWorker
-from backend.lifecycle import active, active_session, day_key, entry_cutoff, guard_order_window, paise, recover
+from backend.lifecycle import active, active_session, day_key, entry_cutoff, guard_order_window, paise, recover, settings_of
 from backend.recovery import DatabaseLock
 from backend.research import ResearchService, research_router
 from backend.investment import investment_router, ipo_worker
