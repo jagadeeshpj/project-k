@@ -81,7 +81,7 @@ function computeVerdict(analysis, decision) {
     return { verdict: "AVOID", reason: decision?.reason || analysis.reasons_to_avoid?.[0]?.text || "Specialist review or risk signals advise avoiding.", consensus, gate: gateVerdict };
   }
   if (gateVerdict === "HOLD" || decision?.action === "HOLD") {
-    return { verdict: "HOLD", reason: analysis.gate?.reasons?.join("; ") || decision?.reason || "Hold pending stronger evidence or gate resolution.", consensus, gate: gateVerdict };
+    return { verdict: "HOLD", reason: analysis.gate?.reasons?.join("; ") || decision?.reason || "Hold off on entry pending stronger evidence or gate resolution (does not mean you hold shares).", consensus, gate: gateVerdict };
   }
   if (analysis.reasons_to_buy?.length) {
     return { verdict: "WATCH", reason: "Constructive signals present, but full 5/5 specialist approval + PASS gate is not yet met.", consensus, gate: gateVerdict };
@@ -142,7 +142,11 @@ function buildHeader(root, analysis, vInfo) {
       badge(src, freshKind),
       priceObj?.observed_at ? h("span", { class: "air-muted" }, `Quote ${fmtTime(priceObj.observed_at)}`) : null,
       updatedTag(Date.now(), { label: "Updated", testid: "ai-research-last-updated" }),
-      badge(vInfo.verdict, VERDICT_KIND[vInfo.verdict] || "warn"),
+      (() => {
+        const b = badge(vInfo.verdict === "HOLD" ? "HOLD OFF" : vInfo.verdict, VERDICT_KIND[vInfo.verdict] || "warn");
+        if (vInfo.verdict === "HOLD") b.title = "Hold off — entry not approved (does not mean you hold shares)";
+        return b;
+      })(),
       h("span", { class: "air-muted" }, `Consensus: ${vInfo.consensus}`),
       badge(`Gate: ${vInfo.gate}`, vInfo.gate === "PASS" ? "pos" : vInfo.gate === "BLOCKED" ? "neg" : "warn")) : null);
 }
@@ -234,7 +238,11 @@ function buildVerdictCard(analysis, decision, vInfo, gateBox) {
 
   return panel("Final AI Verdict & Risk Framing", h("div", {},
     h("div", { class: "air-verdict-head" },
-      badge(vInfo.verdict, VERDICT_KIND[vInfo.verdict] || "warn"),
+      (() => {
+        const b = badge(vInfo.verdict === "HOLD" ? "HOLD OFF" : vInfo.verdict, VERDICT_KIND[vInfo.verdict] || "warn");
+        if (vInfo.verdict === "HOLD") b.title = "Hold off — entry not approved (does not mean you hold shares)";
+        return b;
+      })(),
       badge("COMPUTED / AI", "info"),
       h("span", { class: "air-muted" }, `Consensus ${vInfo.consensus} · Gate ${vInfo.gate}`)),
     h("p", { class: "air-verdict-reason" }, vInfo.reason),

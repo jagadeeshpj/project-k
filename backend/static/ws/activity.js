@@ -27,7 +27,15 @@ const S = {
 };
 
 const paise = (v) => (v == null ? null : v / 100);
-const decBadge = (a) => badge(a || "—", LOOK[a] || "");
+const HOLD_TIP = "Hold off — entry not approved (you do not hold this stock)";
+const decBadge = (a) => {
+  if (a === "HOLD") {
+    const el = badge("HOLD OFF", "warn");
+    el.title = HOLD_TIP;
+    return el;
+  }
+  return badge(a || "—", LOOK[a] || "");
+};
 const reasonOf = (r) => {
   const crit = (r.reports || []).find((x) => x.agent === "Critical Review" && x.gate)?.gate;
   return r.reason || crit?.reasons?.join("; ") || (r.reports || []).find((x) => x.verdict !== "BUY" && x.rationale)?.rationale || "not recorded";
@@ -85,12 +93,13 @@ async function renderDecisionDetail(host, id) {
       h("div", { style: "display:flex;gap:8px;align-items:center;flex-wrap:wrap" },
         h("strong", {}, `${d.symbol}${d.name ? ` · ${d.name}` : ""}`),
         decBadge(d.action),
+        d.action === "HOLD" ? h("span", { class: "act-muted" }, "Entry not approved (not an open position)") : null,
         h("span", { class: "act-muted" }, `Score ${d.score ?? "—"} · ${fmtTime(d.created_at)}`),
         h("button", { type: "button", class: "act-btn", style: "margin-left:auto", onclick: () => { selectSymbol(d.symbol); location.hash = "#ai-research"; } }, "Open in AI Research"))),
     h("div", { class: "act-sec" }, h("h3", {}, "Five Specialist Reviews"),
       h("div", { class: "act-table-wrap" }, table([
         { key: "agent", label: "Specialist" },
-        { key: "verdict", label: "Verdict", render: (r) => badge(r.verdict, r.verdict === "BUY" ? "pos" : "warn") },
+        { key: "verdict", label: "Verdict", render: (r) => badge(r.verdict, r.verdict === "BUY" ? "pos" : r.verdict === "REJECT" ? "neg" : "warn") },
         { key: "rationale", label: "Rationale" },
         { key: "source", label: "Source" },
       ], d.reports || [], { empty: "No specialist reviews recorded." }))),
@@ -344,7 +353,9 @@ async function render(host) {
           h("td", { class: "act-time" }, it.ts ? fmtTime(it.ts) : "—"),
           h("td", {}, h("button", { type: "button", class: "act-link", onclick: (e) => { e.stopPropagation(); S.selectedId = it.id; paintMaster(); paintDetail(it); } }, it.symbol || "—")),
           hideItem ? null : h("td", {}, it.title || "—"),
-          h("td", {}, badge(it.status || "—", it.severity >= 3 ? "neg" : it.severity === 2 ? "warn" : "")),
+          hideItem && it.status === "HOLD"
+            ? h("td", { title: HOLD_TIP }, badge("HOLD OFF", "warn"), h("div", { class: "act-muted", style: "font-size:10px;margin-top:2px" }, "No entry"))
+            : h("td", {}, badge(it.status || "—", it.severity >= 3 ? "neg" : it.severity === 2 ? "warn" : "")),
           h("td", { class: "act-summary", title: it.subtitle || "" }, it.subtitle || "—"))))));
   };
   paintMaster();
