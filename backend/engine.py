@@ -491,10 +491,16 @@ class Engine:
         with self.market.lock:
             monitored = len(self.market.instruments)
         stale = self.scheduler_heartbeat is None or monotonic() - self.scheduler_heartbeat > 10
-        return {"settings": config.model_dump(), "state": "DEGRADED" if session and
-                (self.error or self.market.connection != "CONNECTED" or stale) else
-                "STOPPED" if not session else "PAUSED" if config.scan_paused or session["state"] != "ACTIVE"
-                or time() >= entry_cutoff(session) else "RUNNING",
+        adm = self.admission or {}
+        cap_reached = bool(
+            adm.get("limit") is not None and adm.get("used", 0) >= adm["limit"]
+            or (adm.get("complete_reviews_remaining") is not None and adm["complete_reviews_remaining"] <= 0 and not adm.get("queued"))
+        )
+        state = ("DEGRADED" if session and (self.error or self.market.connection != "CONNECTED" or stale) else
+                 "STOPPED" if not session else
+                 "PAUSED" if config.scan_paused or session["state"] != "ACTIVE" or time() >= entry_cutoff(session) else
+                 "CAP_REACHED" if cap_reached else "RUNNING")
+        return {"settings": config.model_dump(), "state": state, "cap_reached": cap_reached,
                 "last_scan": datetime.fromtimestamp(last_discovery, IST).isoformat() if last_discovery else self.last_scan,
                 "last_shortlist_pass": self.last_scan, "heartbeat": self.last_tick, "next_scan": self.next_scan,
                 "scheduler_heartbeat_age_seconds": round(monotonic() - self.scheduler_heartbeat, 1) if self.scheduler_heartbeat else None,
@@ -1482,7 +1488,13 @@ class Engine:
                         missing_books[symbol] = {"instrument_key": tick["instrument_key"]}
                     due.append((position, tick, close))
                     continue
-                if not self.fill_protection(store, position, tick, close, session, bid, tick.get("fetched_at")):
+                if self.fill_protection(store, position, tick, close, session, bid, tick.get("fetched_at")):
+                    if getattr(self, "fast_path", None) is not None and hasattr(self.fast_path, "sync_protected_positions"):
+                        try:
+                            self.fast_path.sync_protected_positions(store)
+                        except Exception as sync_err:
+                            logging.getLogger(__name__).warning("sync_protected_positions failed after fill_protection: %s", sync_err)
+                else:
                     waiting.append(symbol)
             elif close:
                 waiting.append(symbol)  # C19: exit due but no LIVE tick; visibility only, never a fabricated fill
