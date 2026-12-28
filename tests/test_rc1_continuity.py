@@ -23,6 +23,11 @@ def test_rc1_new_engine_flags_default_off():
     assert cfg.evidence_dedupe_enabled is False
     assert cfg.pre_ai_cheap_checks_enabled is False
     assert cfg.two_wave_review_enabled is False
+    # Raised daily review ceiling allows scaling with AI-call budget (max 500)
+    assert EngineConfig(max_reviews_per_day=250).max_reviews_per_day == 250
+    import pytest
+    with pytest.raises(Exception):
+        EngineConfig(max_reviews_per_day=501)
 
 
 from backend.investor_gate import record_verdict

@@ -84,7 +84,7 @@ class EngineConfig(BaseModel):
     shortlist: int = Field(2, ge=1, le=5)
     cooldown: int = Field(600, ge=60, le=3600)
     timeout: int = Field(25, ge=3, le=90)
-    max_reviews_per_day: int = Field(10, ge=1, le=100)
+    max_reviews_per_day: int = Field(10, ge=1, le=500)
     clarification_rounds: int = Field(1, ge=0, le=1)
     paper_slippage_bps: int = Field(5, ge=0, le=50)
     paper_impact_bps: int = Field(5, ge=0, le=50)
@@ -371,6 +371,7 @@ class Engine:
         self._synthesize_hybrid = synthesize_hybrid
         from backend.split_key_router import SplitKeyRoleRouter
         self.split_key_router = SplitKeyRoleRouter()
+        self._last_held_rest_poll: float = 0.0
         self._preadmission_gate_cache: dict = {}
         # RC1 optional lifecycle/scheduler hooks (attached by app.py; gated by EngineConfig flags default OFF)
         self.drain_controller = None
@@ -1536,6 +1537,24 @@ class Engine:
                     continue
             waiting.append(symbol)
         self.protection_waiting = tuple(waiting)
+        # Keep held positions refreshed with a rate-limited read-only REST quote check if WS tick is missing/stale
+        if (self.discovery and positions and hasattr(self.market, "lock") and hasattr(self.market, "catalog")
+                and monotonic() - getattr(self, "_last_held_rest_poll", 0.0) >= 15.0):
+            stale_held = {}
+            with self.market.lock:
+                for p in positions:
+                    sym = p["symbol"]
+                    if (quotes.get(sym) or {}).get("source") != "LIVE":
+                        cat = self.market.catalog.get(sym)
+                        if cat and cat.get("instrument_key"):
+                            stale_held[sym] = {"instrument_key": cat["instrument_key"]}
+            if stale_held:
+                self._last_held_rest_poll = monotonic()
+                try:
+                    collect(self.market, load_settings(store), stale_held, priority=True)
+                    quotes, _ = self.market.quote_snapshot()
+                except MarketError:
+                    pass
         self.monitor_daily_loss(store, quotes, int(time()))  # after exits, so it never delays them
 
     @staticmethod
@@ -1642,6 +1661,17 @@ class Engine:
                     allowed = False  # Emergency Stop: no new autonomous entries (protective exits run elsewhere)
                 if allowed and self.evidence_paused(store):
                     allowed = False  # MR-32: evidence layer failing; fail closed until a fetch succeeds or manual resume
+                # Always keep held positions pinned in Upstox WS priority tier 1 even when entries are paused/cap-reached
+                if hasattr(self.market, "prioritize"):
+                    try:
+                        with store.connect() as conn:
+                            held_pin = [r[0] for r in conn.execute(
+                                "SELECT symbol FROM positions WHERE quantity > 0 UNION SELECT symbol FROM managed_positions"
+                            )]
+                        if held_pin:
+                            self.market.prioritize(held_pin)
+                    except Exception:
+                        pass
                 done_jobs = [job for job in self.review_jobs if job.done()]
                 for finished in done_jobs:
                     self.review_jobs.discard(finished)
@@ -1805,7 +1835,9 @@ class Engine:
                     ranked.sort(key=lambda row: row["symbol"] not in rotations)
                     if self.discovery:
                         with store.connect() as conn:
-                            held = [row[0] for row in conn.execute("SELECT symbol FROM managed_positions")]
+                            held = [row[0] for row in conn.execute(
+                                "SELECT symbol FROM positions WHERE quantity > 0 UNION SELECT symbol FROM managed_positions"
+                            )]
                         self.market.prioritize([*held, *hints, *rotations, *universe, *[row["symbol"] for row in self.queue], *[row["symbol"] for row in ranked[:40]]])
                     available = max(0, capacity - len(self.queue))
                     if available and self.discovery and policy.mode == "paper":
