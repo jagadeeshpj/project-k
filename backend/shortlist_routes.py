@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from backend import shortlist_store
 from backend.shortlist_config import ShortlistSettings, load_settings, save_settings
-from backend.shortlist_research import ResearchDispatcher, oldest_queued_age_s
+from backend.shortlist_research import ResearchDispatcher, oldest_queued_age_s, queue_health
 from backend.shortlist_triggers import freshness_label
 from backend.shortlist_types import HORIZONS, Horizon
 from backend.upstox import load_settings as load_market_settings
@@ -171,6 +171,10 @@ def shortlist_router(pipeline, current_store, market, research_service) -> APIRo
             expired_unrun = int(expired_row[0]["n"]) if expired_row else 0
             mon = monitoring(store, conn, settings, now)
             current_ai = None if mon["state"] == "EMERGENCY_STOP" else ai_current(conn, research_service)
+            q_health = (
+                queue_health(conn, settings=settings, now=int(now), active_workers=1 if current_ai else 0)
+                if has_sr else {}
+            )
         sp = st.get("speed") or {}
         enough = (sp.get("samples") or 0) >= 3  # measured speed only once there are 3 samples
         speed = {k: sp.get(k) if enough else None for k in ("instruments_per_s", "reviews_per_h", "eta_s")}
@@ -203,6 +207,12 @@ def shortlist_router(pipeline, current_store, market, research_service) -> APIRo
                 "current": current_ai,
                 "oldest_queued_age_s": oldest_age,
                 "expired_unrun": expired_unrun,
+                **{k: q_health[k] for k in (
+                    "queued", "dispatched", "done_today", "failed_today", "dropped_today",
+                    "completion_rate", "failure_rate", "active_workers", "ai_daily_cap",
+                    "ai_used_today", "ai_reserves", "budget_free_for_ordinary",
+                    "dispatch_blocked_reason",
+                ) if k in q_health},
             },
             "decisions": decisions,
             "next": {"reassessment_at": nxt.get("reassessment_at"), "window_at": nxt.get("window_at"), "due": due},

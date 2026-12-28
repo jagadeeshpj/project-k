@@ -148,6 +148,203 @@ def oldest_queued_age_s(conn, now: int) -> int | None:
     return max(0, int(now) - int(row[0]))
 
 
+def _day_start_epoch(now: int) -> int:
+    dt = datetime.fromtimestamp(int(now), IST)
+    return int(dt.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+
+
+def queue_health(conn, *, settings, now: int, active_workers: int = 0) -> dict:
+    """Return queue age, throughput, completion/failure rates, active workers, and any dispatch block reason."""
+    now = int(now)
+    day_start = _day_start_epoch(now)
+    counts = {r[0]: int(r[1]) for r in conn.execute("SELECT state, COUNT(*) FROM shortlist_research GROUP BY state")}
+    done_today = int(conn.execute(
+        "SELECT COUNT(*) FROM shortlist_research WHERE state='DONE' AND completed_at IS NOT NULL AND completed_at>=?",
+        (day_start,),
+    ).fetchone()[0])
+    failed_today = int(conn.execute(
+        "SELECT COUNT(*) FROM shortlist_research WHERE state='FAILED' AND COALESCE(completed_at, queued_at)>=?",
+        (day_start,),
+    ).fetchone()[0])
+    dropped_today = int(conn.execute(
+        "SELECT COUNT(*) FROM shortlist_research WHERE state='DROPPED' AND COALESCE(completed_at, queued_at)>=?",
+        (day_start,),
+    ).fetchone()[0])
+    terminal_today = done_today + failed_today
+    completion_rate = round(done_today / terminal_today, 4) if terminal_today > 0 else None
+    failure_rate = round(failed_today / terminal_today, 4) if terminal_today > 0 else None
+    oldest_age = oldest_queued_age_s(conn, now)
+
+    has_req = bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='research_ai_requests'").fetchone())
+    used_today = 0
+    if has_req:
+        day_str = datetime.fromtimestamp(now, IST).strftime("%Y-%m-%d")
+        used_today = int(conn.execute(
+            """SELECT COUNT(*) FROM research_ai_requests WHERE day=?
+               AND (session_id IN (SELECT research_id FROM shortlist_research_runs)
+                    OR session_id IN (SELECT research_id FROM shortlist_research WHERE research_id IS NOT NULL))""",
+            (day_str,),
+        ).fetchone()[0])
+    res = {k: int(getattr(settings, k, v)) for k, v in RESERVE_DEFAULTS.items()}
+    reserves_total = sum(res.values())
+    daily_cap = int(getattr(settings, "ai_daily_calls", 0))
+    outstanding = int(counts.get("DISPATCHED", 0))
+    free_raw = daily_cap - used_today - outstanding * CALLS_PER_JOB
+    free_ordinary = free_raw - reserves_total
+    blocked_reason = None
+    if counts.get("QUEUED", 0) > 0:
+        if free_ordinary < CALLS_PER_JOB:
+            blocked_reason = "DAILY_BUDGET_BELOW_JOB_MIN"
+        elif outstanding >= int(getattr(settings, "outstanding_ai_jobs", 1)):
+            blocked_reason = "OUTSTANDING_JOB_CAP"
+    return {
+        "queued": int(counts.get("QUEUED", 0)),
+        "dispatched": outstanding,
+        "done_today": done_today,
+        "failed_today": failed_today,
+        "expired_unrun": int(counts.get("EXPIRED_UNRUN", 0)),
+        "dropped_today": dropped_today,
+        "oldest_queued_age_s": oldest_age,
+        "completion_rate": completion_rate,
+        "failure_rate": failure_rate,
+        "active_workers": int(active_workers),
+        "ai_daily_cap": daily_cap,
+        "ai_used_today": used_today,
+        "ai_reserves": reserves_total,
+        "budget_free_for_ordinary": free_ordinary,
+        "dispatch_blocked_reason": blocked_reason,
+    }
+
+
+def classify_queue_backlog(
+    conn,
+    *,
+    now: int,
+    active_exchange: str = "NSE",
+    quotes: dict | None = None,
+    gate_verdicts: dict | None = None,
+    authorized_horizons: set[str] | None = None,
+) -> list[dict]:
+    """Read-only classifier labelling every EXPIRED_UNRUN and QUEUED row as recoverable, expired, duplicate, blocked, or invalid."""
+    now = int(now)
+    rows = [
+        dict(r) for r in conn.execute(
+            "SELECT * FROM shortlist_research WHERE state IN ('EXPIRED_UNRUN', 'QUEUED') ORDER BY id"
+        ).fetchall()
+    ]
+    latest_by_key: dict[tuple[str, str], int] = {}
+    for r in rows:
+        key = (str(r.get("symbol") or "").upper(), str(r.get("horizon") or ""))
+        if r.get("state") == "QUEUED":
+            latest_by_key[key] = max(latest_by_key.get(key, -1), int(r["id"]))
+    out = []
+    for r in rows:
+        sym = str(r.get("symbol") or "")
+        sym_u = sym.upper()
+        horizon = str(r.get("horizon") or "")
+        key = (sym_u, horizon)
+        reasons = []
+        classification = "recoverable"
+        # Validate symbol format
+        try:
+            research_settings(sym)
+        except Exception:
+            classification = "invalid"
+            reasons.append("invalid_symbol")
+        if classification == "recoverable":
+            row_ex = "BSE" if sym_u.startswith("BSE:") else "NSE"
+            if active_exchange != "BOTH" and row_ex != active_exchange.upper():
+                classification = "blocked"
+                reasons.append(f"exchange_mismatch:{row_ex}!={active_exchange}")
+            elif r["state"] == "QUEUED" and latest_by_key.get(key, -1) > int(r["id"]):
+                classification = "duplicate"
+                reasons.append("superseded_by_newer_queued_row")
+            elif r["state"] == "EXPIRED_UNRUN":
+                classification = "expired"
+                reasons.append("expired_unrun")
+            elif r.get("expires_at") is not None and int(r["expires_at"]) <= now:
+                classification = "expired"
+                reasons.append("past_expires_at")
+        if classification == "recoverable":
+            if authorized_horizons is not None and horizon not in authorized_horizons:
+                classification = "blocked"
+                reasons.append(f"horizon_unauthorized:{horizon}")
+            elif gate_verdicts is not None:
+                gv = gate_verdicts.get(sym_u)
+                if gv is None:
+                    classification = "blocked"
+                    reasons.append("investor_gate_missing")
+                elif gv.get("verdict") != "PASS":
+                    classification = "blocked"
+                    reasons.append(f"investor_gate:{gv.get('verdict')}")
+                elif gv.get("expires_at") is not None and float(gv["expires_at"]) <= now:
+                    classification = "blocked"
+                    reasons.append("investor_gate_expired")
+            if classification == "recoverable" and quotes is not None:
+                q = quotes.get(sym) or quotes.get(sym_u)
+                if not q or q.get("source") != "LIVE":
+                    classification = "blocked"
+                    reasons.append("quote_unavailable_or_stale")
+        if not reasons:
+            reasons.append("eligible_for_revalidation")
+        out.append({
+            "id": int(r["id"]),
+            "symbol": sym,
+            "horizon": horizon,
+            "state": r["state"],
+            "queued_at": r.get("queued_at"),
+            "expires_at": r.get("expires_at"),
+            "age_s": max(0, now - int(r["queued_at"])) if r.get("queued_at") else None,
+            "classification": classification,
+            "reasons": reasons,
+        })
+    return out
+
+
+def revalidate_for_requeue(
+    conn,
+    row: dict,
+    *,
+    now: int,
+    quote: dict | None,
+    gate_verdict: dict | None,
+    authorized_horizons: set[str] | None,
+) -> tuple[bool, str]:
+    """Revalidate a historical/expired row before requeueing. Explicitly refuses stale BUY replays."""
+    now = int(now)
+    if str(row.get("decision_action") or row.get("action") or "").upper() == "BUY" or row.get("is_stale_buy_replay"):
+        return False, "stale_buy_replay_prohibited"
+    sym = str(row.get("symbol") or "")
+    horizon = str(row.get("horizon") or "")
+    try:
+        research_settings(sym)
+    except Exception:
+        return False, "invalid_symbol"
+    if authorized_horizons is not None and horizon not in authorized_horizons:
+        return False, f"horizon_unauthorized:{horizon}"
+    if not isinstance(quote, dict) or quote.get("source") != "LIVE":
+        return False, "stale_or_missing_quote"
+    trade_time = quote.get("trade_time")
+    if not isinstance(trade_time, (int, float)) or not (-5 <= now - trade_time <= 60):
+        return False, "quote_expired"
+    ttl = _row_ttl_s(horizon)
+    queued_at = row.get("queued_at")
+    if isinstance(queued_at, (int, float)) and now - queued_at > ttl:
+        return False, "evidence_stale_for_horizon"
+    if not isinstance(gate_verdict, dict) or gate_verdict.get("verdict") != "PASS":
+        return False, "investor_gate_not_pass"
+    exp = gate_verdict.get("expires_at")
+    if isinstance(exp, (int, float)) and exp <= now:
+        return False, "investor_gate_expired"
+    existing = conn.execute(
+        "SELECT id FROM shortlist_research WHERE symbol=? AND horizon=? AND state IN ('QUEUED','DISPATCHED') AND id<>? LIMIT 1",
+        (sym, horizon, int(row.get("id") or -1)),
+    ).fetchone()
+    if existing:
+        return False, "duplicate_open_job"
+    return True, "ok"
+
+
 class ResearchDispatcher:
     def __init__(self, store, *, begin=research_state.begin):
         self.store, self.begin = store, begin
@@ -155,7 +352,7 @@ class ResearchDispatcher:
             _ensure_schema(conn)
 
     def enqueue(self, conn, dossier, *, trigger_key: str | None, now: int, ttl_s: int | None = None) -> int | None:
-        """Dedup by evidence; a DROPPED/FAILED/EXPIRED_UNRUN row, or a DONE row older than ttl_s, is re-queued (I6)."""
+        """Dedup by evidence; supersede older QUEUED rows for the same (symbol, horizon) (I6)."""
         expires_at = min(next_ist_trading_day_boundary(now), int(now) + _row_ttl_s(dossier.horizon, ttl_s))
         cur = conn.execute("""INSERT INTO shortlist_research(symbol,horizon,fingerprint,trigger_key,state,queued_at,expires_at)
             VALUES(?,?,?,?,'QUEUED',?,?) ON CONFLICT(symbol,horizon,fingerprint) DO UPDATE SET state='QUEUED',
@@ -166,6 +363,12 @@ class ResearchDispatcher:
                             now - (ttl_s or 0)))
         if not cur.rowcount:
             return None
+        superseded_outcome = json.dumps({"reason": "superseded_by_newer_evidence", "superseded_at": int(now)})
+        conn.execute(
+            "UPDATE shortlist_research SET state='DROPPED', outcome=? "
+            "WHERE symbol=? AND horizon=? AND state='QUEUED' AND fingerprint<>?",
+            (superseded_outcome, dossier.symbol, dossier.horizon, dossier.fingerprint),
+        )
         return conn.execute("SELECT id FROM shortlist_research WHERE symbol=? AND horizon=? AND fingerprint=?",
                             (dossier.symbol, dossier.horizon, dossier.fingerprint)).fetchone()[0]
 
