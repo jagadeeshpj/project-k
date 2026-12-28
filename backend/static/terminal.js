@@ -1442,6 +1442,25 @@ async function refreshProviders(fill) {
       extraBox.replaceChildren(empty("No additional pool keys saved for " + providerNames[provName] + "."));
     } else {
       const list = extraKeys.map((entry) => {
+        const isPaid = entry.tier === "paid";
+        const tierLabel = isPaid
+          ? `PAID · ${entry.role_scope === "main_agent" ? "Main Agent" : "Any"} · ₹${Math.round(entry.monthly_cap_inr || 950)}/mo`
+          : "FREE · Pool";
+        const actions = node("span");
+        actions.style.display = "inline-flex";
+        actions.style.gap = "6px";
+        const toggle = node("button", isPaid ? "Switch to Free" : "Switch to Paid (₹950/mo)");
+        toggle.type = "button";
+        toggle.addEventListener("click", async () => {
+          try {
+            const body = isPaid
+              ? { tier: "free", role_scope: "any", monthly_cap_inr: 0 }
+              : { tier: "paid", role_scope: "main_agent", monthly_cap_inr: 950 };
+            await api(`providers/${provName}/keys/${entry.slot}`, "PATCH", body);
+            text("provider-extra-message", `Updated ${entry.label} to ${isPaid ? "FREE · Pool" : "PAID · Main Agent (₹950/mo)"}.`);
+            await refreshProviders(false);
+          } catch (error) { text("provider-extra-message", error.message); }
+        });
         const rm = node("button", "Remove");
         rm.type = "button";
         rm.addEventListener("click", async () => {
@@ -1452,9 +1471,10 @@ async function refreshProviders(fill) {
             await refreshProviders(false);
           } catch (error) { text("provider-extra-message", error.message); }
         });
-        return [entry.label, `Slot #${entry.slot}`, entry.endpoint || "Default endpoint", rm];
+        actions.append(toggle, rm);
+        return [entry.label, `Slot #${entry.slot}`, tierLabel, entry.endpoint || "Default endpoint", actions];
       });
-      extraBox.replaceChildren(makeTable(["Label", "Slot", "Endpoint", "Action"], list));
+      extraBox.replaceChildren(makeTable(["Label", "Slot", "Tier / Role", "Endpoint", "Action"], list));
     }
   }
 }
@@ -1498,19 +1518,29 @@ $("provider-remove").addEventListener("click", async () => {
     await refreshProviders(true);
   } catch (error) { text("provider-message", error.message); }
 });
+$("provider-extra-tier")?.addEventListener("change", () => {
+  if ($("provider-extra-cap-wrap")) $("provider-extra-cap-wrap").hidden = $("provider-extra-tier").value !== "paid";
+});
 $("provider-extra-key-form")?.addEventListener("submit", async (event) => {
   event.preventDefault();
   const name = $("provider-name").value;
+  const tier = $("provider-extra-tier")?.value || "free";
+  const capRaw = $("provider-extra-cap")?.valueAsNumber;
   const payload = {
     label: $("provider-extra-label").value.trim(),
     token: $("provider-extra-token").value,
     endpoint: name === "compatible" ? $("provider-extra-endpoint").value.trim() : "",
+    tier,
+    role_scope: tier === "paid" ? "main_agent" : "any",
+    monthly_cap_inr: tier === "paid" ? (Number.isFinite(capRaw) && capRaw > 0 ? capRaw : 950) : 0,
   };
   try {
     const res = await api(`providers/${name}/keys`, "POST", payload);
     resetSecret("provider-extra-token");
     $("provider-extra-label").value = "";
     if ($("provider-extra-endpoint")) $("provider-extra-endpoint").value = "";
+    if ($("provider-extra-tier")) $("provider-extra-tier").value = "free";
+    if ($("provider-extra-cap-wrap")) $("provider-extra-cap-wrap").hidden = true;
     text("provider-extra-message", `Added ${res.label} (${res.key_count} total keys for ${providerNames[name]}).`);
     await refreshProviders(false);
   } catch (error) { text("provider-extra-message", error.message); }

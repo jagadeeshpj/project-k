@@ -241,6 +241,16 @@ def buddy_analysis_router(current_store, market, providers, fixture_mode, ai_rou
             log.info("buddy-analysis no eligible model: %s", rejections[:3])
             return {**ai, "reason": "No eligible AI model. Register a free or local model in AI Router."}
         try:
+            if (hasattr(ai_router.providers, "main_agent_paid_complete")
+                    and ai_router.providers.key_count(store, "gemini", tier="paid") > 0):
+                paid = await ai_router.providers.main_agent_paid_complete(
+                    store, PROMPT, public, max_tokens=700, model="gemini-3.5-flash",
+                    timeout=12, expect_json=False, agent="Buddy",
+                )
+                if paid and paid[0].strip():
+                    text, meta = paid
+                    return {"state": "ok", "label": "AI (Paid Main Agent)", "provider": "gemini",
+                            "model": meta["model"], "tier": "paid", "text": NUMBER.sub(REDACTED, text)}
             text, route = await ai_router.complete(store, "Buddy", PROMPT, payload, lambda raw: raw.strip(), diagnostic=True,
                                                    max_tokens=700, external=public, expect_json=False)
             return {"state": "ok", "label": "AI", "provider": route["provider"], "model": route["model"], "text": NUMBER.sub(REDACTED, text)}

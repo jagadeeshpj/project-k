@@ -330,10 +330,12 @@ async function render(host) {
   const paintMaster = () => {
     const rows = sortedItems(S.items);
     if (!rows.length) { listHost.replaceChildren(stateMsg("empty", S.items.length ? "No records match your search." : `No ${S.filter.replaceAll("-", " ")} records yet.`)); return; }
+    const hideItem = S.filter === "decisions";
+    const headers = hideItem ? ["Time", "Symbol", "Status", "Summary"] : ["Time", "Symbol", "Item", "Status", "Summary"];
     listHost.replaceChildren(
       h("p", { class: "act-scroll-hint" }, "Scroll horizontally to view all columns →"),
-      h("table", { class: "ws-table act-table" },
-        h("thead", {}, h("tr", {}, ["Time", "Symbol", "Item", "Status", "Summary"].map((t) => h("th", { scope: "col" }, t)))),
+      h("table", { class: hideItem ? "ws-table act-table act-table-4col" : "ws-table act-table" },
+        h("thead", {}, h("tr", {}, headers.map((t) => h("th", { scope: "col" }, t)))),
         h("tbody", {}, rows.map((it) => h("tr", {
           class: "act-row",
           "aria-selected": S.selectedId === it.id ? "true" : null,
@@ -341,9 +343,9 @@ async function render(host) {
         },
           h("td", { class: "act-time" }, it.ts ? fmtTime(it.ts) : "—"),
           h("td", {}, h("button", { type: "button", class: "act-link", onclick: (e) => { e.stopPropagation(); S.selectedId = it.id; paintMaster(); paintDetail(it); } }, it.symbol || "—")),
-          h("td", {}, it.title || "—"),
+          hideItem ? null : h("td", {}, it.title || "—"),
           h("td", {}, badge(it.status || "—", it.severity >= 3 ? "neg" : it.severity === 2 ? "warn" : "")),
-          h("td", { class: "act-summary" }, it.subtitle || "—"))))));
+          h("td", { class: "act-summary", title: it.subtitle || "" }, it.subtitle || "—"))))));
   };
   paintMaster();
 }

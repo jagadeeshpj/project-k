@@ -1053,6 +1053,34 @@ class Engine:
                    "reports": summary, "created_at": utcnow()}
         if gate:
             payload["investor_gate"] = gate
+        paid_meta = None
+        if (hasattr(self.providers, "main_agent_paid_complete")
+                and self.providers.key_count(store, "gemini", tier="paid") > 0
+                and store.setting("emergency_stop") != "true"
+                and not blocked
+                and len(votes) == len(ROLES)):
+            synth_prompt = (
+                "You are the advisory Main Brain synthesizing five completed specialist reviews for an NSE/BSE stock. "
+                "Write a concise 2-3 sentence objective summary of the consensus, key risk, and action. "
+                "Do not give investment advice or override the computed action."
+            )
+            synth_payload = {
+                "symbol": symbol,
+                "score": payload["score"],
+                "action": action,
+                "reason": reason,
+                "specialists": [
+                    {"agent": r["agent"], "verdict": r["verdict"], "rationale": str(r["rationale"] or "")[:200]}
+                    for r in summary
+                ],
+            }
+            paid_res = await self.providers.main_agent_paid_complete(
+                store, synth_prompt, synth_payload, max_tokens=220, model="gemini-3.5-flash",
+                timeout=6, expect_json=False, agent="Main Brain",
+            )
+            if paid_res and paid_res[0].strip():
+                payload["main_brain_synthesis"] = paid_res[0].strip()
+                paid_meta = paid_res[1]
         with store.connect() as conn:
             if gate:
                 gate_record(store, conn, symbol.upper(), evidence, gate, forced,
@@ -1083,6 +1111,11 @@ class Engine:
                      payload["action"], version)
             for ev_name, ev_detail in deferred_audits:
                 store.audit(ev_name, ev_detail, conn)
+            if paid_meta:
+                store.audit("main_brain_paid_synthesis", {
+                    "candidate": identifier, "symbol": symbol, "model": paid_meta["model"],
+                    "cost_inr": paid_meta["cost_inr"], "latency_ms": paid_meta["latency_ms"],
+                }, conn)
             store.audit("consensus_completed", {"candidate": identifier, "symbol": symbol, "decision": payload["action"],
                                                 "decision_id": payload["id"], "valid_responses": len(votes), "reason": reason}, conn)
         horizon = row.get("strategy", "intraday")

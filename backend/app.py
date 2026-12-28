@@ -568,7 +568,7 @@ def hybrid_status(request: Request):
     from backend.split_key_router import SplitKeyRoleRouter
     env_flag = os.environ.get("NEXUS_LLM_ENABLED")
     mode = AIExecutionMode.DETERMINISTIC.value if (env_flag or "").strip().lower() in {"0", "false", "no"} else AIExecutionMode.HYBRID.value
-    split_status = SplitKeyRoleRouter().status(store)
+    split_status = SplitKeyRoleRouter().status(store, providers=providers)
     return {
         "ai_execution_mode": mode,
         "read_only_upstox": True,

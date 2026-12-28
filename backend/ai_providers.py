@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from decimal import Decimal, ROUND_UP
 import json
+import math
 from collections import defaultdict
 from threading import Lock
 from time import perf_counter
@@ -245,8 +246,43 @@ def load_rate_limits(store, now=None):
 MAX_EXTRA_KEYS = 10
 
 
+VALID_KEY_TIERS = ("free", "paid")
+VALID_ROLE_SCOPES = ("any", "main_agent")
+MAIN_AGENT_ROLES = frozenset({"main brain", "main_brain", "main_agent", "buddy"})
+DEFAULT_PAID_MONTHLY_CAP_INR = 950.0
+
+
+def _normalize_key_tier(raw, default="free") -> str:
+    val = str(raw if raw is not None else default).strip().lower()
+    if val not in VALID_KEY_TIERS:
+        raise ProviderError("Key billing tier must be 'free' or 'paid'", 422)
+    return val
+
+
+def _normalize_role_scope(raw, tier: str) -> str:
+    default = "main_agent" if tier == "paid" else "any"
+    val = str(raw if raw is not None else default).strip().lower()
+    if val not in VALID_ROLE_SCOPES:
+        raise ProviderError("Key role scope must be 'any' or 'main_agent'", 422)
+    return val
+
+
+def _normalize_monthly_cap_inr(raw, tier: str) -> float:
+    if raw is None or raw == "":
+        return DEFAULT_PAID_MONTHLY_CAP_INR if tier == "paid" else 0.0
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        raise ProviderError("Monthly INR cap must be a valid number", 422) from None
+    if not math.isfinite(val) or val < 0.0 or val > 100000.0:
+        raise ProviderError("Monthly INR cap must be between 0 and 100000", 422)
+    if tier == "paid" and val <= 0.0:
+        raise ProviderError("Paid key requires a positive monthly INR cap", 422)
+    return round(val, 2)
+
+
 def extra_key_metadata(store, name: str) -> list[dict]:
-    """Return non-secret metadata [{slot, label, endpoint}] for extra DPAPI keys."""
+    """Return non-secret metadata [{slot, label, endpoint, tier, role_scope, monthly_cap_inr}] for extra DPAPI keys."""
     if store is None:
         return []
     with store.connect() as conn:
@@ -265,19 +301,40 @@ def extra_key_metadata(store, name: str) -> list[dict]:
             continue
         slot = item.get("slot")
         if isinstance(slot, int) and 1 <= slot <= MAX_EXTRA_KEYS:
+            raw_tier = str(item.get("tier") or "free").strip().lower()
+            tier = raw_tier if raw_tier in VALID_KEY_TIERS else "free"
+            raw_scope = str(item.get("role_scope") or ("main_agent" if tier == "paid" else "any")).strip().lower()
+            role_scope = raw_scope if raw_scope in VALID_ROLE_SCOPES else ("main_agent" if tier == "paid" else "any")
+            try:
+                raw_cap = float(item.get("monthly_cap_inr", DEFAULT_PAID_MONTHLY_CAP_INR if tier == "paid" else 0.0))
+                cap = round(min(100000.0, max(0.0, raw_cap)), 2) if math.isfinite(raw_cap) else (DEFAULT_PAID_MONTHLY_CAP_INR if tier == "paid" else 0.0)
+            except (TypeError, ValueError):
+                cap = DEFAULT_PAID_MONTHLY_CAP_INR if tier == "paid" else 0.0
             out.append({
                 "slot": slot,
                 "label": str(item.get("label") or f"Key {slot + 1}")[:48],
                 "endpoint": str(item.get("endpoint") or "")[:250],
+                "tier": tier,
+                "role_scope": role_scope,
+                "monthly_cap_inr": cap,
             })
     return sorted(out, key=lambda x: x["slot"])
 
 
 def save_extra_key_metadata(store, name: str, items: list[dict]) -> None:
-    clean = [
-        {"slot": int(i["slot"]), "label": str(i.get("label") or f"Key {i['slot'] + 1}")[:48], "endpoint": str(i.get("endpoint") or "")[:250]}
-        for i in sorted(items, key=lambda x: int(x["slot"]))
-    ]
+    clean = []
+    for i in sorted(items, key=lambda x: int(x["slot"])):
+        tier = _normalize_key_tier(i.get("tier"), "free")
+        role_scope = _normalize_role_scope(i.get("role_scope"), tier)
+        cap = _normalize_monthly_cap_inr(i.get("monthly_cap_inr"), tier)
+        clean.append({
+            "slot": int(i["slot"]),
+            "label": str(i.get("label") or f"Key {i['slot'] + 1}")[:48],
+            "endpoint": str(i.get("endpoint") or "")[:250],
+            "tier": tier,
+            "role_scope": role_scope,
+            "monthly_cap_inr": cap,
+        })
     store.set_setting("ai_provider_keys:" + name, json.dumps(clean))
 
 
@@ -286,6 +343,7 @@ class Providers:
         self.transport = transport
         self.semaphore = asyncio.Semaphore(5)
         self.budget_lock = Lock()
+        self._paid_lock = asyncio.Lock()
         self.health = {}
         self.rate_limits = {}
         self.local_slots = {1: asyncio.Semaphore(1), 2: asyncio.Semaphore(2)}
@@ -303,15 +361,18 @@ class Providers:
         base = WindowsTokenStore().path.parent
         return WindowsTokenStore(base / f"ai-{name}-k{int(slot)}.dpapi")
 
-    def key_entries(self, store, name: str) -> list[dict]:
-        """Return all saved key entries (primary + extra slots). Tokens stay strictly in memory."""
+    def key_entries(self, store, name: str, *, tier: str | None = None, role: str | None = None) -> list[dict]:
+        """Return saved key entries (primary + extra slots) filtered by tier/role. Tokens stay strictly in memory."""
         entries = []
         primary_store = self.secret(name)
         if primary_store.path.is_file():
             try:
                 tok = primary_store.load()
                 if tok:
-                    entries.append({"id": "primary", "label": "Primary", "slot": None, "endpoint": "", "token": tok})
+                    entries.append({
+                        "id": "primary", "label": "Primary", "slot": None, "endpoint": "",
+                        "tier": "free", "role_scope": "any", "monthly_cap_inr": 0.0, "token": tok,
+                    })
             except (OSError, ValueError):
                 pass
         for meta in extra_key_metadata(store, name):
@@ -322,22 +383,48 @@ class Providers:
             try:
                 tok = es.load()
                 if tok:
-                    entries.append({"id": f"k{slot}", "label": meta["label"], "slot": slot, "endpoint": meta["endpoint"], "token": tok})
+                    entries.append({
+                        "id": f"k{slot}", "label": meta["label"], "slot": slot, "endpoint": meta["endpoint"],
+                        "tier": meta["tier"], "role_scope": meta["role_scope"], "monthly_cap_inr": meta["monthly_cap_inr"],
+                        "token": tok,
+                    })
             except (OSError, ValueError):
                 pass
+        if tier is not None:
+            want_tier = _normalize_key_tier(tier)
+            entries = [e for e in entries if e["tier"] == want_tier]
+        if role is not None and role.strip().lower() not in MAIN_AGENT_ROLES:
+            entries = [e for e in entries if e["role_scope"] != "main_agent"]
         return entries
 
-    def key_count(self, store, name: str) -> int:
-        count = 1 if self.secret(name).path.is_file() else 0
+    def key_count(self, store, name: str, *, tier: str | None = None) -> int:
+        want_tier = _normalize_key_tier(tier) if tier is not None else None
+        count = 1 if (self.secret(name).path.is_file() and (want_tier is None or want_tier == "free")) else 0
         for meta in extra_key_metadata(store, name):
+            if want_tier is not None and meta["tier"] != want_tier:
+                continue
             if self.extra_secret(name, meta["slot"]).path.is_file():
                 count += 1
         return count
 
-    def add_extra_key(self, store, name: str, token: str, *, label: str = "", endpoint: str = "") -> dict:
+    def add_extra_key(
+        self,
+        store,
+        name: str,
+        token: str,
+        *,
+        label: str = "",
+        endpoint: str = "",
+        tier: str = "free",
+        role_scope: str | None = None,
+        monthly_cap_inr: float | None = None,
+    ) -> dict:
         token = (token or "").strip()
         if not (20 <= len(token) <= 4096) or not token.isascii() or any(ord(c) <= 32 for c in token):
             raise ProviderError("The API key must be 20-4096 printable ASCII characters with no spaces", 422)
+        clean_tier = _normalize_key_tier(tier, "free")
+        clean_scope = _normalize_role_scope(role_scope, clean_tier)
+        clean_cap = _normalize_monthly_cap_inr(monthly_cap_inr, clean_tier)
         ep = (endpoint or "").strip()
         if ep:
             if name != "compatible":
@@ -353,13 +440,66 @@ class Providers:
         if token in clean_label or (ep and token in ep):
             raise ProviderError("Enter the credential only in the API key field", 422)
         self.extra_secret(name, slot).save(token)
-        meta.append({"slot": slot, "label": clean_label, "endpoint": ep})
+        meta.append({
+            "slot": slot, "label": clean_label, "endpoint": ep,
+            "tier": clean_tier, "role_scope": clean_scope, "monthly_cap_inr": clean_cap,
+        })
         save_extra_key_metadata(store, name, meta)
         for k in list(self._key_blocked_until):
             if k[0] == name:
                 self._key_blocked_until.pop(k, None)
         self.health.pop(name, None)
-        return {"slot": slot, "label": clean_label, "endpoint": ep, "key_count": self.key_count(store, name)}
+        return {
+            "slot": slot, "label": clean_label, "endpoint": ep,
+            "tier": clean_tier, "role_scope": clean_scope, "monthly_cap_inr": clean_cap,
+            "key_count": self.key_count(store, name),
+            "free_key_count": self.key_count(store, name, tier="free"),
+            "paid_key_count": self.key_count(store, name, tier="paid"),
+        }
+
+    def update_extra_key(
+        self,
+        store,
+        name: str,
+        slot: int,
+        *,
+        label: str | None = None,
+        tier: str | None = None,
+        role_scope: str | None = None,
+        monthly_cap_inr: float | None = None,
+    ) -> dict:
+        slot = int(slot)
+        if not (1 <= slot <= MAX_EXTRA_KEYS):
+            raise ProviderError("Invalid key slot", 422)
+        meta = extra_key_metadata(store, name)
+        target = next((m for m in meta if m["slot"] == slot), None)
+        if target is None:
+            raise ProviderError("Additional key slot not found", 404)
+        new_tier = _normalize_key_tier(tier, target["tier"]) if tier is not None else target["tier"]
+        if role_scope is not None:
+            new_scope = _normalize_role_scope(role_scope, new_tier)
+        elif tier is not None:
+            new_scope = "main_agent" if new_tier == "paid" else "any"
+        else:
+            new_scope = target["role_scope"]
+        if monthly_cap_inr is not None:
+            new_cap = _normalize_monthly_cap_inr(monthly_cap_inr, new_tier)
+        elif tier is not None and new_tier == "paid" and target["monthly_cap_inr"] <= 0:
+            new_cap = DEFAULT_PAID_MONTHLY_CAP_INR
+        elif tier is not None and new_tier == "free":
+            new_cap = 0.0
+        else:
+            new_cap = target["monthly_cap_inr"]
+        new_label = (label or "").strip()[:48] or target["label"] if label is not None else target["label"]
+        target.update({"label": new_label, "tier": new_tier, "role_scope": new_scope, "monthly_cap_inr": new_cap})
+        save_extra_key_metadata(store, name, meta)
+        self._key_blocked_until.pop((name, f"k{slot}"), None)
+        return {
+            **target,
+            "key_count": self.key_count(store, name),
+            "free_key_count": self.key_count(store, name, tier="free"),
+            "paid_key_count": self.key_count(store, name, tier="paid"),
+        }
 
     def remove_extra_key(self, store, name: str, slot: int) -> dict:
         slot = int(slot)
@@ -451,21 +591,25 @@ class Providers:
                              "latency_ms": round((perf_counter() - before) * 1000), "last_error": None}
         return data
 
-    async def request(self, name, config, suffix, body=None, *, native=False, on_dispatch=None, store=None):
+    async def request(self, name, config, suffix, body=None, *, native=False, on_dispatch=None, store=None, key_tier="free", role=None):
         base = endpoint_for(name, config)
         if native and name == "ollama":
             base = base.removesuffix("/v1")
         before = perf_counter()
-        use_pool = store is not None and name != "ollama" and bool(extra_key_metadata(store, name))
+        want_tier = _normalize_key_tier(key_tier, "free")
+        use_pool = store is not None and name != "ollama" and (want_tier == "paid" or bool(extra_key_metadata(store, name)))
         if use_pool:
-            entries = self.key_entries(store, name)
+            entries = self.key_entries(store, name, tier=want_tier, role=role)
             if not entries:
-                raise ProviderError("Save the credential for this provider first", 401)
+                if want_tier == "free":
+                    raise ProviderError("No free-tier API key is saved for this provider", 401)
+                raise ProviderError("No paid API key is configured for this role", 401)
             now_t = time()
             healthy = [e for e in entries if self._key_blocked_until.get((name, e["id"]), 0) <= now_t]
             candidates = healthy if healthy else [min(entries, key=lambda e: self._key_blocked_until.get((name, e["id"]), 0))]
-            start = self._key_cursor[name] % len(candidates)
-            self._key_cursor[name] = (start + 1) % max(1, len(candidates))
+            cursor_key = (name, want_tier)
+            start = self._key_cursor[cursor_key] % len(candidates)
+            self._key_cursor[cursor_key] = (start + 1) % max(1, len(candidates))
             rotated = candidates[start:] + candidates[:start]
             last_err = None
             for idx, entry in enumerate(rotated):
@@ -500,6 +644,94 @@ class Providers:
             prior = self.health.get(name, {})
             self.health[name] = {**prior, "status": "ERROR", "last_error": str(safe)}
             raise safe from None
+
+    async def main_agent_paid_complete(
+        self,
+        store,
+        prompt: str,
+        payload: dict,
+        *,
+        max_tokens: int = 600,
+        model: str = "gemini-3.5-flash",
+        timeout: int = 8,
+        expect_json: bool = False,
+        agent: str = "Main Brain",
+    ) -> tuple[str, dict] | None:
+        """Isolated paid Gemini call strictly for Main Agent roles with hard monthly INR cap tracking."""
+        if store is None:
+            return None
+        entries = self.key_entries(store, "gemini", tier="paid", role="main_agent")
+        if not entries:
+            return None
+        caps = [float(e["monthly_cap_inr"]) for e in entries if float(e.get("monthly_cap_inr") or 0) > 0]
+        cap_inr = min(caps) if caps else DEFAULT_PAID_MONTHLY_CAP_INR
+        from backend.split_key_router import PaidBudgetGuard, SplitKeyConfig
+        guard = PaidBudgetGuard(SplitKeyConfig(
+            paid_monthly_cap_inr=cap_inr,
+            paid_daily_cap_inr=cap_inr,
+            main_brain_model=model,
+        ))
+        cfg = ProviderConfig(enabled=True, model=model, timeout=max(3, min(90, int(timeout))))
+        user_raw = json.dumps(payload, ensure_ascii=True, separators=(",", ":"))
+        body: dict = {
+            "model": model,
+            "max_tokens": max(128, int(max_tokens)),
+            "messages": [{"role": "system", "content": prompt}, {"role": "user", "content": user_raw}],
+        }
+        if model.startswith("gemini-3.") and "-lite" not in model:
+            body["reasoning_effort"] = "low"
+        if expect_json:
+            body["response_format"] = {"type": "json_object"}
+        before = perf_counter()
+        async with self._paid_lock:
+            spend = guard.spend_summary(store)
+            if float(spend["monthly_inr"]) >= cap_inr:
+                return None
+            try:
+                data = await self.request(
+                    "gemini", cfg, "/chat/completions", body,
+                    store=store, key_tier="paid", role="main_agent",
+                )
+            except (ProviderError, TimeoutError, ValueError, OSError):
+                return None
+            try:
+                choice = data["choices"][0]
+                message = choice["message"]
+                raw_content = message.get("content")
+                if isinstance(raw_content, list):
+                    answer = "".join(
+                        part.get("text", "") for part in raw_content
+                        if isinstance(part, dict) and part.get("type") in (None, "text") and isinstance(part.get("text"), str)
+                    )
+                else:
+                    answer = raw_content
+                if not isinstance(answer, str) or not answer.strip():
+                    return None
+                usage = data.get("usage") or {}
+                inbound = usage.get("prompt_tokens") or 0
+                outbound = usage.get("completion_tokens") or 0
+                comp_details = usage.get("completion_tokens_details") or {}
+                thoughts = comp_details.get("reasoning_tokens") if isinstance(comp_details, dict) else 0
+                cost_inr = guard.record_usage(
+                    store,
+                    input_tokens=inbound,
+                    output_tokens=outbound,
+                    thoughts_tokens=thoughts or 0,
+                    model=model,
+                )
+            except (KeyError, IndexError, TypeError, ValueError, AttributeError):
+                return None
+        elapsed_ms = round((perf_counter() - before) * 1000)
+        return answer.strip(), {
+            "provider": "gemini",
+            "model": model,
+            "tier": "paid",
+            "agent": agent,
+            "slot": entries[0]["slot"],
+            "cost_inr": cost_inr,
+            "latency_ms": elapsed_ms,
+            "monthly_cap_inr": cap_inr,
+        }
 
     async def catalog(self, name, config, *, store=None):
         if name == "ollama":
@@ -686,6 +918,8 @@ class Providers:
                     elif name == "gemini" and model.startswith("gemini-3.") and "-lite" not in model:
                         body["reasoning_effort"] = "low"
                         body["max_tokens"] = max(int(max_tokens), 560)
+                    elif name == "gemini" and model.startswith("gemini-3.") and "-lite" in model:
+                        body["max_tokens"] = max(int(max_tokens), 520)
             path = "/chat/completions"
         options = {"native": True} if local_native else {}
         if request_id:
@@ -696,7 +930,7 @@ class Providers:
                     conn.execute(f"UPDATE {request_table} SET dispatched_at=unixepoch() WHERE id=?", (request_id,))
             options["on_dispatch"] = record_dispatch
         try:
-            data = await self.request(name, config, path, body, store=store, **options)
+            data = await self.request(name, config, path, body, store=store, key_tier="free", role=agent, **options)
         except ProviderError as error:
             used_groq_schema = (
                 name == "groq"
@@ -706,7 +940,7 @@ class Providers:
             if used_groq_schema and error.kind == "invalid_schema":
                 fallback_body = {**body, "response_format": {"type": "json_object"}}
                 try:
-                    data = await self.request(name, config, path, fallback_body, store=store, **options)
+                    data = await self.request(name, config, path, fallback_body, store=store, key_tier="free", role=agent, **options)
                 except (ProviderError, asyncio.CancelledError):
                     self.finish_request(store, request_id, "FAILED_OR_INTERRUPTED", before, research=research)
                     raise

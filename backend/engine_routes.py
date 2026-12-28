@@ -168,6 +168,8 @@ def engine_router(engine, providers, current_store, ai_router):
             "settings": config_for(store, name).model_dump(), "default_endpoint": endpoint,
             "credential_saved": providers.secret(name).path.is_file(),
             "key_count": providers.key_count(store, name),
+            "free_key_count": providers.key_count(store, name, tier="free"),
+            "paid_key_count": providers.key_count(store, name, tier="paid"),
             "extra_keys": extra_key_metadata(store, name),
             "health": providers.health.get(name, {"status": "UNTESTED"}), "usage": providers.usage(store, name),
         } for name, endpoint in ENDPOINTS.items()}, headers={"Cache-Control": "no-store"})
@@ -265,21 +267,73 @@ def engine_router(engine, providers, current_store, ai_router):
             token = body.get("token", "")
             label_val = body.get("label", "")
             endpoint_val = body.get("endpoint", "")
+            tier_val = body.get("tier", "free")
+            role_scope_val = body.get("role_scope")
+            cap_val = body.get("monthly_cap_inr")
             if not isinstance(token, str) or not isinstance(label_val, str) or not isinstance(endpoint_val, str):
+                raise ValueError
+            if not isinstance(tier_val, str) or (role_scope_val is not None and not isinstance(role_scope_val, str)):
                 raise ValueError
         except (ValueError, TypeError):
             raise HTTPException(422, "Additional key payload must be a JSON object within 16 KB") from None
         store = current_store()
         try:
-            result = providers.add_extra_key(store, name, token, label=label_val, endpoint=endpoint_val)
+            result = providers.add_extra_key(
+                store, name, token, label=label_val, endpoint=endpoint_val,
+                tier=tier_val, role_scope=role_scope_val, monthly_cap_inr=cap_val,
+            )
             with store.connect() as conn:
                 conn.execute("DELETE FROM ai_router_circuits WHERE provider=?", (name,))
-            store.audit("provider_extra_key_added", {"provider": name, "slot": result["slot"], "label": result["label"]})
+            store.audit("provider_extra_key_added", {
+                "provider": name, "slot": result["slot"], "label": result["label"],
+                "tier": result["tier"], "role_scope": result["role_scope"], "monthly_cap_inr": result["monthly_cap_inr"],
+            })
         except ProviderError as error:
             raise HTTPException(error.status or 422, str(error)) from None
         except OSError:
             raise HTTPException(503, "Windows could not save the AI credential securely") from None
         return {"saved": True, **result}
+
+    @router.patch("/providers/{name}/keys/{slot}")
+    async def provider_update_key(name: str, slot: int, request: Request):
+        localhost_settings(request)
+        verify_name(name)
+        if request.headers.get("content-type", "").partition(";")[0] != "application/json":
+            raise HTTPException(415, "JSON is required")
+        try:
+            buffer = bytearray()
+            async for chunk in request.stream():
+                buffer.extend(chunk)
+                if len(buffer) > 4096:
+                    raise ValueError
+            body = json.loads(buffer)
+            if not isinstance(body, dict):
+                raise ValueError
+            label_val = body.get("label")
+            tier_val = body.get("tier")
+            role_scope_val = body.get("role_scope")
+            cap_val = body.get("monthly_cap_inr")
+            if (label_val is not None and not isinstance(label_val, str)) or (
+                tier_val is not None and not isinstance(tier_val, str)
+            ) or (role_scope_val is not None and not isinstance(role_scope_val, str)):
+                raise ValueError
+        except (ValueError, TypeError):
+            raise HTTPException(422, "Key update payload must be a JSON object within 4 KB") from None
+        store = current_store()
+        try:
+            result = providers.update_extra_key(
+                store, name, slot, label=label_val, tier=tier_val,
+                role_scope=role_scope_val, monthly_cap_inr=cap_val,
+            )
+            with store.connect() as conn:
+                conn.execute("DELETE FROM ai_router_circuits WHERE provider=?", (name,))
+            store.audit("provider_extra_key_updated", {
+                "provider": name, "slot": result["slot"], "label": result["label"],
+                "tier": result["tier"], "role_scope": result["role_scope"], "monthly_cap_inr": result["monthly_cap_inr"],
+            })
+        except ProviderError as error:
+            raise HTTPException(error.status or 422, str(error)) from None
+        return {"updated": True, **result}
 
     @router.delete("/providers/{name}/keys/{slot}")
     def provider_remove_key(name: str, slot: int, request: Request):
@@ -323,7 +377,10 @@ def engine_router(engine, providers, current_store, ai_router):
                 for r in conn.execute("SELECT provider, model, failures, blocked_until FROM ai_router_circuits ORDER BY provider, model")
             )
         prov_cfgs = tuple((name, config_for(store, name).model_dump_json()) for name in ENDPOINTS)
-        creds = tuple((name, providers.key_count(store, name) > 0) for name in ENDPOINTS if name not in {"ollama", "compatible"})
+        creds = tuple(
+            (name, providers.key_count(store, name, tier="free"), providers.key_count(store, name, tier="paid"))
+            for name in ENDPOINTS if name not in {"ollama", "compatible"}
+        )
         cache_key = (
             str(store.path),
             config.model_dump_json(),
@@ -335,7 +392,7 @@ def engine_router(engine, providers, current_store, ai_router):
         )
         now_m = monotonic()
         from backend.split_key_router import SplitKeyRoleRouter
-        split_status = SplitKeyRoleRouter().status(store)
+        split_status = SplitKeyRoleRouter().status(store, providers=providers)
         spend_usd = _ai_spend_usd(store)
         news_app = _news_approvability(store, policy)
         if readiness_cache["key"] == cache_key and now_m < readiness_cache["expires"] and readiness_cache["payload"] is not None:
@@ -561,7 +618,7 @@ def engine_router(engine, providers, current_store, ai_router):
         rc_hits = readiness_cache["hits"]
         rc_misses = readiness_cache["misses"]
         from backend.split_key_router import SplitKeyRoleRouter
-        split_status = SplitKeyRoleRouter().status(store)
+        split_status = SplitKeyRoleRouter().status(store, providers=providers)
         return {
             "total_decisions": total_decisions,
             "legacy_excluded_count": legacy_excluded_count,

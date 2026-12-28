@@ -683,26 +683,54 @@ class SplitKeyRoleRouter:
                 "result": deterministic_fallback(),
             }
 
-    def status(self, store=None, *, today: str | None = None) -> dict[str, Any]:
+    def status(self, store=None, *, today: str | None = None, providers=None) -> dict[str, Any]:
         """Public status payload. NEVER contains raw API keys."""
         spend = self.budget.spend_summary(store, today=today)
         main_route = self.select_route("MAIN_BRAIN", store, today=today)
         spec_route = self.select_route("TECHNICAL", store, today=today)
         rate_in, rate_out = pricing_per_million_usd(self.config.main_brain_model, as_of_date=spend["day_utc"])
+        paid_key_configured = bool(self.config.paid_api_key)
+        free_key_configured = bool(self.config.free_api_key)
+        main_brain_tier = "paid_tier_1" if main_route.tier == "PAID" else main_route.tier.lower()
+        main_brain_model = main_route.model
+        paid_daily_cap_inr = spend["daily_cap_inr"]
+        paid_monthly_cap_inr = spend["monthly_cap_inr"]
+        paid_budget_locked = spend["paid_budget_locked"]
+        paid_budget_lock_reason = spend["lock_reason"]
+        active_in_engine_review = False
+        status_only = True
+        note = "SplitKeyRoleRouter is status-only and NOT called by Engine.review() (AIRouter handles specialist calls)"
+        if providers is not None and not self.config.paid_api_key and store is not None and hasattr(providers, "key_entries"):
+            paid_entries = providers.key_entries(store, "gemini", tier="paid", role="main_agent")
+            free_entries = providers.key_entries(store, "gemini", tier="free")
+            if paid_entries:
+                caps = [float(e["monthly_cap_inr"]) for e in paid_entries if float(e.get("monthly_cap_inr") or 0) > 0]
+                cap_inr = min(caps) if caps else 950.0
+                paid_key_configured = True
+                free_key_configured = bool(free_entries)
+                paid_monthly_cap_inr = cap_inr
+                paid_daily_cap_inr = cap_inr
+                paid_budget_locked = float(spend["monthly_inr"]) >= cap_inr
+                paid_budget_lock_reason = "monthly_cap_reached" if paid_budget_locked else None
+                main_brain_tier = "free" if paid_budget_locked else "paid_tier_1"
+                main_brain_model = "gemini-3.5-flash" if not paid_budget_locked else self.config.specialist_model
+                active_in_engine_review = True
+                status_only = False
+                note = "DPAPI pool paid Gemini key is isolated strictly to Main Agent roles with monthly INR cap enforcement."
         return {
-            "active_in_engine_review": False,
-            "status_only": True,
-            "note": "SplitKeyRoleRouter is status-only and NOT called by Engine.review() (AIRouter handles specialist calls)",
-            "main_brain_tier": "paid_tier_1" if main_route.tier == "PAID" else main_route.tier.lower(),
-            "main_brain_model": main_route.model,
+            "active_in_engine_review": active_in_engine_review,
+            "status_only": status_only,
+            "note": note,
+            "main_brain_tier": main_brain_tier,
+            "main_brain_model": main_brain_model,
             "specialists_tier": "free_tier" if spec_route.tier == "FREE" else (
                 "paid_allowed" if spec_route.tier == "PAID" else "deterministic"
             ),
             "specialists_model": spec_route.model,
             "specialist_fallback_model": self.config.specialist_fallback_model,
             "allow_paid_specialists": self.config.allow_paid_specialists,
-            "paid_key_configured": bool(self.config.paid_api_key),
-            "free_key_configured": bool(self.config.free_api_key),
+            "paid_key_configured": paid_key_configured,
+            "free_key_configured": free_key_configured,
             "shared_key_warning": self.config.shared_key_warning,
             "grounding_enabled": False,
             "thinking_level": self.config.thinking_level,
@@ -717,10 +745,10 @@ class SplitKeyRoleRouter:
             "pricing_output_usd_per_m": rate_out,
             "paid_daily_inr": spend["daily_inr"],
             "paid_monthly_inr": spend["monthly_inr"],
-            "paid_daily_cap_inr": spend["daily_cap_inr"],
-            "paid_monthly_cap_inr": spend["monthly_cap_inr"],
-            "paid_budget_locked": spend["paid_budget_locked"],
-            "paid_budget_lock_reason": spend["lock_reason"],
+            "paid_daily_cap_inr": paid_daily_cap_inr,
+            "paid_monthly_cap_inr": paid_monthly_cap_inr,
+            "paid_budget_locked": paid_budget_locked,
+            "paid_budget_lock_reason": paid_budget_lock_reason,
             "free_retry_count": self.free_retry_count,
             "free_fallback_model_count": self.free_fallback_model_count,
             "free_degraded_count": self.free_degraded_count,

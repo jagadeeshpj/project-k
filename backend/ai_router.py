@@ -99,7 +99,7 @@ class Route:
 
 
 DEFAULT_PROVIDER_CONCURRENCY = {"gemini": 2, "groq": 2, "openrouter": 2}
-DEFAULT_PROVIDER_PACING = {"gemini": 0.4, "groq": 0.4, "openrouter": 0.5}
+DEFAULT_PROVIDER_PACING = {"gemini": 0.25, "groq": 0.3, "openrouter": 0.4}
 
 
 def _cooldown_seconds(kind, status, count, retry_after=None):
@@ -408,7 +408,13 @@ class AIRouter:
             model = route.profile
             model_name = model.model.removeprefix("models/") if model.provider == "gemini" else model.model
             local = local_inference(model.provider, route.config)
-            kc = self.providers.key_count(store, model.provider) if (not local and hasattr(self.providers, "key_count")) else 1
+            if not local and hasattr(self.providers, "key_count"):
+                try:
+                    kc = self.providers.key_count(store, model.provider, tier="free") if model.tier == "free" else self.providers.key_count(store, model.provider)
+                except TypeError:
+                    kc = self.providers.key_count(store, model.provider)
+            else:
+                kc = 1
             gate = self.local_gate(f"{model.provider}/{model.model}", route.config.concurrency) if local else self._slot_for(model.provider, key_count=kc)
             before = monotonic()
             request = None
