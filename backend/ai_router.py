@@ -116,6 +116,11 @@ class Route:
 
 DEFAULT_PROVIDER_CONCURRENCY = {"gemini": 2, "groq": 2, "openrouter": 2}
 DEFAULT_PROVIDER_PACING = {"gemini": 0.25, "groq": 0.3, "openrouter": 0.4}
+DEFAULT_MODEL_PACING: dict[tuple[str, str], float] = {("groq", "qwen/qwen3.8-27b"): 2.5}
+DEFAULT_MODEL_RPM_CAPS: dict[tuple[str, str], int] = {("groq", "qwen/qwen3.8-27b"): 20}
+ROLE_MODEL_EXCLUSIONS: dict[str, set[tuple[str, str]]] = {
+    "critical review": {("groq", "openai/gpt-oss-120b")},
+}
 
 
 def _cooldown_seconds(kind, status, count, retry_after=None, *, provider=None, model=None):
@@ -128,7 +133,7 @@ def _cooldown_seconds(kind, status, count, retry_after=None, *, provider=None, m
         return 900
     if kind == "rate_limit" or status == 429:
         if provider == "groq" and model == "qwen/qwen3.8-27b":
-            return round(min(180, 10 * 2 ** min(max(count - 1, 0), 4)) + uniform(0, 2))
+            return round(min(180, 20 * 2 ** min(max(count - 1, 0), 4)) + uniform(0, 2))
         return round(min(600, 15 * 2 ** min(max(count - 1, 0), 6)) + uniform(0, 3))
     if kind == "reasoning_truncated":
         # Deterministic budget mismatch on this model: short probe once, then quarantine.
@@ -158,15 +163,20 @@ def _cooldown_seconds(kind, status, count, retry_after=None, *, provider=None, m
 
 
 class AIRouter:
-    def __init__(self, providers, *, provider_concurrency=None, pacing_seconds=None):
+    def __init__(self, providers, *, provider_concurrency=None, pacing_seconds=None,
+                 model_pacing_seconds=None, model_rpm_caps=None):
         self.providers = providers
         self.assignments = {}
         self.inflight = {}
         self._concurrency = {**DEFAULT_PROVIDER_CONCURRENCY, **(provider_concurrency or {})}
         self._pacing = {**DEFAULT_PROVIDER_PACING, **(pacing_seconds or {})}
+        self._model_pacing = {**DEFAULT_MODEL_PACING, **(model_pacing_seconds or {})}
+        self._model_rpm_caps = {**DEFAULT_MODEL_RPM_CAPS, **(model_rpm_caps or {})}
         self.provider_slots = {}
         self._pace_locks = defaultdict(asyncio.Lock)
         self._next_dispatch = {}
+        self._model_pace_locks = defaultdict(asyncio.Lock)
+        self._next_model_dispatch = {}
         self._active_by_provider = defaultdict(int)
         self.local_slot = asyncio.Condition()
         self.local_model = None
@@ -185,6 +195,7 @@ class AIRouter:
 
     async def _pace(self, provider, model=None):
         interval = float(self._pacing.get(provider, 0.0))
+        model_interval = float(self._model_pacing.get((provider, model), 0.0)) if model else 0.0
         extra_wait = 0.0
         if model:
             rl = getattr(self.providers, "rate_limits", {}).get((provider, model))
@@ -192,6 +203,15 @@ class AIRouter:
                 rst = (rl.get("reset_tokens_at") or 0.0) - time()
                 if rst > 0:
                     extra_wait = min(5.0, rst)
+        if model_interval > 0:
+            async with self._model_pace_locks[(provider, model)]:
+                now = monotonic()
+                scheduled = max(now, self._next_model_dispatch.get((provider, model), 0.0))
+                self._next_model_dispatch[(provider, model)] = scheduled + model_interval
+                model_wait = max(scheduled - now, extra_wait)
+            if model_wait > 0:
+                await asyncio.sleep(model_wait)
+            extra_wait = 0.0
         if interval <= 0 and extra_wait <= 0:
             return
         async with self._pace_locks[provider]:
@@ -223,12 +243,17 @@ class AIRouter:
         day = day_key()
         now = int(time())
         complex_task = agent in COMPLEX
+        agent_norm = str(agent or "").strip().lower().replace("_", " ")
         with store.connect() as conn:
             states = circuits(conn)
             stats = {(row["provider"], row["model"]): row for row in conn.execute("""SELECT provider,model,
                 SUM(CASE WHEN day=? THEN 1 ELSE 0 END) AS issued, AVG(CASE WHEN status='VALID' THEN latency_ms END) AS latency,
                 AVG(CASE WHEN status='VALID' THEN 1.0 WHEN status='INVALID_OUTPUT' THEN 0.0 END) AS reliability
                 FROM ai_router_attempts WHERE created>=? GROUP BY provider,model""", (day, now - 7 * 86400))}
+            rpm_counts = {(row["provider"], row["model"]): row["cnt"] for row in conn.execute(
+                "SELECT provider,model,COUNT(*) AS cnt FROM ai_router_attempts WHERE created>=? GROUP BY provider,model",
+                (now - 60,),
+            )}
         preferred = config.preferences.get(agent) or preferred
         routes = []
         provider_configs = {name: config_for(store, name) for name in PRIORITY}
@@ -287,6 +312,15 @@ class AIRouter:
                     if rejections is not None:
                         rejections.append((identifier, "provider rate-limit quota exhausted"))
                     continue
+            if not diagnostic and not only and (provider, model) in ROLE_MODEL_EXCLUSIONS.get(agent_norm, ()):
+                if rejections is not None:
+                    rejections.append((identifier, "model excluded for this role due to schema reliability"))
+                continue
+            rpm_cap = self._model_rpm_caps.get((provider, model), 0)
+            if rpm_cap > 0 and rpm_counts.get((provider, model), 0) >= rpm_cap:
+                if rejections is not None:
+                    rejections.append((identifier, "model local RPM cap reached"))
+                continue
             metrics = stats.get((provider, model), {})
             issued, latency, ratio = (metrics[key] for key in ("issued", "latency", "reliability")) if metrics else (0, None, None)
             total = sum(item["issued"] for (name, _), item in stats.items() if name == provider)
@@ -326,10 +360,19 @@ class AIRouter:
         model = route.profile
         with store.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            now = int(time())
             state = conn.execute("""SELECT MAX(blocked_until) FROM ai_router_circuits WHERE provider=? AND model IN ('',?)""",
                                  (model.provider, model.model)).fetchone()[0]
-            if state and state > int(time()):
+            if state and state > now:
                 return None
+            rpm_cap = self._model_rpm_caps.get((model.provider, model.model), 0)
+            if rpm_cap > 0:
+                recent_rpm = conn.execute(
+                    "SELECT COUNT(*) FROM ai_router_attempts WHERE provider=? AND model=? AND created>=?",
+                    (model.provider, model.model, now - 60),
+                ).fetchone()[0]
+                if recent_rpm >= rpm_cap:
+                    return None
             day = day_key()
             total, issued = conn.execute("""SELECT COUNT(*),COALESCE(SUM(CASE WHEN model=? THEN 1 ELSE 0 END),0)
                                            FROM ai_router_attempts WHERE day=? AND provider=?""",

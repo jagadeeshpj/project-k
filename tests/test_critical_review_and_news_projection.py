@@ -28,8 +28,9 @@ def _setup(tmp_path, profiles, *, allow_market=True, allow_review=True):
 
 
 def test_groq_json_validate_failed_falls_back_once_to_json_object(tmp_path, monkeypatch):
+    # openai/gpt-oss-120b is excluded for Critical Review due to schema reliability.
     store, session = _setup(tmp_path, [
-        ModelProfile(provider="groq", model="openai/gpt-oss-120b", tier="free", complex=True, json_mode=True),
+        ModelProfile(provider="groq", model="qwen/qwen3.8-27b", tier="free", complex=True, json_mode=True),
     ])
     bodies = []
 
@@ -59,7 +60,7 @@ def test_groq_json_validate_failed_falls_back_once_to_json_object(tmp_path, monk
     router = AIRouter(providers, pacing_seconds={"groq": 0.0})
     engine = Engine(None, providers, router)
     raw = {"symbol": "SJVN", "evidence": {"market": {"indicators": {"relative_volume": 2.5}}}}
-    result, _, error = asyncio.run(engine.review(store, "Critical Review", "groq", raw, 15, "openai/gpt-oss-120b", session_id=session))
+    result, _, error = asyncio.run(engine.review(store, "Critical Review", "groq", raw, 15, "qwen/qwen3.8-27b", session_id=session))
     assert not error and result is not None and result.decision == "HOLD"
     assert len(bodies) == 2  # strict schema -> exactly 1 json_object fallback
     assert bodies[0]["max_tokens"] >= 420  # Critical Review base headroom raised
@@ -81,8 +82,9 @@ def test_groq_json_validate_failed_falls_back_once_to_json_object(tmp_path, monk
     }),
 ])
 def test_groq_fallback_invalid_outputs_fail_closed(tmp_path, monkeypatch, fallback_response):
+    # openai/gpt-oss-120b is excluded for Critical Review due to schema reliability.
     store, session = _setup(tmp_path, [
-        ModelProfile(provider="groq", model="openai/gpt-oss-120b", tier="free", complex=True, json_mode=True),
+        ModelProfile(provider="groq", model="qwen/qwen3.8-27b", tier="free", complex=True, json_mode=True),
     ])
     calls = {"n": 0}
 
@@ -99,14 +101,15 @@ def test_groq_fallback_invalid_outputs_fail_closed(tmp_path, monkeypatch, fallba
     router = AIRouter(providers, pacing_seconds={"groq": 0.0})
     engine = Engine(None, providers, router)
     raw = {"symbol": "SJVN", "evidence": {"market": {"indicators": {"relative_volume": 2.5}}}}
-    result, _, error = asyncio.run(engine.review(store, "Critical Review", "groq", raw, 15, "openai/gpt-oss-120b", session_id=session))
+    result, _, error = asyncio.run(engine.review(store, "Critical Review", "groq", raw, 15, "qwen/qwen3.8-27b", session_id=session))
     assert result is None and error is not None
     assert calls["n"] == 2  # at most one fallback attempt
 
 
 def test_groq_non_schema_400_does_not_fallback(tmp_path, monkeypatch):
+    # openai/gpt-oss-120b is excluded for Critical Review due to schema reliability.
     store, session = _setup(tmp_path, [
-        ModelProfile(provider="groq", model="openai/gpt-oss-120b", tier="free", complex=True, json_mode=True),
+        ModelProfile(provider="groq", model="qwen/qwen3.8-27b", tier="free", complex=True, json_mode=True),
     ])
     calls = {"n": 0}
 
@@ -121,7 +124,7 @@ def test_groq_non_schema_400_does_not_fallback(tmp_path, monkeypatch):
     router = AIRouter(providers, pacing_seconds={"groq": 0.0})
     engine = Engine(None, providers, router)
     raw = {"symbol": "SJVN", "evidence": {"market": {"indicators": {"relative_volume": 2.5}}}}
-    result, _, error = asyncio.run(engine.review(store, "Critical Review", "groq", raw, 15, "openai/gpt-oss-120b", session_id=session))
+    result, _, error = asyncio.run(engine.review(store, "Critical Review", "groq", raw, 15, "qwen/qwen3.8-27b", session_id=session))
     assert result is None and error is not None
     assert calls["n"] == 1  # NO fallback on non-schema HTTP 400
 

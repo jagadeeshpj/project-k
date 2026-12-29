@@ -49,8 +49,9 @@ def _setup(tmp_path, profiles):
     }),
 ])
 def test_critical_review_enforcement_blocks_weak_approvals(tmp_path, monkeypatch, fixture_id, symbol, cr_payload):
+    # openai/gpt-oss-120b is excluded for Critical Review due to schema reliability.
     store, session = _setup(tmp_path, [
-        ModelProfile(provider="groq", model="openai/gpt-oss-120b", tier="free", complex=True, json_mode=True),
+        ModelProfile(provider="groq", model="qwen/qwen3.8-27b", tier="free", complex=True, json_mode=True),
     ])
 
     def upstream(_req):
@@ -64,14 +65,15 @@ def test_critical_review_enforcement_blocks_weak_approvals(tmp_path, monkeypatch
     engine = Engine(None, providers, AIRouter(providers, pacing_seconds={"groq": 0.0}))
     raw = {"symbol": symbol, "evidence": {"market": {"indicators": {"relative_volume": 2.0}}}}
     result, _, error = asyncio.run(engine.review(
-        store, "Critical Review", "groq", raw, 15, "openai/gpt-oss-120b", session_id=session
+        store, "Critical Review", "groq", raw, 15, "qwen/qwen3.8-27b", session_id=session
     ))
     assert result is None and error is not None, f"Fixture #{fixture_id} {symbol} should have been rejected!"
 
 
 def test_critical_review_approve_passes_with_checked_objections_and_no_risks(tmp_path, monkeypatch):
+    # openai/gpt-oss-120b is excluded for Critical Review due to schema reliability.
     store, session = _setup(tmp_path, [
-        ModelProfile(provider="groq", model="openai/gpt-oss-120b", tier="free", complex=True, json_mode=True),
+        ModelProfile(provider="groq", model="qwen/qwen3.8-27b", tier="free", complex=True, json_mode=True),
     ])
     good = {
         "decision": "APPROVE", "evidence": ["market"],
@@ -88,7 +90,7 @@ def test_critical_review_approve_passes_with_checked_objections_and_no_risks(tmp
     engine = Engine(None, providers, AIRouter(providers, pacing_seconds={"groq": 0.0}))
     result, _, error = asyncio.run(engine.review(
         store, "Critical Review", "groq", {"symbol": "INFY", "evidence": {"market": {"indicators": {"relative_volume": 1.5}}}},
-        15, "openai/gpt-oss-120b", session_id=session,
+        15, "qwen/qwen3.8-27b", session_id=session,
     ))
     assert not error and result is not None and result.decision == "APPROVE"
     assert len(result.objections_checked) == 2
@@ -129,7 +131,8 @@ def test_rate_limits_persist_ignore_expired_and_live_overrides(tmp_path):
         def usage(self, _s, _n):
             return {"daily_tokens": 0, "monthly_tokens": 0, "estimated_monthly_usd": 0.0}
 
-    routes = AIRouter(LiveOverride()).ranked(restarted, "Critical Review", 1024)
+    # openai/gpt-oss-120b is excluded for Critical Review but remains eligible for Fundamental Research.
+    routes = AIRouter(LiveOverride()).ranked(restarted, "Fundamental Research", 1024)
     assert [r.profile.model for r in routes] == ["openai/gpt-oss-120b"]
 
 

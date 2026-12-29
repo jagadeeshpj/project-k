@@ -231,8 +231,9 @@ def test_router_receives_only_projected_external_bundle_when_no_session_or_resea
 @pytest.mark.parametrize("scope_kind", ["session", "research"])
 @pytest.mark.parametrize("role", list(ROLES))
 def test_cloud_transport_never_receives_raw_evidence_on_active_paths(tmp_path, monkeypatch, scope_kind, role):
+    # openai/gpt-oss-120b is excluded for Critical Review due to schema reliability.
     store = Store(tmp_path / f"{scope_kind}_{role.replace(' ', '_')}.db")
-    _enable_cloud(store)
+    _enable_cloud(store, model="qwen/qwen3.8-27b")
     scope = ({"session_id": authorize(store, SessionSettings(), int(time()) + 3600)}
              if scope_kind == "session"
              else {"research_id": begin(store, ResearchSettings(mode="individual", symbols=["INFY"], ai_calls=10))})
@@ -256,6 +257,6 @@ def test_cloud_transport_never_receives_raw_evidence_on_active_paths(tmp_path, m
     providers = Providers(httpx2.MockTransport(upstream))
     monkeypatch.setattr(providers, "headers", lambda _: {})
     engine = Engine(None, providers, AIRouter(providers, pacing_seconds={"groq": 0.0}))
-    result, _, error = asyncio.run(engine.review(store, role, "groq", _raw_evidence(), 10, "openai/gpt-oss-120b", **scope))
+    result, _, error = asyncio.run(engine.review(store, role, "groq", _raw_evidence(), 10, "qwen/qwen3.8-27b", **scope))
     assert error is None and result is not None and result.decision == "HOLD"
     assert len(seen_payloads) == 1
