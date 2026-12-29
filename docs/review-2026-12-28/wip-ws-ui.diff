@@ -1,0 +1,718 @@
+# WIP UI Files Patch (Archived & Discarded in Checkpoint A)
+# All 5 files (`guardian.css`, `guardian.js`, `mission.css`, `mission.js`, `radar.css`)
+# were verified UNMOUNTED / UNREACHABLE across backend templates, routes, and JS imports,
+# backed up here and discarded via `git checkout --` on those 5 paths only.
+
+diff --git a/backend/static/ws/guardian.css b/backend/static/ws/guardian.css
+index b43b0aa..4e61847 100644
+--- a/backend/static/ws/guardian.css
++++ b/backend/static/ws/guardian.css
+@@ -1,15 +1,73 @@
+-/* guardian: owned by its lane. Tokens only. */
++/* guardian: pro-trader execution desk + portfolio guardian. Tokens only. */
+ #ws-guardian .g-head { display: flex; align-items: center; gap: var(--gap); flex-wrap: wrap; }
+-#ws-guardian .g-head h1 { margin: 0; font-size: 16px; }
++#ws-guardian .g-head h1 { margin: 0; font-size: 16px; font-family: var(--font-fig); letter-spacing: .03em; }
+ #ws-guardian .g-note, #ws-guardian .g-sub { color: var(--muted); font-size: 12px; }
+ #ws-guardian .g-sub { display: block; }
+ #ws-guardian .g-stack { display: grid; gap: var(--gap); min-width: 0; }
+ #ws-guardian .g-pos, #ws-guardian strong.g-pos { color: var(--pos); }
+ #ws-guardian .g-neg, #ws-guardian strong.g-neg { color: var(--neg); }
+ #ws-guardian .g-flat { color: var(--muted); }
++#ws-guardian .g-status-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 12px; padding: 6px 10px; background: var(--panel); border: 1px solid var(--line-strong); border-radius: var(--radius-lg); }
++#ws-guardian .g-stats-bar { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; margin-top: 6px; padding: 6px 10px; background: var(--raised); border: 1px solid var(--line); border-radius: var(--radius-sm); font-size: 12px; color: var(--muted); }
++#ws-guardian .g-stats-bar strong { color: var(--text); font-family: var(--font-mono); font-variant-numeric: tabular-nums; margin-inline-start: 4px; }
+ #ws-guardian .g-sym { background: none; border: 0; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; padding: 0 var(--cell-x); min-width: var(--target-min); }
+ #ws-guardian .g-sym[aria-pressed="true"] { text-decoration: underline; }
+ #ws-guardian .g-link { color: var(--accent); white-space: nowrap; }
++#ws-guardian .g-row-acts { display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; }
++#ws-guardian .g-exit-btn { background: var(--neg-tint); color: var(--neg); border: 1px solid var(--neg); border-radius: var(--radius-sm); padding: 0 8px; min-height: 22px; font: 600 11px var(--font-ui); cursor: pointer; }
++#ws-guardian .g-exit-btn:hover { background: var(--neg); color: var(--on-accent); }
++
++/* Two-column Pro Order Desk */
++#ws-guardian .g-desk { display: grid; gap: 12px; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); align-items: start; }
++@media (max-width: 1020px) { #ws-guardian .g-desk { grid-template-columns: minmax(0, 1fr); } }
++#ws-guardian .g-ticket { display: grid; gap: 10px; padding: 10px; border: 1px solid var(--line-strong); border-top: 3px solid var(--pos); border-radius: var(--radius-lg); background: var(--bg); }
++#ws-guardian .g-ticket[data-side="SELL"] { border-top-color: var(--neg); }
++#ws-guardian .g-ticket-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
++#ws-guardian .g-ticket-grid { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); }
++#ws-guardian .g-field { display: grid; gap: 3px; font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
++#ws-guardian .g-field input, #ws-guardian .g-field select { width: 100%; box-sizing: border-box; background: var(--panel); color: var(--text); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); padding: 0 8px; font: 500 12px var(--font-mono); text-transform: none; letter-spacing: 0; }
++#ws-guardian .g-field.is-dim { opacity: .55; }
++#ws-guardian .g-presets { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
++#ws-guardian .g-presets button { background: var(--raised); color: var(--muted); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); padding: 0 8px; min-height: 24px; font: 600 11px var(--font-mono); cursor: pointer; }
++#ws-guardian .g-presets button:hover { color: var(--text); background: var(--hover); border-color: var(--accent); }
++#ws-guardian .g-rr-strip { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 6px 8px; background: var(--raised); border: 1px solid var(--line); border-radius: var(--radius-sm); font: 500 11px var(--font-mono); color: var(--muted); }
++#ws-guardian .g-rr-strip strong { color: var(--text); }
++#ws-guardian .g-ticket-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
++#ws-guardian .g-btn-preview { background: var(--raised); color: var(--text); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); padding: 0 14px; font: 600 12px var(--font-ui); cursor: pointer; }
++#ws-guardian .g-btn-preview:hover { background: var(--hover); }
++#ws-guardian .g-btn-submit { background: var(--pos); color: var(--on-accent); border: 1px solid var(--pos); border-radius: var(--radius-sm); padding: 0 16px; font: 700 12px var(--font-ui); cursor: pointer; letter-spacing: .02em; }
++#ws-guardian .g-ticket[data-side="SELL"] .g-btn-submit { background: var(--neg); border-color: var(--neg); }
++#ws-guardian .g-btn-submit:hover { filter: brightness(1.08); }
++#ws-guardian .g-result { font-size: 12px; padding: 6px 8px; border-radius: var(--radius-sm); border: 1px solid var(--line); background: var(--panel); min-height: 20px; overflow-wrap: anywhere; }
++#ws-guardian .g-result:empty { display: none; }
++#ws-guardian .g-result.refused { color: var(--neg); border-color: var(--neg); background: var(--neg-tint); }
++#ws-guardian .g-result.ok { color: var(--pos); border-color: var(--pos); background: var(--pos-tint); }
++
++/* Market Microstructure & 5-Level Depth Ladder */
++#ws-guardian .g-depth-card { display: grid; gap: 8px; padding: 10px; border: 1px solid var(--line-strong); border-radius: var(--radius-lg); background: var(--bg); min-width: 0; }
++#ws-guardian .g-depth-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; }
++#ws-guardian .g-depth-meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(84px, 1fr)); gap: 6px; padding: 6px 8px; background: var(--raised); border: 1px solid var(--line); border-radius: var(--radius-sm); font-size: 11px; }
++#ws-guardian .g-depth-meta span { color: var(--muted); display: block; text-transform: uppercase; letter-spacing: .04em; font-size: 10px; }
++#ws-guardian .g-depth-meta strong { font-family: var(--font-mono); color: var(--text); font-size: 12px; }
++#ws-guardian .g-depth-table { width: 100%; border-collapse: collapse; font: 500 11px var(--font-mono); font-variant-numeric: tabular-nums; }
++#ws-guardian .g-depth-table th { color: var(--muted); font-weight: 600; text-transform: uppercase; font-size: 10px; letter-spacing: .04em; padding: 3px 6px; border-bottom: 1px solid var(--line); }
++#ws-guardian .g-depth-table td { padding: 3px 6px; border-bottom: 1px solid var(--border-subtle); position: relative; }
++#ws-guardian .g-depth-table td.bid-px { color: var(--pos); text-align: right; }
++#ws-guardian .g-depth-table td.ask-px { color: var(--neg); text-align: left; }
++#ws-guardian .g-depth-table td.bid-q { text-align: left; color: var(--muted); }
++#ws-guardian .g-depth-table td.ask-q { text-align: right; color: var(--muted); }
++#ws-guardian .g-depth-px { background: none; border: 0; color: inherit; font: inherit; font-weight: 600; cursor: pointer; padding: 0 2px; min-height: 20px; }
++#ws-guardian .g-depth-px:hover { text-decoration: underline; }
++#ws-guardian .g-depth-bar { display: inline-block; height: 4px; border-radius: 2px; vertical-align: middle; margin-inline: 4px; }
++#ws-guardian .g-depth-bar.bid { background: var(--pos-tint); border: 1px solid var(--pos); }
++#ws-guardian .g-depth-bar.ask { background: var(--neg-tint); border: 1px solid var(--neg); }
++
++/* Ledger tables (not .ws-table to preserve l5-guardian table.ws-table row count) */
++#ws-guardian .paper-ledger-table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
++#ws-guardian .paper-ledger-table th { text-align: left; padding: 6px; border-bottom: 1px solid var(--line-strong); color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .03em; background: var(--raised); }
++#ws-guardian .paper-ledger-table td { padding: 5px 6px; border-bottom: 1px solid var(--border-subtle); }
++#ws-guardian .paper-ledger-table tbody tr:hover { background: var(--hover); }
++
+ #ws-guardian .g-bar { display: grid; grid-template-columns: minmax(80px, 1fr) 2fr 56px; gap: var(--gap); align-items: center; padding: 2px 0; font-size: 12px; }
+ #ws-guardian .g-bar strong { text-align: right; font-family: var(--font-mono); }
+ #ws-guardian .g-track { background: var(--raised); height: 8px; border-radius: var(--radius-sm); overflow: hidden; }
+@@ -18,8 +76,6 @@
+ #ws-guardian .g-real { display: grid; gap: var(--gap); border-left: 3px solid var(--warn); padding-left: var(--gap); }
+ #ws-guardian .g-form { display: grid; gap: var(--gap); max-width: 420px; }
+ #ws-guardian .g-form label { font-size: 12px; color: var(--muted); }
+-#ws-guardian .g-result.refused { color: var(--neg); }
+-#ws-guardian .g-result.ok { color: var(--pos); }
+ #ws-guardian .g-dl { display: grid; grid-template-columns: minmax(140px, 1fr) 2fr; gap: 4px var(--gap); margin: 0; font-size: 13px; }
+ #ws-guardian .g-dl dt { color: var(--muted); }
+ #ws-guardian .g-dl dd { margin: 0; font-family: var(--font-fig); }
+diff --git a/backend/static/ws/guardian.js b/backend/static/ws/guardian.js
+index d7be91f..539dff9 100644
+--- a/backend/static/ws/guardian.js
++++ b/backend/static/ws/guardian.js
+@@ -26,7 +26,9 @@ function shell(sub) {
+   const body = { paper: paperShell, real: realShell, rotation: rotationShell, risk: riskShell }[sub]();
+   root.replaceChildren(
+     h("header", { class: "g-head" }, h("h1", {}, "Portfolio Guardian"),
+-      badge("PAPER MODE", "info"), h("span", { class: "g-note" }, "Orders and protective exits live in the Terminal.")),
++      badge("PAPER MODE", "info"),
++      badge("REAL BROKER ORDER: LOCKED", "warn"),
++      h("span", { class: "g-note" }, "Simulated fills only. Real execution is permanently disabled.")),
+     tabs("guardian", VIEWS, sub), body);
+   built = sub;
+ }
+@@ -35,10 +37,268 @@ const slot = (name, extra = {}) => (slots[name] = h("div", { class: "g-slot", ..
+ function paperShell() {
+   const detail = slot("detail");
+   detail.replaceChildren(stateMsg("empty", "Select a position to see its investor gate status."));
+-  return h("div", { class: "g-stack" }, slot("totals"),
++  return h("div", { class: "g-stack" },
++    slot("status"),
++    slot("totals"),
++    panel("Paper order ticket (PAPER ORDER · SIMULATED FILL)", buildPaperTicket()),
+     panel("Open paper positions", slot("table")),
++    h("div", { class: "ws-grid" },
++      panel("Pending paper orders", slot("pending")),
++      panel("Today's paper trades (SIMULATED FILL)", slot("trades"))),
++    panel("Rejected paper orders", slot("rejected")),
+     h("div", { class: "ws-grid" }, panel("Concentration by sector", slot("sectors")), panel("Position detail and gate", detail)));
+ }
++
++let ticketBuilt = null, ticketCtl = null;
++function ledgerTable(cols, rows, emptyText) {
++  if (!rows?.length) return stateMsg("empty", emptyText);
++  return h("table", { class: "paper-ledger-table" },
++    h("thead", {}, h("tr", {}, cols.map((c) => h("th", { scope: "col" }, c.label)))),
++    h("tbody", {}, rows.map((r) => h("tr", {}, cols.map((c) => h("td", {}, c.render ? c.render(r) : (r[c.key] ?? "—")))))));
++}
++
++function buildPaperTicket() {
++  const sym = h("input", { id: "pt-symbol", type: "text", value: "INFY", maxlength: 40, placeholder: "e.g. INFY", "aria-label": "Paper order symbol" });
++  const side = h("select", { id: "pt-side", "aria-label": "Paper order side" }, ["BUY", "SELL"].map((v) => h("option", { value: v }, v)));
++  const otype = h("select", { id: "pt-type", "aria-label": "Paper order type" }, ["MARKET", "LIMIT", "STOP_LOSS", "TARGET"].map((v) => h("option", { value: v }, v)));
++  const qty = h("input", { id: "pt-qty", type: "number", min: "1", max: "10000", value: "1", "aria-label": "Paper order quantity" });
++  const lim = h("input", { id: "pt-limit", type: "number", step: "0.05", min: "0.05", placeholder: "Limit ₹", "aria-label": "Limit price" });
++  const trg = h("input", { id: "pt-trigger", type: "number", step: "0.05", min: "0.05", placeholder: "Trigger ₹", "aria-label": "Trigger price" });
++  const slip = h("input", { id: "pt-slip", type: "number", min: "0", max: "50", value: "5", "aria-label": "Slippage bps" });
++  const stop = h("input", { id: "pt-stop", type: "number", step: "0.05", min: "0.05", placeholder: "Stop ₹", "aria-label": "Stop-loss price" });
++  const tgt = h("input", { id: "pt-target", type: "number", step: "0.05", min: "0.05", placeholder: "Target ₹", "aria-label": "Target price" });
++  const out = h("div", { class: "g-result", "data-testid": "paper-ticket-output", role: "status", "aria-live": "polite" });
++  const rrStrip = h("div", { class: "g-rr-strip", "data-testid": "paper-rr-strip" }, "Add Stop / Target prices or click Preview for R:R and breakeven.");
++  const depthBox = h("div", { class: "g-depth-card", "data-testid": "guardian-depth-card" }, stateMsg("loading", "Loading live quote & depth…"));
++
++  const wrapField = (label, el) => h("label", { class: "g-field" }, label, el);
++  const fLim = wrapField("Limit ₹", lim);
++  const fTrg = wrapField("Trigger ₹", trg);
++  let reqId = null, lastQuote = null, lastPreview = null, qTimer = null, qSeq = 0;
++
++  const syncMode = () => {
++    form.dataset.side = side.value;
++    submitBtn.textContent = side.value === "SELL" ? "Submit Paper SELL" : "Submit Paper BUY";
++    fLim.classList.toggle("is-dim", otype.value !== "LIMIT");
++    fTrg.classList.toggle("is-dim", !["STOP_LOSS", "TARGET"].includes(otype.value));
++    renderLocalRR();
++  };
++
++  const renderLocalRR = () => {
++    const serverRR = lastPreview?.risk_reward;
++    if (serverRR && Number(qty.value) === lastPreview?.quantity && sym.value.trim().toUpperCase() === lastPreview?.symbol) {
++      rrStrip.replaceChildren(...[
++        h("span", {}, "Breakeven ", h("strong", {}, fmtMoney(serverRR.breakeven_price))),
++        serverRR.rr_ratio != null ? h("span", {}, "R:R ", h("strong", { class: serverRR.rr_ratio >= 2 ? "g-pos" : serverRR.rr_ratio < 1 ? "g-neg" : "" }, `1:${serverRR.rr_ratio}`)) : null,
++        serverRR.max_loss_paise != null ? h("span", {}, "Max risk ", h("strong", { class: "g-neg" }, fmtMoney(paise(serverRR.max_loss_paise)))) : null,
++        serverRR.potential_profit_paise != null ? h("span", {}, "Est reward ", h("strong", { class: "g-pos" }, fmtMoney(paise(serverRR.potential_profit_paise)))) : null,
++        serverRR.risk_pct_of_equity != null ? h("span", {}, "Risk/Eq ", h("strong", {}, `${serverRR.risk_pct_of_equity}%`)) : null].filter(Boolean));
++      return;
++    }
++    const ref = Number(lim.value) || Number(trg.value) || Number(lastQuote?.microstructure?.ltp) || 0;
++    const s = Number(stop.value) || 0, t = Number(tgt.value) || 0, q = Math.max(1, Number(qty.value) || 1);
++    if (!ref || (!s && !t)) {
++      const notional = ref ? fmtMoney(ref * q) : "—";
++      rrStrip.replaceChildren(...[
++        h("span", {}, "Est notional ", h("strong", {}, notional)),
++        lastQuote?.held_quantity ? h("span", {}, "Held ", h("strong", {}, String(lastQuote.held_quantity))) : null,
++        h("span", {}, "Add Stop / Target for live R:R.")].filter(Boolean));
++      return;
++    }
++    const riskSh = s ? Math.abs(ref - s) : 0;
++    const rewSh = t ? Math.abs(t - ref) : 0;
++    const ratio = riskSh > 0 && rewSh > 0 ? (rewSh / riskSh).toFixed(2) : null;
++    rrStrip.replaceChildren(...[
++      h("span", {}, "Est notional ", h("strong", {}, fmtMoney(ref * q))),
++      ratio ? h("span", {}, "R:R ", h("strong", { class: +ratio >= 2 ? "g-pos" : +ratio < 1 ? "g-neg" : "" }, `1:${ratio}`)) : null,
++      riskSh ? h("span", {}, "Gross risk ", h("strong", { class: "g-neg" }, fmtMoney(riskSh * q))) : null,
++      rewSh ? h("span", {}, "Gross reward ", h("strong", { class: "g-pos" }, fmtMoney(rewSh * q))) : null].filter(Boolean));
++  };
++
++  const renderDepth = (q) => {
++    if (!q || q.error) {
++      depthBox.replaceChildren(stateMsg("unavailable", q?.error ? `Quote unavailable: ${q.error}` : "No quote available for this symbol."));
++      return;
++    }
++    const m = q.microstructure || {};
++    const srcKind = q.data_source === "LIVE" ? "pos" : q.data_source === "SIMULATED" ? "info" : "warn";
++    const levels = m.depth_levels || [];
++    const maxQty = Math.max(1, ...levels.map((l) => Math.max(l.bid_qty || 0, l.ask_qty || 0)));
++    const pickLimit = (px) => {
++      if (!px) return;
++      otype.value = "LIMIT";
++      lim.value = Number(px).toFixed(2);
++      reqId = null;
++      lastPreview = null;
++      syncMode();
++    };
++    const body = levels.length
++      ? h("table", { class: "g-depth-table" },
++          h("thead", {}, h("tr", {},
++            h("th", { style: "text-align:left" }, "Bid Qty"),
++            h("th", { style: "text-align:right" }, "Bid"),
++            h("th", { style: "text-align:left" }, "Ask"),
++            h("th", { style: "text-align:right" }, "Ask Qty"))),
++          h("tbody", {}, levels.map((l) => h("tr", {},
++            h("td", { class: "bid-q" }, l.bid_qty ? l.bid_qty.toLocaleString("en-IN") : "—",
++              l.bid_qty ? h("i", { class: "g-depth-bar bid", style: `width:${Math.max(4, Math.round(36 * l.bid_qty / maxQty))}px` }) : null),
++            h("td", { class: "bid-px" }, l.bid_price ? h("button", { type: "button", class: "g-depth-px", title: "Use as Limit price", onclick: () => pickLimit(l.bid_price) }, fmtNum(l.bid_price)) : "—"),
++            h("td", { class: "ask-px" }, l.ask_price ? h("button", { type: "button", class: "g-depth-px", title: "Use as Limit price", onclick: () => pickLimit(l.ask_price) }, fmtNum(l.ask_price)) : "—"),
++            h("td", { class: "ask-q" },
++              l.ask_qty ? h("i", { class: "g-depth-bar ask", style: `width:${Math.max(4, Math.round(36 * l.ask_qty / maxQty))}px` }) : null,
++              l.ask_qty ? l.ask_qty.toLocaleString("en-IN") : "—")))))
++      : stateMsg("empty", q.data_source === "CLOSED" ? "Order book closed outside normal cash session." : "No depth levels supplied by feed.");
++
++    depthBox.replaceChildren(...[
++      h("div", { class: "g-depth-head" },
++        h("strong", {}, `${q.symbol} · ${q.exchange}`),
++        badge(q.data_source || "UNAVAILABLE", srcKind)),
++      h("div", { class: "g-depth-meta" },
++        h("div", {}, h("span", {}, "LTP"), h("strong", {}, m.ltp != null ? fmtMoney(m.ltp) : "—")),
++        h("div", {}, h("span", {}, "Spread"), h("strong", {}, m.spread_bps != null ? `${m.spread_bps} bps` : "—")),
++        h("div", {}, h("span", {}, "Volume"), h("strong", {}, m.volume != null ? m.volume.toLocaleString("en-IN") : "—")),
++        h("div", {}, h("span", {}, "Circuits"), h("strong", {}, m.lower_circuit && m.upper_circuit ? `${fmtNum(m.lower_circuit, 0)}–${fmtNum(m.upper_circuit, 0)}` : "—")),
++        h("div", {}, h("span", {}, "Held"), h("strong", {}, String(q.held_quantity ?? 0))),
++        h("div", {}, h("span", {}, "Free Cash"), h("strong", {}, fmtMoney(paise(q.available_cash_paise))))),
++      q.auth_error ? h("p", { class: "g-sub" }, q.auth_error) : null,
++      body,
++      levels.length ? h("small", { class: "g-sub" }, "Click any bid or ask price to set a LIMIT order.") : null].filter(Boolean));
++  };
++
++  const fetchQuote = async () => {
++    const s = sym.value.trim().toUpperCase();
++    if (!s) return;
++    const seq = ++qSeq;
++    try {
++      const res = await fetch(`/api/paper-orders/quote/${encodeURIComponent(s)}`, { cache: "no-store" });
++      const j = await res.json().catch(() => ({}));
++      if (seq !== qSeq) return;
++      if (!res.ok) throw new Error(typeof j.detail === "string" ? j.detail : "Quote unavailable");
++      lastQuote = j;
++      renderDepth(j);
++      renderLocalRR();
++    } catch (e) {
++      if (seq !== qSeq) return;
++      lastQuote = null;
++      renderDepth({ error: e.message });
++    }
++  };
++  const queueQuote = () => { clearTimeout(qTimer); qTimer = setTimeout(fetchQuote, 250); };
++
++  const addQty = (delta) => { qty.value = String(Math.max(1, Math.min(10000, (Number(qty.value) || 0) + delta))); reqId = null; renderLocalRR(); };
++  const setMaxQty = () => {
++    if (side.value === "SELL" && lastQuote?.held_quantity > 0) { qty.value = String(lastQuote.held_quantity); reqId = null; renderLocalRR(); return; }
++    const maxP = lastPreview?.position_sizing?.max_affordable_qty;
++    if (maxP > 0) { qty.value = String(maxP); reqId = null; renderLocalRR(); return; }
++    const px = Number(lim.value) || Number(lastQuote?.microstructure?.ltp) || 0;
++    const budget = Math.min(Math.max(0, lastQuote?.available_cash_paise || 0), lastQuote?.buy_cap_paise || 0) / 100;
++    if (px > 0 && budget > 0) { qty.value = String(Math.max(1, Math.floor((budget * 0.995) / px))); reqId = null; renderLocalRR(); }
++  };
++  const setRisk1Pct = () => {
++    const sq = lastPreview?.position_sizing?.suggested_qty_1pct_risk;
++    if (sq > 0) { qty.value = String(sq); reqId = null; renderLocalRR(); return; }
++    const ref = Number(lim.value) || Number(lastQuote?.microstructure?.ltp) || 0;
++    const s = Number(stop.value) || 0;
++    const riskSh = ref && s ? Math.abs(ref - s) : 0;
++    const eq = Number(cache.paper?.equity) || 0;
++    if (riskSh > 0 && eq > 0) { qty.value = String(Math.max(1, Math.floor((eq * 0.01) / riskSh))); reqId = null; renderLocalRR(); }
++  };
++
++  const payload = (withId = false) => {
++    const p = {
++      symbol: sym.value.trim().toUpperCase(),
++      side: side.value,
++      order_type: otype.value,
++      quantity: Number(qty.value) || 1,
++      slippage_bps: Number(slip.value) || 0,
++    };
++    if (lim.value) p.limit_price = Number(lim.value);
++    if (trg.value) p.trigger_price = Number(trg.value);
++    if (stop.value) p.stop_price = Number(stop.value);
++    if (tgt.value) p.target_price = Number(tgt.value);
++    if (withId) { reqId ??= crypto.randomUUID(); p.request_id = reqId; }
++    return p;
++  };
++
++  const previewBtn = h("button", { type: "button", id: "pt-preview", class: "g-btn-preview", onclick: async () => {
++    out.textContent = "Previewing…";
++    try {
++      const res = await fetch("/api/paper-orders/preview", { method: "POST", cache: "no-store", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload(false)) });
++      const j = await res.json().catch(() => ({}));
++      if (!res.ok) throw new Error(typeof j.detail === "string" ? j.detail : "Preview refused");
++      lastPreview = j;
++      out.className = "g-result";
++      out.textContent = `${j.action} · ${j.data_source} · Est fill ${fmtMoney(j.estimated_fill_price)} · Slippage ${j.slippage_bps} bps (${j.slippage_paise_per_share}p/sh) · Fees ${fmtMoney(paise(j.fees_paise))} · Net ${fmtMoney(paise(j.net_paise))}${j.reason ? ` · ${j.reason}` : ""}`;
++      renderLocalRR();
++    } catch (e) { out.className = "g-result refused"; out.textContent = e.message; }
++  } }, "Preview");
++
++  const submitBtn = h("button", { type: "submit", id: "pt-submit", class: "g-btn-submit" }, "Submit Paper BUY");
++  const form = h("form", { "data-testid": "paper-order-ticket", "data-side": "BUY", class: "g-ticket", onsubmit: async (e) => {
++    e.preventDefault();
++    out.textContent = "Submitting simulated paper order…";
++    try {
++      const res = await fetch("/api/paper-orders", { method: "POST", cache: "no-store", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload(true)) });
++      const j = await res.json().catch(() => ({}));
++      if (!res.ok) throw new Error(typeof j.detail === "string" ? j.detail : j.detail?.message || "Order rejected");
++      reqId = null;
++      out.className = "g-result ok";
++      const fillInfo = j.fills?.length ? ` · Last fill ₹${fmtNum(j.fills.at(-1).price)}` : "";
++      out.textContent = `PAPER ORDER ${j.state} · ${j.side} ${j.filled_quantity}/${j.quantity} ${j.symbol} (${j.order_type})${fillInfo}${j.reason ? ` · ${j.reason}` : ""}`;
++      refresh(true);
++      fetchQuote();
++    } catch (err) { reqId = null; out.className = "g-result refused"; out.textContent = err.message; refresh(true); }
++  } },
++    h("div", { class: "g-ticket-head" },
++      badge("PAPER ORDER", "info"),
++      h("span", { class: "g-sub" }, "Simulated local fill · Real broker locked")),
++    h("div", { class: "g-ticket-grid" },
++      wrapField("Symbol", sym),
++      wrapField("Side", side),
++      wrapField("Order Type", otype),
++      wrapField("Qty", qty),
++      wrapField("Slippage (bps)", slip),
++      fLim,
++      fTrg,
++      wrapField("Stop-Loss ₹", stop),
++      wrapField("Target ₹", tgt)),
++    h("div", { class: "g-presets" },
++      h("span", { class: "g-sub", style: "margin-inline-end:4px" }, "Quick qty:"),
++      h("button", { type: "button", onclick: () => addQty(1) }, "+1"),
++      h("button", { type: "button", onclick: () => addQty(5) }, "+5"),
++      h("button", { type: "button", onclick: () => addQty(10) }, "+10"),
++      h("button", { type: "button", onclick: setRisk1Pct, title: "Size position to ~1% of equity based on Stop-Loss distance" }, "1% Risk"),
++      h("button", { type: "button", onclick: setMaxQty, title: "Max affordable shares (or full held qty on SELL)" }, "Max")),
++    rrStrip,
++    h("div", { class: "g-ticket-actions" }, previewBtn, submitBtn),
++    out);
++
++  form.addEventListener("input", () => { reqId = null; lastPreview = null; syncMode(); });
++  form.addEventListener("change", () => { reqId = null; lastPreview = null; syncMode(); });
++  sym.addEventListener("input", queueQuote);
++
++  ticketCtl = {
++    loadSymbol(s, { sideVal, qtyVal } = {}) {
++      if (!s) return;
++      sym.value = String(s).trim().toUpperCase();
++      if (sideVal) side.value = sideVal;
++      if (qtyVal) qty.value = String(qtyVal);
++      reqId = null;
++      lastPreview = null;
++      syncMode();
++      fetchQuote();
++    },
++    refreshQuote: fetchQuote,
++  };
++  syncMode();
++  ticketBuilt = h("div", { class: "g-desk" }, form, depthBox);
++  return ticketBuilt;
++}
++
++async function cancelPending(orderId) {
++  const res = await fetch(`/api/paper-orders/${encodeURIComponent(orderId)}/cancel`, { method: "POST", cache: "no-store" });
++  if (res.ok) refresh(true);
++}
+ const realShell = () => h("div", { class: "g-stack" }, h("div", { class: "g-real-banner", role: "note" },
+   badge("REAL", "warn"), " Your recorded holdings. Read-only here and separate from the paper account. Edit them in the Holdings classic view."),
+   slot("totals"), h("div", { class: "g-real" }, panel("Recorded holdings", slot("table")), panel("Broker snapshot", slot("broker"))));
+@@ -49,18 +309,73 @@ const riskShell = () => h("div", { class: "g-stack" }, slot("metrics"), h("div",
+ 
+ // ---- paper ---------------------------------------------------------------------------------------
+ function renderPaper(r) {
+-  if (r.error) { for (const k of ["totals", "table", "sectors"]) slots[k].replaceChildren(err(r.error, "Paper positions")); return; }
++  if (r.error) { for (const k of ["status", "totals", "table", "pending", "trades", "rejected", "sectors"]) slots[k].replaceChildren(err(r.error, "Paper positions")); return; }
+   const d = r.data, rows = d.positions;
+   cache.paper = d;
++  const ds = d.data_status || {};
++  const rec = d.reconciliation || {};
++  const modeKind = ds.data_mode === "LIVE MARKET DATA" ? "pos" : ds.data_mode === "SIMULATED" ? "info" : "warn";
++  slots.status.replaceChildren(h("div", { class: "g-status-bar", "data-testid": "guardian-data-status" },
++    badge(ds.data_mode || "HISTORICAL DATA", modeKind),
++    badge("PAPER POSITION", "info"),
++    badge("SIMULATED FILL", "info"),
++    badge(rec.unresolved ? `RECONCILE BLOCKED (${rec.unresolved})` : "RECONCILE OK", rec.unresolved ? "neg" : "pos"),
++    h("span", { class: "g-sub" }, `Connection: ${ds.connection || "—"} · Auth: ${ds.token_status || "—"} · Last quote: ${ds.last_quote_at ? fmtTime(ds.last_quote_at) : "None"}`)));
++
+   const withMark = rows.filter((p) => p.mark != null);
+-  const pnl = withMark.reduce((s, p) => s + pnlOf(p), 0);
++  const pnl = d.unrealized_paise != null ? paise(d.unrealized_paise) : (withMark.length ? withMark.reduce((s, p) => s + pnlOf(p), 0) : null);
+   const cost = withMark.reduce((s, p) => s + p.quantity * p.average_price, 0);
+-  slots.totals.replaceChildren(h("div", { class: "ws-metrics" },
+-    metric("Equity", fmtMoney(d.equity)), metric("Cash", fmtMoney(d.cash)),
+-    metric("Market value", fmtMoney(d.market_value)),
+-    metric("Unrealised P&L", withMark.length ? fmtMoney(pnl) : "—", tone(pnl) === "pos" ? "g-pos" : tone(pnl) === "neg" ? "g-neg" : ""),
+-    metric("Return on cost", withMark.length && cost ? fmtPct(100 * pnl / cost) : "—"),
+-    metric("Positions", String(rows.length))));
++  const realized = d.realized_net_paise != null ? paise(d.realized_net_paise) : null;
++  const netPnl = d.net_pnl_paise != null ? paise(d.net_pnl_paise) : null;
++  const dailyPnl = d.daily_pnl_paise != null ? paise(d.daily_pnl_paise) : null;
++  const fees = d.total_fees_paise != null ? paise(d.total_fees_paise) : null;
++  const ts = d.trade_stats || {};
++  slots.totals.replaceChildren(
++    h("div", { class: "ws-metrics" },
++      metric("Equity", fmtMoney(d.equity)),
++      metric("Available cash", fmtMoney(d.available_cash_paise != null ? paise(d.available_cash_paise) : d.cash)),
++      metric("Invested", fmtMoney(paise(d.invested_paise ?? Math.round(cost * 100)))),
++      metric("Market value", fmtMoney(d.market_value)),
++      metric("Realised P&L", realized == null ? "—" : fmtMoney(realized), realized == null ? "" : (tone(realized) === "pos" ? "g-pos" : tone(realized) === "neg" ? "g-neg" : "")),
++      metric("Unrealised P&L", pnl == null ? "—" : fmtMoney(pnl), pnl == null ? "" : (tone(pnl) === "pos" ? "g-pos" : tone(pnl) === "neg" ? "g-neg" : "")),
++      metric("Daily P&L", dailyPnl == null ? "—" : fmtMoney(dailyPnl), dailyPnl == null ? "" : (tone(dailyPnl) === "pos" ? "g-pos" : tone(dailyPnl) === "neg" ? "g-neg" : "")),
++      metric("Net P&L", netPnl == null ? "—" : fmtMoney(netPnl), netPnl == null ? "" : (tone(netPnl) === "pos" ? "g-pos" : tone(netPnl) === "neg" ? "g-neg" : "")),
++      metric("Total fees", fees == null ? "—" : fmtMoney(fees)),
++      metric("Return on cost", withMark.length && cost ? fmtPct(100 * (pnl ?? 0) / cost) : "—"),
++      metric("Positions", String(rows.length))),
++    h("div", { class: "g-stats-bar" },
++      h("span", {}, "Closed today", h("strong", {}, String(ts.closed_today ?? 0))),
++      h("span", {}, "Win rate today", h("strong", {}, ts.win_rate_pct != null ? `${ts.win_rate_pct}%` : "—")),
++      h("span", {}, "Gross exposure", h("strong", {}, ts.exposure_pct != null ? `${ts.exposure_pct}%` : "—")),
++      h("span", {}, "Capital utilization", h("strong", {}, ts.capital_utilization_pct != null ? `${ts.capital_utilization_pct}%` : "—"))));
++
++  slots.pending.replaceChildren(ledgerTable([
++    { key: "symbol", label: "Symbol" },
++    { key: "side", label: "Side" },
++    { key: "order_type", label: "Type" },
++    { key: "qty", label: "Fill / Qty", render: (o) => `${o.filled_quantity}/${o.quantity}` },
++    { key: "px", label: "Limit / Trigger", render: (o) => o.limit_price_paise ? fmtMoney(paise(o.limit_price_paise)) : o.trigger_price_paise ? fmtMoney(paise(o.trigger_price_paise)) : "MKT" },
++    { key: "state", label: "State", render: (o) => badge(o.state, o.state === "PARTIALLY_FILLED" ? "warn" : "info") },
++    { key: "act", label: "", render: (o) => h("button", { type: "button", onclick: () => cancelPending(o.id) }, "Cancel") },
++  ], d.pending_orders, "No pending paper orders."));
++
++  slots.trades.replaceChildren(ledgerTable([
++    { key: "symbol", label: "Symbol" },
++    { key: "side", label: "Side" },
++    { key: "quantity", label: "Qty" },
++    { key: "price", label: "Fill ₹", render: (t) => fmtNum(t.price) },
++    { key: "fee", label: "Fees", render: (t) => fmtMoney(paise(t.fee_paise)) },
++    { key: "pnl", label: "Realised", render: (t) => sig(paise(t.realized_paise)) },
++    { key: "tag", label: "Kind", render: () => badge("SIMULATED FILL", "info") },
++  ], d.today_trades, "No simulated paper trades executed today."));
++
++  slots.rejected.replaceChildren(ledgerTable([
++    { key: "symbol", label: "Symbol" },
++    { key: "side", label: "Side" },
++    { key: "order_type", label: "Type" },
++    { key: "quantity", label: "Qty" },
++    { key: "reason", label: "Rejection reason" },
++  ], d.rejected_orders, "No rejected paper orders."));
+   slots.table.replaceChildren(table([
+     { key: "symbol", label: "Symbol", render: (p) => h("button", { class: "g-sym", "aria-pressed": String(selected === p.symbol), onclick: () => pick(p.symbol) }, p.symbol) },
+     { key: "quantity", label: "Qty", num: true },
+@@ -72,9 +387,16 @@ function renderPaper(r) {
+     { key: "entry", label: "Entry decision / thesis", render: (p) => h("span", {},
+       p.decision ? `${p.decision.action} · score ${fmtNum(p.decision.score, 0)} (#${p.decision.id})` : (p.origin === "MANUAL" ? "Manual order" : "No decision on record"),
+       p.thesis ? h("small", { class: "g-sub" }, p.thesis) : null) },
+-    { key: "prot", label: "Stop / target", render: (p) => (p.stop == null ? h("span", { class: "g-sub" }, "none recorded") : `${fmtNum(p.stop)} / ${fmtNum(p.target)}`) },
++    { key: "prot", label: "Stop / target", render: (p) => (p.stop == null ? h("span", { class: "g-sub" }, "none recorded") : h("span", {},
++      `${fmtNum(p.stop)} / ${fmtNum(p.target)}`,
++      p.risk_reward?.r_multiple_current != null ? h("small", { class: `g-sub g-${tone(p.risk_reward.r_multiple_current) || "flat"}` }, `${p.risk_reward.r_multiple_current > 0 ? "+" : ""}${p.risk_reward.r_multiple_current}R${p.risk_reward.rr_ratio ? ` · 1:${p.risk_reward.rr_ratio}` : ""}`) : null)) },
+     { key: "news", label: "News risk", render: (p) => riskBadge(newsRisks, p.symbol) },
+-    { key: "act", label: "", render: (p) => termLink(p.symbol) },
++    { key: "act", label: "", render: (p) => h("span", { class: "g-row-acts" },
++      h("button", { type: "button", class: "g-exit-btn", title: `Load SELL ${p.quantity} ${p.symbol} in paper ticket`, onclick: () => {
++        ticketCtl?.loadSymbol(p.symbol, { sideVal: "SELL", qtyVal: p.quantity });
++        document.getElementById("pt-submit")?.scrollIntoView({ behavior: "smooth", block: "center" });
++      } }, "Sell"),
++      termLink(p.symbol)) },
+   ], rows, { empty: "No open paper positions. Place a paper order from the Terminal after the investor gate passes.", caption: "Open paper positions" }));
+   const weights = {};
+   for (const p of withMark) { const s = p.sector || "Unclassified"; weights[s] = (weights[s] || 0) + p.quantity * p.mark; }
+@@ -202,12 +524,16 @@ function renderRisk(dash, paper, eng) {
+ }
+ 
+ // ---- data loop -----------------------------------------------------------------------------------
+-async function refresh() {
++async function refresh(force = false) {
+   if (!root || document.documentElement.dataset.nexusWorkspace !== "guardian") return;
+   const sub = VIEWS.some(([id]) => id === subview("paper")) ? subview("paper") : "paper";
+   if (built !== sub) shell(sub);
+   if (sub === "paper" || sub === "real") newsRisks = await loadRisks();
+-  if (sub === "paper") renderPaper(await safeRead("guardian/positions"));
++  const readOpts = force === true ? { maxAge: 0, refresh: true } : undefined;
++  if (sub === "paper") {
++    renderPaper(await safeRead("guardian/positions", readOpts));
++    ticketCtl?.refreshQuote();
++  }
+   else if (sub === "real") renderReal(await safeRead("holdings"));
+   else if (sub === "rotation") {
+     const [r, p] = await Promise.all([safeRead("portfolio/rotations"), safeRead("guardian/positions")]);
+@@ -217,5 +543,11 @@ async function refresh() {
+     if (built === "risk") renderRisk(dash, p.data, eng);
+   }
+ }
++window.addEventListener("nexus:trade-ticket", (e) => {
++  const sym = e.detail?.symbol;
++  if (sym) {
++    queueMicrotask(() => ticketCtl?.loadSymbol(sym, { sideVal: "BUY" }));
++  }
++});
+ onView("guardian", (r) => { root = r; return refresh(); });
+ poll("guardian", refresh, 10000, "guardian");
+diff --git a/backend/static/ws/mission.css b/backend/static/ws/mission.css
+index 28e1169..309f8e7 100644
+--- a/backend/static/ws/mission.css
++++ b/backend/static/ws/mission.css
+@@ -37,8 +37,12 @@
+ #ws-mission .brief-row { color: var(--text); }
+ /* Reserve space for data-driven regions so late data does not shift the page. */
+ .mission-metrics { min-height: 72px; }
++@media (min-width: 1024px) { .mission-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+ .mission-pipeline { min-height: 76px; }
+ .mission-cols .ws-body { min-height: 260px; }
++.task-pulse { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); margin-inline-end: 6px; vertical-align: middle; animation: nexus-pulse 1.6s ease-in-out infinite; }
++@keyframes nexus-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
++@media (prefers-reduced-motion: reduce) { .task-pulse { animation: none; } }
+ 
+ /* equal-height loading/empty/data states: later fills do not add larger LCP candidates or shift layout */
+ #ws-mission .ws-state { min-height: 96px; }
+diff --git a/backend/static/ws/mission.js b/backend/static/ws/mission.js
+index c8e981d..79a9566 100644
+--- a/backend/static/ws/mission.js
++++ b/backend/static/ws/mission.js
+@@ -89,6 +89,7 @@ const tile = (label, value, note, kind) => {
+ };
+ 
+ function paintMetrics() {
++  if (!("dash" in last) && !("ws" in last)) return;
+   const { dash, ws, dec } = last;
+   const sess = ws?.session;
+   const realized = dash ? dash.realized_net_paise / 100 : null;
+@@ -111,13 +112,15 @@ function paintMetrics() {
+ }
+ 
+ function paintPipeline() {
++  if (!("disc" in last) && !("ws" in last)) return;
+   const { disc, ws, research } = last;
+   const cov = disc?.coverage, st = ws?.report?.states, c = research?.counts;
+   const hasRun = research?.run && c;
++  const pctOf = (a, b) => (a != null && b > 0 ? `${((100 * a) / b).toFixed(1)}%` : null);
+   const stages = [
+     ["Universe", cov?.universe, "catalog listings", disc ? null : "Discovery API unavailable"],
+-    ["Eligible", cov?.eligible, "in discovery scope", disc ? null : "Discovery API unavailable"],
+-    ["Attempted", cov?.scanned, "listings attempted today", disc ? null : "Discovery API unavailable"],
++    ["Eligible", cov?.eligible, pctOf(cov?.eligible, cov?.universe) ? `${pctOf(cov?.eligible, cov?.universe)} of universe` : "in discovery scope", disc ? null : "Discovery API unavailable"],
++    ["Attempted", cov?.scanned, pctOf(cov?.scanned, cov?.eligible) ? `${pctOf(cov?.scanned, cov?.eligible)} of eligible` : "listings attempted today", disc ? null : "Discovery API unavailable"],
+     ["Researched", hasRun ? c.analysed : ws?.report?.ai_reviewed, hasRun ? "latest research run" : "AI reviewed this session", hasRun || ws?.report ? null : "No research run or session yet"],
+     ["Qualified", hasRun ? c.risk_approved : st?.VALIDATED ?? (ws?.report ? 0 : null), hasRun ? "risk approved" : "validated this session", hasRun || ws?.report ? null : "No research run or session yet"],
+     ["Blocked", ws?.report ? (st?.REJECTED ?? 0) + (st?.EXPIRED ?? 0) : null, "rejected or expired this session", ws?.report ? null : "No session report yet"]];
+@@ -130,31 +133,37 @@ function paintPipeline() {
+ function eventKind(e) { return e.severity >= 3 ? "neg" : e.severity === 2 ? "warn" : "info"; }
+ 
+ function paintActivity() {
++  if (!("ws" in last) && !("events" in last)) return;
+   const { ws, research: rs, events } = last;
+-  const rows = [];
+-  if (ws) for (const [agent, a] of Object.entries(ws.agents ?? {})) if (a.symbol)
+-    rows.push(h("li", {}, badge("AI", "info"), h("strong", {}, `${agent}`), ` analysing ${a.symbol}`,
+-      h("small", {}, a.elapsed != null ? ` ${a.elapsed}s` : "", a.route?.provider ? ` · ${a.route.provider}` : "")));
+-  const jobs = rs?.active_jobs ?? [];
+-  const sel = rs?.run;
+-  for (const j of jobs) {
+-    const isSel = sel && j.id === sel.id, c = isSel ? rs.counts : null;
+-    const pct = c?.eligible ? Math.min(100, Math.round((c.scanned || 0) / c.eligible * 100)) : null;
+-    const stage = isSel ? (rs.current_task?.kind || rs.review_status) : j.task?.kind;
+-    rows.push(h("li", { class: "task" },
+-      badge("RESEARCH", "info"), h("strong", {}, ` ${pretty(j.mode)} · ${pretty(j.state)}`), ` ${j.id.slice(0, 8)}`,
+-      h("div", { class: "prog" },
+-        h("span", {}, `Stage: ${stage || "waiting for the scheduler"}${rs?.current_task?.symbol && isSel ? ` (${rs.current_task.symbol})` : ""}`),
+-        pct == null ? h("small", {}, "Progress unavailable: eligible count not yet known")
+-          : h("span", { class: "bar" }, h("progress", { max: 100, value: pct, "aria-label": `Research progress ${pct}%` }), ` ${pct}% (${int(c.scanned)} / ${int(c.eligible)} scanned)`))));
++  if ("ws" in last) {
++    const rows = [];
++    if (ws) for (const [agent, a] of Object.entries(ws.agents ?? {})) if (a.symbol)
++      rows.push(h("li", {}, badge("AI", "info"), h("strong", {}, `${agent}`), ` analysing ${a.symbol}`,
++        h("small", {}, a.elapsed != null ? ` ${a.elapsed}s` : "", a.route?.provider ? ` · ${a.route.provider}` : "")));
++    const jobs = rs?.active_jobs ?? [];
++    const sel = rs?.run;
++    for (const j of jobs) {
++      const isSel = sel && j.id === sel.id, c = isSel ? rs.counts : null;
++      const pct = c?.eligible ? Math.min(100, Math.round((c.scanned || 0) / c.eligible * 100)) : null;
++      const stage = isSel ? (rs.current_task?.kind || rs.review_status) : j.task?.kind;
++      rows.push(h("li", { class: "task" },
++        j.state === "RUNNING" ? h("span", { class: "task-pulse", "aria-hidden": "true" }) : null,
++        badge("RESEARCH", "info"), h("strong", {}, ` ${pretty(j.mode)} · ${pretty(j.state)}`), ` ${j.id.slice(0, 8)}`,
++        h("div", { class: "prog" },
++          h("span", {}, `Stage: ${stage || "waiting for the scheduler"}${rs?.current_task?.symbol && isSel ? ` (${rs.current_task.symbol})` : ""}`),
++          pct == null ? h("small", {}, "Progress unavailable: eligible count not yet known")
++            : h("span", { class: "bar" }, h("progress", { max: 100, value: pct, "aria-label": `Research progress ${pct}%` }), ` ${pct}% (${int(c.scanned)} / ${int(c.eligible)} scanned)`))));
++    }
++    ui.tasks.replaceChildren(rows.length ? h("ul", { class: "mission-list" }, rows)
++      : stateMsg(ws || rs ? "empty" : "unavailable", ws || rs ? "No AI tasks running. Start research or a session to see live work here." : "Activity APIs are unavailable."));
++  }
++  if ("events" in last) {
++    const list = events?.events ?? [];
++    ui.feed.replaceChildren(events == null ? stateMsg("unavailable", "Activity events unavailable.")
++      : list.length ? h("ul", { class: "mission-list feed" }, list.slice(0, 12).map(e =>
++          h("li", {}, h("time", { datetime: new Date(e.created).toISOString() }, clock(e.created / 1000)), badge(pretty(e.category), eventKind(e)), h("span", {}, e.message))))
++      : stateMsg("empty", "No activity events recorded yet."));
+   }
+-  ui.tasks.replaceChildren(rows.length ? h("ul", { class: "mission-list" }, rows)
+-    : stateMsg(ws || rs ? "empty" : "unavailable", ws || rs ? "No AI tasks running. Start research or a session to see live work here." : "Activity APIs are unavailable."));
+-  const list = events?.events ?? [];
+-  ui.feed.replaceChildren(events == null ? stateMsg("unavailable", "Activity events unavailable.")
+-    : list.length ? h("ul", { class: "mission-list feed" }, list.slice(0, 12).map(e =>
+-        h("li", {}, h("time", { datetime: new Date(e.created).toISOString() }, clock(e.created / 1000)), badge(pretty(e.category), eventKind(e)), h("span", {}, e.message))))
+-    : stateMsg("empty", "No activity events recorded yet."));
+ }
+ 
+ function reasonOf(d) {
+@@ -165,6 +174,7 @@ function reasonOf(d) {
+ }
+ 
+ function paintBriefing() {
++  if (!("dec" in last)) return;
+   const { dec, ws } = last;
+   if (dec == null) { ui.briefing.replaceChildren(stateMsg("unavailable", "Decision history unavailable.")); return; }
+   const items = dec.map(d => ({ t: Date.parse(d.created_at) / 1000, symbol: d.symbol, action: d.action, reason: reasonOf(d), score: d.score }));
+@@ -177,6 +187,7 @@ function paintBriefing() {
+ }
+ 
+ function paintRadar() {
++  if (!("opps" in last)) return;
+   const { opps, scan, dash } = last;
+   let rows = opps?.rows ?? [], src = "Independent rankings";
+   if (!rows.length && Array.isArray(scan) && scan.length) { rows = scan.map(r => ({ ...r, change: r.change_pct, technical: r.momentum_score, stage: "Scanner" })); src = `Scanner (${dash?.quote_source ?? "unknown"} quotes)`; }
+@@ -194,6 +205,7 @@ function paintRadar() {
+ }
+ 
+ function paintGuardian() {
++  if (!("dash" in last)) return;
+   const { dash, ws } = last;
+   if (!dash) { ui.guardian.replaceChildren(stateMsg("unavailable", "Portfolio unavailable.")); return; }
+   const rows = dash.positions.map(p => ({ ...p, pnl: p.mark == null ? null : (p.mark - p.average_price) * p.quantity,
+@@ -231,11 +243,13 @@ async function refresh(force = false) {
+   const get = async (key, p) => {
+     const data = (await safeRead(p, { maxAge: force === true ? 0 : TTL[p] })).data ?? null;
+     last = { ...last, [key]: data };
++    if (key === "ws" && data?.research) last = { ...last, research: data.research };
+     paintAll(); // progressive: each region fills as its data lands
+     return data;
+   };
+-  const [, , , , , , opps] = await Promise.all([["dash", "dashboard"], ["ws", "workstation/state"], ["events", "workstation/events"], ["research", "research/sessions"],
++  const [, wsData, , , , opps] = await Promise.all([["dash", "dashboard"], ["ws", "workstation/state"], ["events", "workstation/events"],
+     ["disc", "discovery"], ["dec", "decisions"], ["opps", "opportunities?view=preliminary&limit=8"]].map(([k, p]) => get(k, p)));
++  if (!wsData?.research) await get("research", "research/sessions");
+   if (!opps?.rows?.length) await get("scan", "scanner"); else last = { ...last, scan: null };
+   paintAll();
+ }
+@@ -333,9 +347,14 @@ async function mountShortlist(root) {
+   slHandle = null; slRegion.dataset.state = "probing";
+   const note = h("p", { class: "mission-note", "data-testid": "market-closed-note", hidden: true });
+   const region = slRegion;
++  let initialTelemetry = null;
+   try {
+     const r = await fetch("/api/shortlist/telemetry", { cache: "no-store" });
+     if (r.status === 404 || r.status === 405) { region.dataset.state = "unavailable"; region.replaceChildren(stateMsg("unavailable", "Shortlist service is not available in this build.")); return; }
++    if (r.ok) {
++      initialTelemetry = await r.json();
++      const m = slInactive(initialTelemetry); note.textContent = m; note.hidden = !m;
++    }
+   } catch { /* backend down: the panel shows its own banner */ }
+   if (slRegion !== region || !root.contains(region)) return;
+   const body = h("div", {});
+@@ -348,7 +367,7 @@ async function mountShortlist(root) {
+     return j;
+   };
+   delete region.dataset.state;
+-  slHandle = mountShortlistPanel(body, { fetchJson, pollMs: POLL_MS });
++  slHandle = mountShortlistPanel(body, { fetchJson, pollMs: POLL_MS, initialTelemetry });
+ }
+ function unmountShortlist() {
+   slHandle?.destroy(); slHandle = null;
+diff --git a/backend/static/ws/radar.css b/backend/static/ws/radar.css
+index 11d5407..f942268 100644
+--- a/backend/static/ws/radar.css
++++ b/backend/static/ws/radar.css
+@@ -1,14 +1,29 @@
+ /* radar: Opportunity Radar workspace (tokens only) */
+ #ws-radar .radar-note { margin: 6px 0 0; color: var(--muted); font-size: 12px; }
+ #ws-radar .radar-form { display: flex; flex-wrap: wrap; gap: var(--gap); align-items: center; }
++#ws-radar .radar-toolbar { display: flex; flex-wrap: wrap; gap: var(--gap); align-items: center; margin-bottom: var(--gap); }
++#ws-radar .radar-pills { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; }
++#ws-radar .radar-pill { background: var(--raised); color: var(--muted); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); padding: 0 10px; font: 600 11px var(--font-ui); letter-spacing: .03em; cursor: pointer; min-height: var(--control-h); }
++#ws-radar .radar-pill:hover { color: var(--text); background: var(--hover); }
++#ws-radar .radar-pill[aria-pressed="true"] { background: var(--accent-tint); color: var(--accent); border-color: var(--accent); }
++#ws-radar .radar-cov-bar { display: flex; height: 6px; border-radius: var(--radius-sm); overflow: hidden; background: var(--raised); border: 1px solid var(--line); margin-bottom: var(--gap); gap: 1px; }
++#ws-radar .radar-cov-bar i { display: block; height: 100%; min-width: 0; }
++#ws-radar .radar-cov-bar i.fresh { background: var(--pos); }
++#ws-radar .radar-cov-bar i.stale { background: var(--warn); }
++#ws-radar .radar-cov-bar i.miss { background: var(--neg); }
++#ws-radar .radar-score { display: inline-flex; flex-direction: column; align-items: flex-end; gap: 2px; min-width: 52px; }
++#ws-radar .radar-meter { display: block; width: 52px; height: 4px; border-radius: 99px; background: var(--raised); overflow: hidden; }
++#ws-radar .radar-meter b { display: block; height: 100%; background: var(--control); }
++#ws-radar .radar-meter b.pos { background: var(--pos); }
++#ws-radar .radar-meter b.info { background: var(--accent); }
+ #ws-radar .radar-table .radar-row { cursor: pointer; }
+ #ws-radar .radar-table td { overflow-wrap: anywhere; }
+ #ws-radar .radar-actions { display: inline-flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+-#ws-radar .radar-actions a { color: var(--accent); }
++#ws-radar .radar-actions a { color: var(--accent); font-weight: 500; }
+ #ws-radar .radar-sym, #ws-radar .radar-sort { background: none; border: 0; color: var(--text); font: inherit; font-weight: 600; cursor: pointer; padding: 0 2px; min-height: var(--target-min); }
+ #ws-radar .radar-sort { color: inherit; text-transform: inherit; letter-spacing: inherit; }
+ #ws-radar .radar-sym { color: var(--accent); }
+-#ws-radar input[type="search"] { margin-bottom: var(--gap); width: min(100%, 320px); background: var(--raised); color: var(--text); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); padding: 0 8px; }
++#ws-radar input[type="search"] { margin-bottom: 0; width: min(100%, 300px); background: var(--raised); color: var(--text); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); padding: 0 8px; }
+ #ws-radar .radar-form input { background: var(--raised); color: var(--text); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); padding: 0 8px; }
+ #ws-radar button:not(.radar-sym):not(.radar-sort) { background: var(--raised); color: var(--text); border: 1px solid var(--control); border-radius: var(--radius-sm); padding: 0 10px; cursor: pointer; }
+ #ws-radar .ws-primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }

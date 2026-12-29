@@ -1,0 +1,47 @@
+============================= test session starts =============================
+platform win32 -- Python 3.14.0, pytest-8.4.2, pluggy-1.7.0 -- C:\Users\PJ\Downloads\Project-k\.venv\Scripts\python.exe
+cachedir: .pytest_cache
+rootdir: C:\Users\PJ\Downloads\Project-k
+configfile: pytest.ini
+plugins: anyio-4.16.0
+collecting ... collected 14 items
+
+tests/test_ai_router_chart.py::test_gemini_save_discovery_and_credential_preservation PASSED [  7%]
+tests/test_ai_router_chart.py::test_gemini_quota_switches_model_and_recovers_after_restart PASSED [ 14%]
+tests/test_ai_router_chart.py::test_cloud_outage_and_bad_output_fall_through_to_installed_ollama PASSED [ 21%]
+tests/test_ai_router_chart.py::test_free_mode_excludes_paid_and_zero_pricing_does_not_verify_model PASSED [ 28%]
+tests/test_ai_router_chart.py::test_all_five_independent_specialists_use_authorized_cloud_when_ollama_is_down FAILED [ 35%]
+tests/test_ai_router_chart.py::test_private_evidence_uses_loopback_backup_and_excludes_remote_compatible PASSED [ 42%]
+tests/test_ai_router_chart.py::test_narrow_cloud_backup_preserves_local_priority_and_limits_projection[False] PASSED [ 50%]
+tests/test_ai_router_chart.py::test_narrow_cloud_backup_preserves_local_priority_and_limits_projection[True] PASSED [ 57%]
+tests/test_ai_router_chart.py::test_restricted_evidence_never_uses_cloud[False-True-True] FAILED [ 64%]
+tests/test_ai_router_chart.py::test_restricted_evidence_never_uses_cloud[False-True-False] PASSED [ 71%]
+tests/test_ai_router_chart.py::test_restricted_evidence_never_uses_cloud[False-False-True] PASSED [ 78%]
+tests/test_ai_router_chart.py::test_restricted_evidence_never_uses_cloud[True-False-True] PASSED [ 85%]
+tests/test_ai_router_chart.py::test_restricted_evidence_never_uses_cloud[True-True-False] PASSED [ 92%]
+tests/test_ai_router_chart.py::test_weekend_chart_uses_last_real_session_and_persistent_cache PASSED [100%]
+
+================================== FAILURES ===================================
+_ test_all_five_independent_specialists_use_authorized_cloud_when_ollama_is_down _
+tests\test_ai_router_chart.py:180: in test_all_five_independent_specialists_use_authorized_cloud_when_ollama_is_down
+    asyncio.run(review_all())
+..\..\AppData\Local\Python\pythoncore-3.14-64\Lib\asyncio\runners.py:204: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+..\..\AppData\Local\Python\pythoncore-3.14-64\Lib\asyncio\runners.py:127: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+..\..\AppData\Local\Python\pythoncore-3.14-64\Lib\asyncio\base_events.py:719: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+tests\test_ai_router_chart.py:178: in review_all
+    assert not error and result.decision == "HOLD"
+E   AssertionError: assert (not 'Provider unavailable or invalid response')
+_________ test_restricted_evidence_never_uses_cloud[False-True-True] __________
+tests\test_ai_router_chart.py:275: in test_restricted_evidence_never_uses_cloud
+    assert result is None and "requires local inference" in error
+E   AssertionError: assert (None is None and 'requires local inference' in 'Save the credential for this provider first')
+=========================== short test summary info ===========================
+FAILED tests/test_ai_router_chart.py::test_all_five_independent_specialists_use_authorized_cloud_when_ollama_is_down - AssertionError: assert (not 'Provider unavailable or invalid response')
+FAILED tests/test_ai_router_chart.py::test_restricted_evidence_never_uses_cloud[False-True-True] - AssertionError: assert (None is None and 'requires local inference' in 'Save the credential for this provider first')
+======================== 2 failed, 12 passed in 7.79s =========================

@@ -1,0 +1,13 @@
+diff --git a/tests/test_ai_router_chart.py b/tests/test_ai_router_chart.py
+index 5863e74..c84e7db 100644
+--- a/tests/test_ai_router_chart.py
++++ b/tests/test_ai_router_chart.py
+@@ -259,7 +259,7 @@ def test_narrow_cloud_backup_preserves_local_priority_and_limits_projection(tmp_
+ 
+ 
+ @pytest.mark.parametrize("independent, market_permission, review_permission", [
+-    (False, True, True), (True, False, True), (True, True, False),
++    (False, True, True), (False, True, False), (False, False, True), (True, False, True), (True, True, False),
+ ])
+ def test_restricted_evidence_never_uses_cloud(tmp_path, independent, market_permission, review_permission):
+     store = Store(tmp_path / "db.sqlite")
