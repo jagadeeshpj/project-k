@@ -21,6 +21,93 @@ FULL_SESSION_MIN_MINUTES = 360.0     # standard NSE/BSE session is 375 min (09:1
 REGULAR_5M_SLOTS: tuple[tuple[int, int], ...] = tuple(
     (m // 60, m % 60) for m in range(REGULAR_START_MINUTE, REGULAR_END_MINUTE + 1, 5)
 )
+# Empirical NSE U-shaped cumulative intraday volume curve knots: (minute_of_day_ist, cum_fraction).
+_INTRADAY_CUM_CURVE_KNOTS: tuple[tuple[int, float], ...] = (
+    (9 * 60 + 15, 0.00),
+    (10 * 60, 0.24),
+    (11 * 60 + 30, 0.42),
+    (14 * 60 + 30, 0.72),
+    (15 * 60 + 30, 1.00),
+)
+
+
+def intraday_cum_volume_fraction(dt_ist: datetime) -> float:
+    """Return expected cumulative fraction of daily NSE volume by `dt_ist`, clamped to `[0.03, 1.0]`.
+
+    Piecewise linear U-shaped curve:
+      09:15-10:00 -> 0.00..0.24
+      10:00-11:30 -> 0.24..0.42
+      11:30-14:30 -> 0.42..0.72
+      14:30-15:30 -> 0.72..1.00
+    """
+    if dt_ist.tzinfo is not None:
+        dt_ist = dt_ist.astimezone(IST)
+    minutes = dt_ist.hour * 60.0 + dt_ist.minute + dt_ist.second / 60.0
+    if minutes <= _INTRADAY_CUM_CURVE_KNOTS[0][0]:
+        return 0.03
+    if minutes >= _INTRADAY_CUM_CURVE_KNOTS[-1][0]:
+        return 1.0
+    frac = 1.0
+    for (m0, f0), (m1, f1) in zip(_INTRADAY_CUM_CURVE_KNOTS, _INTRADAY_CUM_CURVE_KNOTS[1:]):
+        if m0 <= minutes <= m1:
+            t = (minutes - m0) / float(m1 - m0)
+            frac = f0 + t * (f1 - f0)
+            break
+    return max(0.03, min(1.0, frac))
+
+
+def load_adv20_daily(
+    store,
+    instrument_key: str,
+    *,
+    before_date: date | str | None = None,
+    min_days: int = 5,
+) -> float | None:
+    """Read-only ADV20 lookup from the last 20 completed `1d` bars (`volume > 0`, `< before_date`)."""
+    if not instrument_key:
+        return None
+    if isinstance(before_date, datetime):
+        before_iso = before_date.date().isoformat()
+    elif isinstance(before_date, date):
+        before_iso = before_date.isoformat()
+    elif before_date:
+        before_iso = str(before_date)[:10]
+    else:
+        before_iso = None
+    try:
+        with store.connect() as conn:
+            if before_iso:
+                rows = conn.execute(
+                    """
+                    SELECT volume
+                    FROM candle_cache_bars
+                    WHERE instrument_key = ? AND interval = '1d' AND volume > 0 AND trade_date < ?
+                    ORDER BY trade_date DESC
+                    LIMIT 20
+                    """,
+                    (instrument_key, before_iso),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT volume
+                    FROM candle_cache_bars
+                    WHERE instrument_key = ? AND interval = '1d' AND volume > 0
+                    ORDER BY trade_date DESC
+                    LIMIT 20
+                    """,
+                    (instrument_key,),
+                ).fetchall()
+    except sqlite3.OperationalError:
+        return None
+    vols: list[float] = []
+    for (vol_v,) in rows:
+        vf = _finite_nonneg(vol_v)
+        if vf is not None and vf > 0.0:
+            vols.append(vf)
+    if len(vols) < min_days:
+        return None
+    return fmean(vols)
 
 
 def _finite_nonneg(value) -> float | None:
