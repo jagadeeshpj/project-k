@@ -15,12 +15,12 @@ try {
   await page.goto(url + "/#activity");
   const root = page.locator("#ws-activity");
   await root.locator('[data-testid="act-filter-decisions"]').waitFor();
-  // Exactly 7 filter chips + Timeline is a sort option (NOT a tab)
-  assert.equal(await root.locator(".act-chip").count(), 7, "7 activity filters");
+  // Exactly 8 filter chips (incl. Learning) + Timeline is a sort option (NOT a tab)
+  assert.equal(await root.locator(".act-chip").count(), 8, "8 activity filters");
   assert.equal(await root.locator(".ws-tabs").count(), 0, "no nested tab strip");
   assert.equal(await root.locator("#act-sort option[value='timeline']").count(), 1, "timeline is a sort option");
 
-  for (const id of ["alerts", "news-risks", "trades", "sessions", "audit", "holds-blocks", "decisions"]) {
+  for (const id of ["alerts", "news-risks", "trades", "sessions", "audit", "holds-blocks", "learning", "decisions"]) {
     await root.locator(`[data-testid="act-filter-${id}"]`).click();
     await page.waitForTimeout(180);
     await assertNoOverflow(page);

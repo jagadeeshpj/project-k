@@ -463,7 +463,8 @@ app.include_router(order_flow_router(order_flow_service))
 
 
 @app.get("/favicon.ico", include_in_schema=False)
-def favicon():
+def favicon(request: Request):
+    localhost_settings(request)
     return Response(status_code=204)
 app.include_router(guardian_router(lambda: store, market))
 app.include_router(tracking_router(lambda: store))

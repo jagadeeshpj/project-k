@@ -379,7 +379,7 @@ class Providers:
         """Return saved key entries (primary + extra slots) filtered by tier/role. Tokens stay strictly in memory."""
         entries = []
         primary_store = self.secret(name)
-        if primary_store.path.is_file():
+        if primary_store.path.is_file() and callable(getattr(primary_store, "load", None)):
             try:
                 tok = primary_store.load()
                 if tok:
@@ -392,7 +392,7 @@ class Providers:
         for meta in extra_key_metadata(store, name):
             slot = meta["slot"]
             es = self.extra_secret(name, slot)
-            if not es.path.is_file():
+            if not es.path.is_file() or not callable(getattr(es, "load", None)):
                 continue
             try:
                 tok = es.load()

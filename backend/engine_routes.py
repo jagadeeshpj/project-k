@@ -401,7 +401,11 @@ def engine_router(engine, providers, current_store, ai_router):
     async def router_readiness(request: Request):
         localhost_settings(request)
         store = current_store()
-        store_key = str(store.path)
+        with store.connect() as conn:
+            cfg_rows = conn.execute(
+                "SELECT key, value FROM settings WHERE key IN ('autonomous_engine', 'ai_router') OR key LIKE 'ai_provider:%' ORDER BY key"
+            ).fetchall()
+        store_key = (str(store.path), tuple((r[0], r[1]) for r in cfg_rows))
         now_m = monotonic()
         with cache_lock:
             if (readiness_cache["key"] == store_key and now_m < readiness_cache["expires"]

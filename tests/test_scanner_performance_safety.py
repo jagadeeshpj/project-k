@@ -29,10 +29,10 @@ from fastapi.testclient import TestClient
 
 from backend import app as server
 from backend import candle_cache, shortlist_brain as brain, shortlist_data as sd, shortlist_features as sf
-from backend import shortlist_fixtures as fx, shortlist_store
+from backend import shortlist_fixtures as fx
 from backend.core import SCHEMA_VERSION, Store, verify_audit_chain
 from backend.engine import ROLES, Engine, EngineConfig, Review, save_engine, unanimous
-from backend.lifecycle import IST, SessionSettings, active_session, authorize, enqueue
+from backend.lifecycle import IST, SessionSettings, authorize
 from backend.market_board import _row_outcome, _scan_status, board
 from backend.research import ResearchService, daily_metrics
 from backend.research_state import ResearchSettings, begin, recover_research
@@ -173,7 +173,7 @@ def test_03_rate_limit_429_retries_without_duplicate_batches(tmp_path):
             ok_batches.append(params["instrument_key"])
         return out
 
-    mkt = UpstoxMarket(fetch=limited, token_store=fx.FixtureTokenStore())
+    mkt = UpstoxMarket(fetch=limited, token_store=fx.FixtureTokenStore(), scanner_rate_limit_cooldown_s=1)
     store = _seed_shortlist_store(tmp_path)
     out = _run_with_scheduler(
         lambda s: sd.bulk_quotes(mkt, SETTINGS, s, list(u.instruments), priority=Priority.P3_PROMOTION, now=NOW, max_age_s=0, store=store)

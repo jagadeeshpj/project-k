@@ -49,7 +49,7 @@ def test_route_walk_rejects_foreign_host(client, store):
             if isinstance(route, APIRoute) and not route.include_in_schema:
                 hidden[prefix + route.path] = {m.lower() for m in route.methods - {"HEAD", "OPTIONS"}}
     assert hidden == {"/api/providers/{name}": {"put"}, "/api/providers/{name}/keys": {"post"}, "/api/upstox/settings": {"put"},
-                      "/vendor/lightweight-charts.js": {"get"}}, hidden  # a new hidden route must be added here on purpose
+                      "/favicon.ico": {"get"}, "/vendor/lightweight-charts.js": {"get"}}, hidden  # a new hidden route must be added here on purpose
     routes.update(hidden)
     for path, methods in routes.items():
         path = re.sub(r"\{[^}]+\}", "INFY", path)
@@ -60,7 +60,7 @@ def test_route_walk_rejects_foreign_host(client, store):
             seen += 1
     assert seen > 100
     assert store.setting("emergency_stop") == "false"
-    for path in ("/", "/assets/terminal.js", "/vendor/lightweight-charts.js", "/api/health"):
+    for path in ("/", "/favicon.ico", "/assets/terminal.js", "/vendor/lightweight-charts.js", "/api/health"):
         assert client.get(path, headers=EVIL).status_code == 403, path
 
 

@@ -335,8 +335,9 @@ def request_bytes(url, params=None, token=None, limit=16_000_000, *, transport=N
 
 
 class UpstoxMarket:
-    def __init__(self, token_store=None, fetch=request_bytes, socket=connect):
+    def __init__(self, token_store=None, fetch=request_bytes, socket=connect, *, scanner_rate_limit_cooldown_s: float | None = None):
         self.secrets = token_store or WindowsTokenStore()
+        self._scanner_cooldown_s = scanner_rate_limit_cooldown_s
         self.transport = (httpx2.Client(timeout=8, follow_redirects=False, trust_env=False,
                                         limits=httpx2.Limits(max_connections=16, max_keepalive_connections=8))
                           if fetch is request_bytes else None)
@@ -528,9 +529,14 @@ class UpstoxMarket:
                     delay = error.retry_after or min(300, 5 * 2 ** min(self.rate_limit_count, 6))
                     now_ts = time()
                     self.limited_until = max(self.limited_until, now_ts + max(1, delay))
+                    cooldown_s = (
+                        SCANNER_RATE_LIMIT_COOLDOWN_SECONDS
+                        if self._scanner_cooldown_s is None
+                        else self._scanner_cooldown_s
+                    )
                     self.scan_backoff_until = max(
                         self.scan_backoff_until,
-                        now_ts + max(SCANNER_RATE_LIMIT_COOLDOWN_SECONDS, delay),
+                        now_ts + max(cooldown_s, delay),
                     )
             self.record(path, error)
             raise
