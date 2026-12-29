@@ -430,3 +430,30 @@ def test_free_reasoning_rank_prefers_strong_free_over_lite():
     assert ordered[-1] == "gemini/gemini-3.5-flash-lite"
 
 
+def test_truncated_ai_reply_falls_back_to_4part_desk_markdown(tmp_path, monkeypatch):
+    store, client, chat, providers, _ = _make_app(
+        tmp_path,
+        monkeypatch,
+        quotes={"CUPID": {"price": 392.0, "change_pct": -1.5, "source": "LIVE"}},
+        reply="CUPID — WAIT FOR TRIGGER: Price is trading below intraday VWAP inside a HIGH_VOL_ST",
+    )
+    _seed_candles(store, "NSE_EQ|INE509F01029", [380.0 + i * 0.5 for i in range(25)])
+    seed_pass(store, "CUPID")
+    _enable_free_groq(store)
+
+    r = client.post(
+        f"/api/buddy-v2/chats/{chat}/ask",
+        json={"id": str(uuid4()), "question": "cupid buy or not"},
+    )
+    assert r.status_code == 201
+    res = r.json()["result"]
+    assert res["symbols"] == ["CUPID"]
+    assert res["ai"]["state"] == "error"
+    assert providers.paid_called is False
+    md = res["markdown"]
+    assert "### Setup & Institutional Read" in md
+    assert "### Bull vs Bear Stress Test" in md
+    assert "### Actionable Paper Trade Plan & EOD Math" in md
+    assert not md.endswith("HIGH_VOL_ST")
+
+
