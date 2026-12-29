@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import date
 import json
 from pathlib import Path
 from time import time
@@ -100,7 +99,7 @@ class _FakeMarket:
         self.prior_called = False
 
     def symbol_key(self, config, symbol):
-        return f"NSE_EQ|INE000000001"
+        return "NSE_EQ|INE000000001"
 
     def candles(self, config, symbol, interval, start=None, end=None, *, store=None):
         if start is None:
@@ -166,11 +165,13 @@ class _FakeSessionMarket:
         self.bars_by_sym = bars_by_sym
         self.connection = "CONNECTED"
         self.probed = []
+        self.selected = []
 
     def quote_snapshot(self):
         return self.quotes, "LIVE"
 
     def symbol_key(self, config, symbol):
+        self.selected.append(symbol)
         return f"NSE_EQ|{symbol}"
 
     def candles(self, config, symbol, interval):
@@ -202,7 +203,8 @@ def test_session_create_probes_multiple_liquid_symbols_and_fails_closed(tmp_path
     session_id = asyncio.run(svc.create(store, settings, fixture=False))
     assert isinstance(session_id, str) and len(session_id) > 0
     assert active_session(store)["state"] == "ACTIVE"
-    assert fm.probed == ["TOP_EMPTY", "SECOND_OK"]
+    assert set(fm.probed) == {"TOP_EMPTY", "SECOND_OK", "THIRD_ERR"}
+    assert fm.selected == ["SECOND_OK"]
 
     # Fail closed when every probed symbol lacks fresh 5m bars
     store2 = _mk_store(tmp_path / "fail")
@@ -302,9 +304,19 @@ def test_cloud_public_news_allows_news_approve_and_scrubs_secrets(tmp_path, monk
     assert res_off is None and err_off is not None
 
 
-def test_no_news_neutral_pass_approves_only_when_other_four_unanimous_and_no_risk(tmp_path):
+def test_no_news_neutral_pass_approves_only_when_other_four_unanimous_and_no_risk(tmp_path, monkeypatch):
+    from datetime import datetime as _real_datetime
+    import backend.engine as _eng_mod
     from backend.engine import CriticalReview, EngineConfig, Review
-    from backend.lifecycle import authorize, SessionSettings
+    from backend.lifecycle import IST as _IST, authorize, SessionSettings
+
+    # Pin clock to 10:30 IST so the test is deterministic after the 14:00 IST intraday cutoff.
+    class _MorningDatetime(_real_datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return _real_datetime(2026, 12, 29, 10, 30, tzinfo=tz or _IST)
+
+    monkeypatch.setattr(_eng_mod, "datetime", _MorningDatetime)
 
     def _mk_ev(news_issue="No verified instrument articles in the past 72 hours"):
         return {
