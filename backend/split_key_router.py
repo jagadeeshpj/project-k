@@ -50,10 +50,20 @@ CREATE TABLE IF NOT EXISTS paid_ai_usage_inr (
     tokens INTEGER NOT NULL,
     cost_inr REAL NOT NULL,
     currency TEXT NOT NULL DEFAULT 'INR',
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    decision_id INTEGER,
+    agent TEXT,
+    in_tokens INTEGER,
+    out_tokens INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_paid_ai_usage_inr_provider_day ON paid_ai_usage_inr(provider, day_ist);
 """
+_PAID_USAGE_ADDITIVE_COLS = (
+    ("decision_id", "INTEGER"),
+    ("agent", "TEXT"),
+    ("in_tokens", "INTEGER"),
+    ("out_tokens", "INTEGER"),
+)
 PRICING_SWITCH_DATE = "2027-01-01"  # UTC calendar date
 SPECIALIST_ROLES = frozenset({
     "TECHNICAL",
@@ -119,6 +129,10 @@ def _ist_today() -> str:
 
 def _ensure_paid_usage_table(conn) -> None:
     conn.executescript(PAID_USAGE_SCHEMA)
+    existing = {row[1] for row in conn.execute(f"PRAGMA table_info({PAID_USAGE_TABLE})").fetchall()}
+    for col_name, col_type in _PAID_USAGE_ADDITIVE_COLS:
+        if col_name not in existing:
+            conn.execute(f"ALTER TABLE {PAID_USAGE_TABLE} ADD COLUMN {col_name} {col_type}")
 
 
 def pricing_per_million_usd(model: str, *, as_of_date: str | None = None) -> tuple[float, float]:
@@ -417,7 +431,7 @@ class PaidBudgetGuard:
         summary = self.spend_summary(store, today=today)
         return bool(summary["paid_budget_locked"]), summary["lock_reason"]
 
-    def record_usage(
+    def record_usage_row(
         self,
         store,
         *,
@@ -426,7 +440,11 @@ class PaidBudgetGuard:
         thoughts_tokens: Any = 0,
         model: str | None = None,
         day: str | None = None,
-    ) -> float:
+        decision_id: int | None = None,
+        agent: str | None = None,
+        in_tokens: int | None = None,
+        out_tokens: int | None = None,
+    ) -> tuple[float, int | None]:
         day_ist = (day or _ist_today())[:10]
         pricing_day = (day or _utc_today())[:10]
         mdl = model or self.config.main_brain_model
@@ -438,14 +456,50 @@ class PaidBudgetGuard:
             as_of_date=pricing_day,
             usd_to_inr=self.config.usd_to_inr,
         )
+        safe_in = _safe_nonneg_int(in_tokens if in_tokens is not None else input_tokens)
+        safe_out = _safe_nonneg_int(out_tokens if out_tokens is not None else output_tokens)
         total_tokens = _safe_nonneg_int(input_tokens) + _safe_nonneg_int(output_tokens) + _safe_nonneg_int(thoughts_tokens)
         with store.connect() as conn:
             _ensure_paid_usage_table(conn)
-            conn.execute(
-                "INSERT INTO paid_ai_usage_inr(provider, model, day_ist, tokens, cost_inr, currency, created_at) "
-                "VALUES (?, ?, ?, ?, ?, 'INR', ?)",
-                (PAID_PROVIDER_TAG, mdl, day_ist, total_tokens, cost_inr, int(time())),
+            cur = conn.execute(
+                "INSERT INTO paid_ai_usage_inr("
+                "provider, model, day_ist, tokens, cost_inr, currency, created_at, "
+                "decision_id, agent, in_tokens, out_tokens) "
+                "VALUES (?, ?, ?, ?, ?, 'INR', ?, ?, ?, ?, ?)",
+                (
+                    PAID_PROVIDER_TAG, mdl, day_ist, total_tokens, cost_inr, int(time()),
+                    decision_id, agent, safe_in, safe_out,
+                ),
             )
+            rowid = cur.lastrowid
+        return cost_inr, rowid
+
+    def record_usage(
+        self,
+        store,
+        *,
+        input_tokens: Any,
+        output_tokens: Any,
+        thoughts_tokens: Any = 0,
+        model: str | None = None,
+        day: str | None = None,
+        decision_id: int | None = None,
+        agent: str | None = None,
+        in_tokens: int | None = None,
+        out_tokens: int | None = None,
+    ) -> float:
+        cost_inr, _ = self.record_usage_row(
+            store,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            thoughts_tokens=thoughts_tokens,
+            model=model,
+            day=day,
+            decision_id=decision_id,
+            agent=agent,
+            in_tokens=in_tokens,
+            out_tokens=out_tokens,
+        )
         return cost_inr
 
 

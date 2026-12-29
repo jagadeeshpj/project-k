@@ -40,6 +40,24 @@ def save_gate_settings(store, settings: GateSettings) -> None:
         store.audit("investor_gate_settings_applied", settings.model_dump(), conn)
 
 
+def _publication_at(data: dict | None) -> str | None:
+    """Extract a publication/filing timestamp string when upstream supplies one; otherwise None."""
+    if not isinstance(data, dict):
+        return None
+    for key in ("publication_at", "published_at", "filing_date", "announcement_date"):
+        val = data.get(key)
+        if val is None:
+            continue
+        if isinstance(val, str):
+            stripped = val.strip()
+            if stripped:
+                return stripped
+        elif isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
+            from datetime import datetime, timezone
+            return datetime.fromtimestamp(val, tz=timezone.utc).isoformat()
+    return None
+
+
 def record_verdict(conn: sqlite3.Connection, *, symbol: str, issuer: str | None, result: dict, original_reviews: dict,
                    forced: dict | None, threshold_days: int, now: int, candidate_id: str | None = None,
                    research_id: str | None = None) -> int:
@@ -51,7 +69,7 @@ def record_verdict(conn: sqlite3.Connection, *, symbol: str, issuer: str | None,
         publication_at,source_retrieved_at,reasons,flags,warnings,original_reviews,forced,candidate_id,research_id,evaluated_at,expires_at)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (symbol, issuer, result["verdict"], result["data_state"], threshold_days, result.get("reporting_period_end"),
-         result.get("publication_at"), result.get("source_retrieved_at"), json.dumps(result["reasons"]),
+         _publication_at(result), result.get("source_retrieved_at"), json.dumps(result["reasons"]),
          json.dumps(result["flags"]), json.dumps(result.get("warnings", [])), json.dumps(original_reviews), None if forced is None else json.dumps(forced),
          candidate_id, research_id, now, now + PASS_TTL_SECONDS)).lastrowid
 
@@ -208,7 +226,7 @@ def evaluate_gate(analysis: dict, critical_review, visible: set[str], *, stale_a
     elif reasons:
         verdict = "HOLD"
     return {"verdict": verdict, "data_state": state, "threshold_days": limit, "reasons": reasons, "flags": flags, "warnings": warnings,
-            "reporting_period_end": view.get("reporting_period_end"), "publication_at": view.get("publication_at"),
+            "reporting_period_end": view.get("reporting_period_end"), "publication_at": _publication_at(view),
             "source_retrieved_at": view.get("source_retrieved_at")}
 
 

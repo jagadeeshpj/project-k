@@ -20,6 +20,7 @@ from typing import Literal
 from fastapi.concurrency import run_in_threadpool
 
 from backend import activity
+from backend import pit_snapshots
 from backend import shortlist_brain as brain
 from backend import shortlist_data as data
 from backend import shortlist_features as sf
@@ -88,6 +89,34 @@ def research_freshness(view: dict | None, *, fingerprint: str, horizon: str, pri
         blocked=False, available=bool(price and ref))
 
 
+def sweep_triggers(conn, *, now: int, ttl_s: int = 86400) -> int:
+    """Transition stale/expired NEW shortlist_triggers out of NEW into terminal SUPPRESSED state."""
+    day_start = int(datetime.fromtimestamp(now, IST).replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+    cutoff = min(now - ttl_s, day_start)
+    cur = conn.execute(
+        """UPDATE shortlist_triggers
+           SET state='SUPPRESSED', handled_at=?, outcome=?
+           WHERE state='NEW' AND detected_at < ?""",
+        (now, json.dumps({"status": "EXPIRED", "reason": "ttl_or_day_boundary", "expired_at": now}), cutoff),
+    )
+    return cur.rowcount or 0
+
+
+def handle_symbol_triggers(conn, symbol: str, *, now: int, outcome: dict | None = None) -> int:
+    """Transition NEW shortlist_triggers for a processed symbol out of NEW into terminal DONE state."""
+    norm = pit_snapshots.normalize_symbol(symbol)
+    if not norm:
+        return 0
+    payload = json.dumps(outcome or {"status": "HANDLED", "symbol": norm})
+    cur = conn.execute(
+        """UPDATE shortlist_triggers
+           SET state='DONE', handled_at=?, outcome=?
+           WHERE state='NEW' AND UPPER(REPLACE(REPLACE(symbol, 'NSE:', ''), 'BSE:', '')) = ?""",
+        (now, payload, norm),
+    )
+    return cur.rowcount or 0
+
+
 # ---------------------------------------------------------------- local reads (threadpool)
 
 def default_universe(store) -> list[dict]:
@@ -143,7 +172,7 @@ def cached_setup(store, key: str | None, symbol: str, now: float) -> dict | None
     if not daily:
         return None
     exchange = "NSE" if key.startswith("NSE_") else "BSE"
-    request = SetupRequest(symbol=symbol.removeprefix("BSE:"), exchange=exchange,
+    request = SetupRequest(symbol=pit_snapshots.normalize_symbol(symbol), exchange=exchange,
                            entry_price=min(100_000_000, max(1, round(daily[-1]["close"] * 100))))
     nifty = _bars(store, INDEX_KEYS["NIFTY 50"], at.date().isoformat())
     out = score_setup(request, at, daily[-180:], nifty[-100:], [], None, None, None)
@@ -616,7 +645,7 @@ class ShortlistPipeline:
         if self._dispatcher is None:
             self._dispatcher = self.dispatcher_factory(store)
         self._sources = self.sources_factory(store)
-        self._keys = {u["symbol"].upper(): u for u in universe}
+        self._keys = {pit_snapshots.normalize_symbol(u["symbol"]): u for u in universe}
         self._by_key = {u["instrument_key"]: u for u in universe}
         if self._by_key:
             for h in HORIZONS:
@@ -625,8 +654,8 @@ class ShortlistPipeline:
                     if zero_q or c.instrument_key not in self._by_key:
                         pool._drop(h, ident)
         if self._sources.setup in (None, detail._ABSENT["setup"]):  # T9 left setup unwired; local bars only
-            self._sources.setup = lambda symbol: cached_setup(store, (self._keys.get(symbol.upper()) or {}).get(
-                "instrument_key"), symbol, now)
+            self._sources.setup = lambda symbol: cached_setup(
+                store, (self._keys.get(pit_snapshots.normalize_symbol(symbol)) or {}).get("instrument_key"), symbol, now)
         ref = _reference(store)
         eff_ref = dict(ref)
         if not eff_ref:
@@ -669,7 +698,8 @@ class ShortlistPipeline:
 
     def _prune_published(self, store, ctx):
         """After a full scan, a published row whose listing left its horizon's detail set (and is not held) goes."""
-        held = {self._keys.get(p["symbol"].upper(), {}).get("instrument_key") for p in _positions(store)}
+        held = {self._keys.get(pit_snapshots.normalize_symbol(p["symbol"]), {}).get("instrument_key")
+                for p in _positions(store)}
         with store.connect() as conn:
             rows = conn.execute("SELECT horizon,symbol,instrument_key FROM shortlist_published").fetchall()
         for h in HORIZONS:
@@ -728,10 +758,13 @@ class ShortlistPipeline:
     async def _positions(self, store, ctx):
         self._status["current"] = "positions"
         held = await run_in_threadpool(_positions, store)
-        keys = [self._keys[p["symbol"].upper()]["instrument_key"] for p in held if p["symbol"].upper() in self._keys]
+        keys = [self._keys[pit_snapshots.normalize_symbol(p["symbol"])]["instrument_key"]
+                for p in held if pit_snapshots.normalize_symbol(p["symbol"]) in self._keys]
         quotes = await self._quotes(store, ctx, keys, Priority.P0_POSITIONS, ctx.settings.position_quote_seconds)
-        by_symbol = {self._by_key[k]["symbol"].upper(): {"ltp": q.get("price")} for k, q in quotes.items()}
-        rows = [{"id": p["symbol"], "symbol": p["symbol"], "isin": (self._keys.get(p["symbol"].upper()) or {}).get("isin"),
+        by_symbol = {pit_snapshots.normalize_symbol(self._by_key[k]["symbol"]): {"ltp": q.get("price")}
+                     for k, q in quotes.items()}
+        rows = [{"id": p["symbol"], "symbol": p["symbol"],
+                 "isin": (self._keys.get(pit_snapshots.normalize_symbol(p["symbol"])) or {}).get("isin"),
                  "entry_price": p["average_price"], "stop_price": p["stop"]} for p in held]
         found = trig.deterioration_triggers(positions=rows, quotes=by_symbol, gate_rows={}, research_labels={},
                                             settings=ctx.settings)
@@ -746,6 +779,7 @@ class ShortlistPipeline:
         copied into triggers or activity text (untrusted). Writes only when a new trigger is recorded."""
         try:
             with store.connect() as conn:
+                sweep_triggers(conn, now=ctx.now)
                 if self._news_seen is None:  # resume from the newest story already turned into a trigger
                     self._news_seen = conn.execute(
                         "SELECT COALESCE(MAX(CAST(substr(source_ref, 6) AS INTEGER)), 0) FROM shortlist_triggers "
@@ -810,8 +844,8 @@ class ShortlistPipeline:
         sessions = _weekday_sessions(max(ctx.reference.values(), default=None), today)
         held = await run_in_threadpool(_positions, store)
         published = await run_in_threadpool(call, store, sstore.published)
-        first = list(dict.fromkeys([self._keys[p["symbol"].upper()]["instrument_key"] for p in held
-                                    if p["symbol"].upper() in self._keys]
+        first = list(dict.fromkeys([self._keys[pit_snapshots.normalize_symbol(p["symbol"])]["instrument_key"]
+                                    for p in held if pit_snapshots.normalize_symbol(p["symbol"]) in self._keys]
                                    + [r["instrument_key"] for r in published["rows"] if r.get("instrument_key")]))
         keys = list(self._by_key) if "backfill" in ctx.work else first
         plan = {"sessions": sessions, "examined": len(keys)}
@@ -969,7 +1003,34 @@ class ShortlistPipeline:
 
     @staticmethod
     def _compute_chunk(store, part, reference):
-        return next(sf.stream_features(store, part, chunk=len(part), reference=reference))
+        rows = next(sf.stream_features(store, part, chunk=len(part), reference=reference))
+        if rows:
+            now = int(time.time())
+            with store.connect() as conn:
+                pit_snapshots.ensure_schema(conn)
+                for r in rows:
+                    norm_sym = pit_snapshots.normalize_symbol(r.symbol)
+                    pit_snapshots.record_snapshot(
+                        conn,
+                        "shortlist_features",
+                        norm_sym,
+                        {
+                            "instrument_key": r.instrument_key,
+                            "symbol": norm_sym,
+                            "session_date": r.session_date,
+                            "calc_version": sf.CALC_VERSION,
+                            "inputs_hash": r.inputs_hash,
+                            "bars": r.bars,
+                            "source": r.source,
+                            "metrics": r.metrics,
+                            "reason": r.reason,
+                        },
+                        observed_at=now,
+                        session_date=r.session_date,
+                        dedupe_key=f"features:{r.instrument_key}:{r.inputs_hash}",
+                    )
+                conn.commit()
+        return rows
 
     @staticmethod
     def _load_chunk(store, part, reference):
@@ -1109,6 +1170,31 @@ class ShortlistPipeline:
         queued = False
         with store.connect() as conn:
             save_dossier(conn, dossier)
+            norm_sym = pit_snapshots.normalize_symbol(dossier.symbol)
+            pit_snapshots.record_snapshot(
+                conn,
+                "shortlist_dossier",
+                norm_sym,
+                {
+                    "symbol": norm_sym,
+                    "horizon": h,
+                    "fingerprint": dossier.fingerprint,
+                    "passes": dossier.passes,
+                    "status": dossier.status,
+                    "score": dossier.score,
+                    "blockers": dossier.blockers,
+                    "checks": dossier.checks,
+                    "sources": dossier.sources,
+                    "factor_coverage": dossier.factor_coverage,
+                    "ai_eligible": dossier.ai_eligible,
+                },
+                horizon=h,
+                observed_at=dossier.computed_at or ctx.now,
+                session_date=feats.session_date,
+                dedupe_key=f"dossier:{h}:{dossier.fingerprint}",
+            )
+            handle_symbol_triggers(conn, dossier.symbol, now=ctx.now,
+                                   outcome={"status": "HANDLED", "horizon": h, "fingerprint": dossier.fingerprint})
             prior = research_view(_latest_done(conn, dossier.symbol, h))
             since = trig.since(conn, dossier.symbol, int(prior["completed_at"] or 0)) if prior else 0
             if (dossier.passes and getattr(dossier, "ai_eligible", True) and "stage4" in ctx.work and not ctx.estop
@@ -1203,6 +1289,10 @@ class ShortlistPipeline:
             if not gate_read_failed and not gates.emergency_stop and not gates.intel_hold and not gates.news_block:
                 gates = self._maybe_reeval_gate_hint(gates, cand.isin, dossier.symbol, now)
             outcome = brain.consolidate(dossier, view, gates, freshness=fresh, now=now)
+            if isinstance(outcome.evidence, dict) and "gate_verdict_ids" in outcome.evidence:
+                outcome.evidence["gate_verdict_ids"] = [
+                    vid for vid in (outcome.evidence.get("gate_verdict_ids") or []) if vid is not None
+                ]
             brain.record_outcome(conn, outcome, dossier.fingerprint, now=now)  # upsert: latest verdict wins
             conn.commit()
         rnk = None
@@ -1259,7 +1349,7 @@ class ShortlistPipeline:
             dossier = load_dossier(conn, symbol, horizon)
             view = research_view(_latest_done(conn, symbol, horizon))
             since = trig.since(conn, symbol, int(view["completed_at"] or 0)) if view else 0
-        u = self._keys.get(symbol.upper())
+        u = self._keys.get(pit_snapshots.normalize_symbol(symbol))
         if dossier is None or u is None:
             return None
         quote = ctx.quotes.get(u["instrument_key"])

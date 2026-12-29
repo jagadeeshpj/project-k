@@ -9,13 +9,9 @@ SAFETY:
 
 from __future__ import annotations
 
-from datetime import datetime
 import json
 import logging
-import sqlite3
 from time import time
-
-from backend.lifecycle import IST
 
 log = logging.getLogger("nexus.lifecycle")
 
@@ -60,11 +56,24 @@ class DrainController:
         ts = int(time() if now is None else now)
         released = queue.release_for_restart() if queue is not None else 0
         self.checkpointed_tasks = released
+        wal_checkpoint_clean = False
+        try:
+            with store.connect() as conn:
+                try:
+                    conn.execute("PRAGMA optimize")
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("PRAGMA optimize during drain failed: %s", exc)
+                row = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+                wal_checkpoint_clean = row is not None and int(row[0]) == 0
+        except Exception as exc:  # noqa: BLE001
+            log.warning("PRAGMA wal_checkpoint(TRUNCATE) during drain failed: %s", exc)
+            wal_checkpoint_clean = False
         marker = {
             "graceful": True,
             "drained_at": ts,
             "expected_return_at": ts + int(expected_return_s),
             "checkpointed_tasks": released,
+            "wal_checkpoint_clean": wal_checkpoint_clean,
         }
         with store.connect() as conn:
             conn.execute(
@@ -72,10 +81,11 @@ class DrainController:
                 (GRACEFUL_MARKER_KEY, json.dumps(marker, separators=(",", ":"))),
             )
             store.audit("drain_completed", marker, conn)
-            try:
-                conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
-            except sqlite3.OperationalError:
-                pass
+        try:
+            with store.connect() as conn:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except Exception as exc:  # noqa: BLE001
+            log.warning("post-marker PRAGMA wal_checkpoint(TRUNCATE) failed: %s", exc)
         self.state = "DRAINED"
         self.completed_at = ts
         return {**self.status(), "marker": marker}
@@ -136,7 +146,7 @@ def handle_open_session_on_startup(
         ).fetchone()
         if sess is None:
             conn.execute("DELETE FROM settings WHERE key=?", (GRACEFUL_MARKER_KEY,))
-            return {"session_id": None, "action": "NONE", "valid_marker": marker is not None}
+            return {"session_id": None, "action": "NONE", "valid_marker": marker is not None, "marker": marker}
         sid, st, ends = sess["id"], sess["state"], int(sess["ends"])
         if marker is not None and ends > ts:
             downtime_s = max(0, ts - int(marker["drained_at"]))
@@ -148,13 +158,19 @@ def handle_open_session_on_startup(
                 conn,
             )
             log.info("Graceful restart resumed session %s in PAUSED state (downtime_s=%s)", sid, downtime_s)
-            return {"session_id": sid, "action": "RESUMED_PAUSED", "downtime_s": downtime_s, "valid_marker": True}
+            return {
+                "session_id": sid,
+                "action": "RESUMED_PAUSED",
+                "downtime_s": downtime_s,
+                "valid_marker": True,
+                "marker": marker,
+            }
         # Crash / stale / corrupt marker path unchanged -> INTERRUPTED
         conn.execute("UPDATE trading_sessions SET state='INTERRUPTED', ended=? WHERE id=?", (ts, sid))
         conn.execute("DELETE FROM settings WHERE key=?", (GRACEFUL_MARKER_KEY,))
         store.audit("session_interrupted_on_startup", {"session_id": sid, "valid_marker": marker is not None}, conn)
         log.warning("Startup marked session %s INTERRUPTED (valid_marker=%s)", sid, marker is not None)
-        return {"session_id": sid, "action": "INTERRUPTED", "valid_marker": marker is not None}
+        return {"session_id": sid, "action": "INTERRUPTED", "valid_marker": marker is not None, "marker": marker}
 
 
 class StartupStateMachine:

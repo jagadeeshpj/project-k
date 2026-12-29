@@ -674,6 +674,7 @@ class Providers:
         timeout: int = 8,
         expect_json: bool = False,
         agent: str = "Main Brain",
+        decision_id: int | None = None,
     ) -> tuple[str, dict] | None:
         """Isolated paid Gemini call strictly for Main Agent roles with hard monthly INR cap tracking."""
         if store is None:
@@ -730,12 +731,16 @@ class Providers:
                 outbound = usage.get("completion_tokens") or 0
                 comp_details = usage.get("completion_tokens_details") or {}
                 thoughts = comp_details.get("reasoning_tokens") if isinstance(comp_details, dict) else 0
-                cost_inr = guard.record_usage(
+                cost_inr, usage_rowid = guard.record_usage_row(
                     store,
                     input_tokens=inbound,
                     output_tokens=outbound,
                     thoughts_tokens=thoughts or 0,
                     model=model,
+                    decision_id=decision_id,
+                    agent=agent,
+                    in_tokens=inbound,
+                    out_tokens=outbound,
                 )
             except (KeyError, IndexError, TypeError, ValueError, AttributeError):
                 return None
@@ -747,6 +752,9 @@ class Providers:
             "agent": agent,
             "slot": entries[0]["slot"],
             "cost_inr": cost_inr,
+            "usage_id": usage_rowid,
+            "in_tokens": inbound,
+            "out_tokens": outbound,
             "latency_ms": elapsed_ms,
             "monthly_cap_inr": cap_inr,
         }
@@ -815,6 +823,19 @@ class Providers:
             with store.connect() as conn:
                 return conn.execute("INSERT INTO ai_usage(provider,day,tokens,cost) VALUES (?,?,?,0)",
                                     (name, day_key(), charge)).lastrowid
+
+    def settle_usage(self, store, usage_id, tokens, cost=0.0):
+        if store is None or usage_id is None:
+            return
+        with self.budget_lock, store.connect() as conn:
+            conn.execute("UPDATE ai_usage SET tokens=?,cost=? WHERE id=?",
+                         (max(0, int(tokens)), float(cost), usage_id))
+
+    def release_usage(self, store, usage_id):
+        if store is None or usage_id is None:
+            return
+        with self.budget_lock, store.connect() as conn:
+            conn.execute("UPDATE ai_usage SET tokens=0,cost=0 WHERE id=?", (usage_id,))
 
     def reserve_session(self, store, session_id, agent, symbol, name, config, inbound, outbound, *, research=False, work=None):
         identifier = str(uuid4())
@@ -969,12 +990,15 @@ class Providers:
                 try:
                     data = await self.request(name, config, path, fallback_body, store=store, key_tier="free", role=agent, **options)
                 except (ProviderError, asyncio.CancelledError):
+                    self.release_usage(store, usage_id)
                     self.finish_request(store, request_id, "FAILED_OR_INTERRUPTED", before, research=research)
                     raise
             else:
+                self.release_usage(store, usage_id)
                 self.finish_request(store, request_id, "FAILED_OR_INTERRUPTED", before, research=research)
                 raise
         except asyncio.CancelledError:
+            self.release_usage(store, usage_id)
             self.finish_request(store, request_id, "FAILED_OR_INTERRUPTED", before, research=research)
             raise
         if model and (name, model) in self.rate_limits:
@@ -1005,6 +1029,7 @@ class Providers:
                     reasoning_tokens = comp_details.get("reasoning_tokens") if isinstance(comp_details, dict) else 0
                     has_reasoning = bool(message.get("reasoning") or message.get("reasoning_content") or (reasoning_tokens and reasoning_tokens > 0))
                     if finish_reason == "length" and has_reasoning:
+                        self.release_usage(store, usage_id)
                         self.finish_request(store, request_id, "INVALID_RESPONSE", before, research=research)
                         raise ProviderError(
                             "Reasoning output exhausted max_tokens before producing content",
@@ -1017,12 +1042,12 @@ class Providers:
         except ProviderError:
             raise
         except (KeyError, ValueError, IndexError, TypeError, AttributeError):
+            self.release_usage(store, usage_id)
             self.finish_request(store, request_id, "INVALID_RESPONSE", before, research=research)
             raise ProviderError("Invalid provider response shape", 502, scope="model", kind="invalid_response") from None
         if isinstance(inbound, int) and isinstance(outbound, int) and min(inbound, outbound) >= 0:
             cost = (config.input_usd_per_million * inbound + config.output_usd_per_million * outbound) / 1_000_000
-            with store.connect() as conn:
-                conn.execute("UPDATE ai_usage SET tokens=?,cost=? WHERE id=?", (inbound + outbound, cost, usage_id))
+            self.settle_usage(store, usage_id, inbound + outbound, cost)
             input_details = usage.get("prompt_tokens_details") or {}
             output_details = usage.get("completion_tokens_details") or {}
             self.finish_request(store, request_id, "COMPLETED", before, inbound, outbound,
@@ -1030,5 +1055,6 @@ class Providers:
                                 output_details.get("reasoning_tokens") if isinstance(output_details, dict) else None,
                                 round(cost * 1_000_000), research=research)
         else:
+            self.release_usage(store, usage_id)
             self.finish_request(store, request_id, "USAGE_NOT_REPORTED", before, research=research)
         return answer

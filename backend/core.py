@@ -291,6 +291,10 @@ class Store:
                     if statement.strip():
                         c.execute(statement)
                 c.execute("PRAGMA user_version=18")
+            if "decision_id" not in {row["name"] for row in c.execute("PRAGMA table_info(orders)")}:
+                c.execute("ALTER TABLE orders ADD COLUMN decision_id INTEGER")
+            from backend.outcome_labeler import ensure_schema as ensure_outcome_schema
+            ensure_outcome_schema(c)
             c.executemany("INSERT OR IGNORE INTO settings(key,value) VALUES (?,?)", [
                 ("cash", str(STARTING_CAPITAL)), ("emergency_stop", "false"), ("mode", "PAPER"),
                 ("shutdown_prepared", "false"),
@@ -592,7 +596,8 @@ def execute(store: Store, symbol: str, side: str, quantity: int | None, price: f
             *, managed: tuple[float, float] | None = None, protective=False, issuer=None,
             session_id=None, liquidation=False, require_manual_authorization=False, sizing_volume=None, instrument=None,
             quote_observed_at=None, trade_plan_id=None, require_trade_plan=False, execution_book=None, strategy=None,
-            emergency_exit: bool | None = None, exempt_pending_id: str | None = None) -> dict:
+            emergency_exit: bool | None = None, exempt_pending_id: str | None = None,
+            decision_id: int | None = None) -> dict:
     """emergency_exit: None for engine paths (E-Stop refuses as before); the manual route passes False/True for Sell-or-Hold."""
     if not isfinite(price) or price <= 0:
         raise ValueError("Invalid price")
@@ -606,7 +611,7 @@ def execute(store: Store, symbol: str, side: str, quantity: int | None, price: f
         return commit_paper_order(store, symbol, side, quantity, ticks, request_id, managed,
                                   protective, issuer, session_id, liquidation, require_manual_authorization, sizing_volume, instrument,
                                   quote_observed_at, trade_plan_id, require_trade_plan, execution_book, strategy, emergency_exit,
-                                  exempt_pending_id=exempt_pending_id)
+                                  exempt_pending_id=exempt_pending_id, decision_id=decision_id)
     except ValueError as error:
         if str(error).startswith("Investor gate:"):  # fresh connection: the commit transaction rolled back
             store.audit("investor_gate_order_blocked", {"symbol": symbol, "side": side, "request_id": request_id,
@@ -626,7 +631,7 @@ def execute(store: Store, symbol: str, side: str, quantity: int | None, price: f
 def commit_paper_order(store, symbol, side, quantity, ticks, request_id, managed, protective, issuer,
                        session_id, liquidation, require_manual_authorization, sizing_volume, instrument, quote_observed_at,
                        trade_plan_id, require_trade_plan, execution_book=None, strategy=None, emergency_exit=None,
-                       exempt_pending_id=None):
+                       exempt_pending_id=None, decision_id: int | None = None):
     with store.connect() as c:
         c.execute("BEGIN IMMEDIATE")
         return commit_paper_fill(store, c, symbol, side, quantity, ticks, request_id, managed=managed,
@@ -634,14 +639,15 @@ def commit_paper_order(store, symbol, side, quantity, ticks, request_id, managed
                                  require_manual_authorization=require_manual_authorization, sizing_volume=sizing_volume,
                                  instrument=instrument, quote_observed_at=quote_observed_at,
                                  trade_plan_id=trade_plan_id, require_trade_plan=require_trade_plan, execution_book=execution_book,
-                                 strategy=strategy, emergency_exit=emergency_exit, exempt_pending_id=exempt_pending_id)
+                                 strategy=strategy, emergency_exit=emergency_exit, exempt_pending_id=exempt_pending_id,
+                                 decision_id=decision_id)
 
 
 def commit_paper_fill(store, c, symbol, side, quantity, ticks, request_id, *, managed=None, protective=False,
                       issuer=None, session_id=None, liquidation=False, require_manual_authorization=False,
                       sizing_volume=None, instrument=None, quote_observed_at=None, trade_plan_id=None,
                       require_trade_plan=False, rotation=None, approved_quote_paise=None, execution_book=None, strategy=None,
-                      emergency_exit=None, exempt_pending_id=None):
+                      emergency_exit=None, exempt_pending_id=None, decision_id: int | None = None):
     """Write a simulated fill inside the caller's immediate SQLite transaction."""
     from backend.rotation import guard_book
 
@@ -831,8 +837,8 @@ def commit_paper_fill(store, c, symbol, side, quantity, ticks, request_id, *, ma
     c.execute("UPDATE settings SET value=? WHERE key='cash'", (f"{cash // 100}.{cash % 100:02d}",))
     current_session = session["id"] if session else None
     c.execute("""INSERT INTO orders(symbol,side,quantity,price,fee,status,created_at,price_paise,fee_paise,
-                 realized_paise,session_id,trading_day) VALUES (?,?,?,?,?,'FILLED',?,?,?,?,?,?)""",
-              (symbol, side, quantity, price, charge / 100, utcnow(), ticks, charge, realized, current_session, day))
+                 realized_paise,session_id,trading_day,decision_id) VALUES (?,?,?,?,?,'FILLED',?,?,?,?,?,?,?)""",
+              (symbol, side, quantity, price, charge / 100, utcnow(), ticks, charge, realized, current_session, day, decision_id))
     order_id = c.execute("SELECT last_insert_rowid()").fetchone()[0]
     if terms:
         record_paper_cost(c, order_id, terms, day, fees)
@@ -857,6 +863,50 @@ def commit_paper_fill(store, c, symbol, side, quantity, ticks, request_id, *, ma
     trigger = "stop" if protective and not liquidation and trigger_price <= policy["stop"] else "target" if protective and not liquidation else None
     if side == "SELL":  # a realized loss can breach the limit without any BUY attempt; keep that for the IST day
         daily_loss.check_buy(c, "paper", now, marks={symbol: ticks}, record=True)
+        if old:
+            try:
+                from backend import outcome_labeler
+
+                net_risk_paise = None
+                entry_sizing = c.execute(
+                    """SELECT s.details FROM paper_order_sizing s
+                       JOIN orders o ON o.id=s.order_id
+                       WHERE o.symbol=? AND o.side='BUY' AND o.status='FILLED'
+                       ORDER BY o.id DESC LIMIT 1""",
+                    (symbol,),
+                ).fetchone()
+                if entry_sizing and entry_sizing[0]:
+                    parsed_sizing = json.loads(entry_sizing[0])
+                    if isinstance(parsed_sizing, dict) and parsed_sizing.get("net_risk_paise") is not None:
+                        net_risk_paise = int(parsed_sizing["net_risk_paise"])
+                linked_decision = decision_id
+                if linked_decision is None:
+                    prior_dec = c.execute(
+                        """SELECT decision_id FROM orders
+                           WHERE symbol=? AND side='BUY' AND status='FILLED' AND decision_id IS NOT NULL
+                           ORDER BY id DESC LIMIT 1""",
+                        (symbol,),
+                    ).fetchone()
+                    if prior_dec:
+                        linked_decision = prior_dec[0]
+                outcome_labeler.record_trade_close_outcome(
+                    c,
+                    symbol=symbol,
+                    order_id=order_id,
+                    decision_id=linked_decision,
+                    opportunity_id=tracking,
+                    exit_price=price,
+                    total_charges_paise=charge,
+                    net_pnl_paise=realized,
+                    net_risk_paise=net_risk_paise,
+                    reference_price=(old[1] / old[0] / 100) if old[0] > 0 else None,
+                    horizon="intraday",
+                    evaluated_at=now,
+                    data_source="PAPER_CLOSE",
+                    ensure=False,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logging.getLogger(__name__).debug("outcome_labeler close hook skipped for %s order %s: %s", symbol, order_id, exc)
     store.audit("paper_order_filled", {**result, "trigger": trigger, "session_id": current_session, "remaining": new_qty}, c)
     if exit_held:
         store.audit("emergency_manual_exit_confirmed", {"order_id": order_id, "request_id": request_id, "symbol": symbol,

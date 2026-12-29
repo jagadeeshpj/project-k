@@ -4,12 +4,17 @@ from datetime import date, datetime, time as clock_time, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from hashlib import sha256
 import json
+import logging
 import re
-from time import time
+from time import monotonic, time
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from typing import Literal
+
+log = logging.getLogger("nexus.lifecycle")
+INTEGRITY_CHECK_KEY = "last_integrity_check_at"
+INTEGRITY_CHECK_MAX_AGE_S = 86400
 
 IST = timezone(timedelta(hours=5, minutes=30))
 LIVE_STATES = ("ACTIVE", "PAUSED", "ENDING")
@@ -415,15 +420,59 @@ def downtime_gap(conn, now):
             "seconds": now - start, "intragap": "intragap path unknown"}
 
 
-def recover(store, *, now=None):
+def recover(store, *, now=None, graceful_marker: dict | None = None):
     from backend.rotation import cancel_pending
 
     now = int(time()) if now is None else now
     with store.connect() as conn:
-        verdict = conn.execute("PRAGMA quick_check").fetchall()
-        if any(row[0] != "ok" for row in verdict) or conn.execute("PRAGMA foreign_key_check").fetchone():
-            raise RuntimeError("SQLite integrity validation failed")
+        last_check_row = conn.execute(
+            "SELECT value FROM settings WHERE key=?",
+            (INTEGRITY_CHECK_KEY,),
+        ).fetchone()
+        last_check_at: int | None = None
+        if last_check_row and last_check_row[0]:
+            try:
+                last_check_at = int(last_check_row[0])
+            except (TypeError, ValueError):
+                last_check_at = None
+
+        has_graceful = isinstance(graceful_marker, dict) and graceful_marker.get("graceful") is True
+        wal_clean = has_graceful and graceful_marker.get("wal_checkpoint_clean") is True
+        check_age_s = (now - last_check_at) if last_check_at is not None else None
+        recent_check = check_age_s is not None and 0 <= check_age_s <= INTEGRITY_CHECK_MAX_AGE_S
+        skip_quick_check = has_graceful and wal_clean and recent_check
+
+        ran_quick_check = False
+        if skip_quick_check:
+            log.info(
+                "PRAGMA quick_check SKIPPED (graceful=True, wal_checkpoint_clean=True, last_integrity_check_age_s=%d)",
+                check_age_s,
+            )
+        else:
+            reasons = []
+            if not has_graceful:
+                reasons.append("missing_or_invalid_graceful_marker")
+            elif not wal_clean:
+                reasons.append("wal_checkpoint_not_clean")
+            if last_check_at is None:
+                reasons.append("no_last_integrity_check")
+            elif not recent_check:
+                reasons.append(f"integrity_check_stale_or_future(age_s={check_age_s})")
+            reason_str = ",".join(reasons) or "unknown"
+            t0 = monotonic()
+            verdict = conn.execute("PRAGMA quick_check").fetchall()
+            elapsed_ms = (monotonic() - t0) * 1000.0
+            if any(row[0] != "ok" for row in verdict) or conn.execute("PRAGMA foreign_key_check").fetchone():
+                log.error("PRAGMA quick_check FAILED (elapsed_ms=%.1f, reason=%s)", elapsed_ms, reason_str)
+                raise RuntimeError("SQLite integrity validation failed")
+            log.info("PRAGMA quick_check RUN ok (elapsed_ms=%.1f, reason=%s)", elapsed_ms, reason_str)
+            ran_quick_check = True
         conn.execute("BEGIN IMMEDIATE")
+        if ran_quick_check:
+            conn.execute(
+                "INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)",
+                (INTEGRITY_CHECK_KEY, str(int(now))),
+            )
         gap = downtime_gap(conn, now)
         old = active(conn)
         state = reconcile(conn)

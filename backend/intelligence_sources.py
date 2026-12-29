@@ -60,6 +60,31 @@ def iso_date(value):
         return None
 
 
+def _parse_effective_ts(value):
+    """Parse an upstream effective/filing/event date into epoch seconds; returns None when absent or invalid."""
+    if value is None or isinstance(value, bool):
+        return None
+    if finite(value):
+        if value >= 1e12:
+            return int(value // 1000)
+        return int(value) if value > 0 else None
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    parsed = iso_date(text)
+    if parsed is not None:
+        return parsed
+    try:
+        stamp = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=IST)
+        return int(stamp.timestamp())
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
 def rss_items(data, source, symbols):
     from backend.news_sources import safe_xml  # ponytail: local import avoids a circular import at module load
     root = safe_xml(data)
@@ -115,8 +140,10 @@ def news_items(data, watch, *, now):
                 continue
             category = classify(title, "news")
             stance, positive, negative = angle(title)
+            effective = _parse_effective_ts(article.get("effective_time") or article.get("effective_at"))
             yield Evidence(by_key[key], category, title, "upstox_news", "upstox-newsroom", API + "/v2/news", link,
-                           original_url=link, published_at=published, reliability="Publisher report",
+                           original_url=link, published_at=published, effective_at=effective,
+                           reliability="Publisher report",
                            stance=stance, positive=positive, negative=negative,
                            materiality=ALERT_FLOOR.get(category, 55),
                            metrics={"independence": "secondary"},
@@ -133,7 +160,10 @@ def action_items(data, symbol, isin, *, now):
         fields = {str(part["name"]).lower(): part.get("value") for part in item.get("event_details", [])
                   if isinstance(part, dict) and "name" in part}
         at = iso_date(fields.get("announcement date"))
-        effective = iso_date(item.get("expiry_date"))
+        effective = (iso_date(item.get("expiry_date"))
+                     or _parse_effective_ts(fields.get("ex-date"))
+                     or _parse_effective_ts(fields.get("record date"))
+                     or _parse_effective_ts(fields.get("effective date")))
         if at is None and effective is None:
             continue
         name = str(item.get("name") or "Corporate action")[:60]
@@ -165,6 +195,7 @@ def fundamental_items(data, symbol, isin, settings, endpoint):
         present, prior = history[:2]
         current, previous = present["value"], prior["value"]
         period = str(present["period"])[:20]
+        effective = _parse_effective_ts(present.get("effective_date") or present.get("filing_date") or present.get("published_at"))
         anchor = f"{endpoint}:{label}:{period}"
         if endpoint == "share-holdings":
             if label not in {"fii", "other_dii", "mutual_funds", "promoters"}:
@@ -175,13 +206,13 @@ def fundamental_items(data, symbol, isin, settings, endpoint):
             yield Evidence(symbol, "promoter" if label == "promoters" else "institutional",
                            f"{symbol} · {label.replace('_', ' ').upper()} ownership moved {delta:+.2f} pp ({period})",
                            "upstox_fundamentals", "issuer:" + isin, API + f"/v2/fundamentals/{isin}/{endpoint}",
-                           anchor, anchor=anchor, materiality=68, issuer=isin,
+                           anchor, effective_at=effective, anchor=anchor, materiality=68, issuer=isin,
                            metrics={"period": period, "current_percent": current, "prior_percent": previous, "delta_pp": round(delta, 3)},
                            limitation="Reported ownership percentages, not individual trades or proof of accumulation. Filing timestamp unavailable.")
         elif label == "net_profit":
             result = Evidence(symbol, "results", f"{symbol} · reported quarterly net profit ({period})",
                               "upstox_fundamentals", "issuer:" + isin, API + f"/v2/fundamentals/{isin}/{endpoint}",
-                              anchor, anchor=anchor, materiality=60, issuer=isin,
+                              anchor, effective_at=effective, anchor=anchor, materiality=60, issuer=isin,
                               metrics={"period": period, "net_profit_crore": current, "prior_quarter_crore": previous},
                               limitation="Quarter labels are not publication timestamps. Compare seasonality before interpreting changes.")
             yield result
@@ -194,7 +225,7 @@ def fundamental_items(data, symbol, isin, settings, endpoint):
                 drop = round(100 * (old - current) / old, 2)
                 yield Evidence(symbol, "distress", f"{symbol} · quarterly net profit fell {drop:.1f}% year over year",
                                "upstox_fundamentals", "issuer:" + isin, API + f"/v2/fundamentals/{isin}/{endpoint}",
-                               anchor + ":warning", anchor=anchor + ":warning", materiality=80, issuer=isin,
+                               anchor + ":warning", effective_at=effective, anchor=anchor + ":warning", materiality=80, issuer=isin,
                                stance="negative", negative="Reported profitability deteriorated on a comparable-quarter basis.",
                                metrics={"period": period, "current_crore": current, "year_ago_crore": old, "decline_pct": drop},
                                limitation="Profit decline is a screening signal, not a solvency or liquidity finding. Filing time unavailable.")
@@ -255,9 +286,10 @@ def sec_items(data, symbol):
         except (ValueError, TypeError):
             timestamp = None
         link = f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{accession.replace('-', '')}/{accession}-index.htm"
+        effective = _parse_effective_ts(filed)
         yield Evidence(symbol, category, f"{symbol} · SEC Form {form} filed {str(filed)[:10]}", "sec", "sec-edgar",
                        f"https://data.sec.gov/submissions/CIK{cik}.json", accession, original_url=link,
-                       published_at=timestamp, anchor=accession, materiality=64,
+                       published_at=timestamp, effective_at=effective, anchor=accession, materiality=64,
                        reliability="Official regulator filing metadata",
                        limitation="EDGAR acceptance time only. Form metadata does not establish trade direction, size, or first global publication.")
 

@@ -3,9 +3,11 @@
 import asyncio
 from collections import deque
 from datetime import UTC, datetime, timedelta
+import gzip
 import json
 import logging
 import os
+from pathlib import Path
 import sqlite3
 from math import ceil
 from time import monotonic, time
@@ -302,6 +304,60 @@ def _ensure_decision_synthesis_column(conn):
     cols = {row[1] for row in conn.execute("PRAGMA table_info(decisions)")}
     if "synthesis" not in cols:
         conn.execute("ALTER TABLE decisions ADD COLUMN synthesis TEXT")
+
+
+def _append_dropped_candidates_jsonl(store, records):
+    """Best-effort append-only JSONL log of every dropped candidate (no truncation at 10)."""
+    if not records:
+        return
+    try:
+        db_path = getattr(store, "path", None)
+        if not db_path:
+            return
+        ts = int(records[0].get("ts") or time())
+        log_dir = Path(db_path).parent / "ml-logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        day = day_key(ts).replace("-", "")
+        target = log_dir / f"dropped-candidates-{day}.jsonl"
+        lines = "".join(
+            json.dumps(rec, sort_keys=True, separators=(",", ":"), default=str) + "\n"
+            for rec in records
+        )
+        with target.open("a", encoding="utf-8") as fh:
+            fh.write(lines)
+    except Exception as exc:
+        logging.getLogger(__name__).warning("dropped_candidates JSONL log failed: %s", exc)
+
+
+def _write_evidence_blob(store, version, payload):
+    """Best-effort atomic content-addressed gzipped canonical JSON blob writer."""
+    if not version:
+        return None
+    try:
+        db_path = getattr(store, "path", None)
+        if not db_path:
+            return None
+        blob_dir = Path(db_path).parent / "evidence" / version[:2]
+        target = blob_dir / f"{version}.json.gz"
+        if target.exists():
+            return target
+        blob_dir.mkdir(parents=True, exist_ok=True)
+        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        tmp_path = blob_dir / f".{version}.{os.getpid()}.{time()}.tmp"
+        try:
+            with gzip.open(tmp_path, "wb") as fh:
+                fh.write(canonical)
+            os.replace(tmp_path, target)
+        finally:
+            if tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
+        return target
+    except Exception as exc:
+        logging.getLogger(__name__).warning("evidence blob write failed for %s: %s", version, exc)
+        return None
 
 
 def candidate_details(conn, identifier, **details):
@@ -1445,8 +1501,53 @@ class Engine:
                             WHERE id=? AND state IN ('DISCOVERED','RESEARCHING')""",
                          (int(time()) if available else None, opp_completed, opp_state,
                           reason, json.dumps(links), identifier))
-            version = digest({"prompt_version": 1, "strategy": "verified-momentum", "inputs": evidence["evidence"],
-                              "provider": config.provider, "models": config.agent_models, "providers": config.agent_providers})
+            digest_payload = {
+                "prompt_version": 1, "strategy": "verified-momentum", "inputs": evidence["evidence"],
+                "provider": config.provider, "models": config.agent_models, "providers": config.agent_providers,
+            }
+            version = digest(digest_payload)
+            try:
+                from backend.pit_snapshots import record_snapshot
+                quote_snap = self.market.quote_snapshot()[0].get(symbol)
+                mkt = (evidence.get("evidence") or {}).get("market") or {}
+                snapshot_payload = {
+                    "symbol": symbol,
+                    "action": payload["action"],
+                    "score": payload["score"],
+                    "reason": reason,
+                    "reason_code": outcome,
+                    "quote": quote_snap,
+                    "indicators": mkt.get("indicators"),
+                    "market_regime": row.get("market_regime"),
+                    "strategy": row.get("strategy", "intraday"),
+                    "features": {
+                        k: row.get(k)
+                        for k in ("price", "spread", "momentum_score", "relative_volume", "return_pct", "vwap_distance_pct")
+                        if k in row
+                    },
+                    "evidence_version": version,
+                }
+                record_snapshot(
+                    conn,
+                    "decision_market",
+                    symbol,
+                    snapshot_payload,
+                    horizon=row.get("strategy", "intraday"),
+                    session_id=session_id,
+                    decision_id=payload["id"],
+                    observed_at=int(time()),
+                    session_date=day_key(),
+                )
+            except Exception as pit_exc:
+                logging.getLogger(__name__).warning("pit_snapshot record failed for decision %s: %s", payload["id"], pit_exc)
+            if paid_meta and paid_meta.get("usage_id") is not None:
+                try:
+                    conn.execute(
+                        "UPDATE paid_ai_usage_inr SET decision_id=? WHERE id=?",
+                        (payload["id"], paid_meta["usage_id"]),
+                    )
+                except sqlite3.OperationalError:
+                    pass
             for report in summary:
                 remember(conn, session_id, payload["id"], symbol, report["agent"], report["rationale"],
                          report["verdict"], version)
@@ -1468,6 +1569,7 @@ class Engine:
                 }, conn)
             store.audit("consensus_completed", {"candidate": identifier, "symbol": symbol, "decision": payload["action"],
                                                 "decision_id": payload["id"], "valid_responses": len(votes), "reason": reason}, conn)
+        _write_evidence_blob(store, version, digest_payload)
         horizon = row.get("strategy", "intraday")
         with store.connect() as conn:
             plan = strategy_book.load(conn).strategies.get(horizon)
@@ -1556,7 +1658,7 @@ class Engine:
                     managed = (stop_p / 100, target_p / 100)
                     fill = await run_in_threadpool(execute, store, symbol, "BUY", None, price, identifier, managed=managed, strategy=horizon,
                                                    issuer=evidence.get("issuer"), session_id=session_id, sizing_volume=sizing_volume, instrument=instrument,
-                                                   quote_observed_at=tick.get("trade_time"), execution_book=book)
+                                                   quote_observed_at=tick.get("trade_time"), execution_book=book, decision_id=payload["id"])
                     if self.fast_path is not None:
                         try:
                             self.fast_path.sync_protected_positions(store)
@@ -1969,6 +2071,7 @@ class Engine:
                     ranked = []
                     broad_decline_floor_dropped = 0
                     broad_decline_floor_candidates = []
+                    broad_decline_floor_all = []
                     for row in fresh:
                         if row["symbol"] in already:
                             record_drop(row["symbol"], "ALREADY_QUEUED")
@@ -1987,6 +2090,19 @@ class Engine:
                                         "base_floor": base_floor,
                                         "floor": floor,
                                     })
+                                spread_val = row.get("spread")
+                                spread_bps = ceil(spread_val * 10_000) if isinstance(spread_val, (int, float)) else None
+                                broad_decline_floor_all.append({
+                                    "ts": int(time()),
+                                    "session_id": session["id"] if session else None,
+                                    "symbol": row["symbol"],
+                                    "score": row["momentum_score"],
+                                    "floor": floor,
+                                    "base_floor": base_floor,
+                                    "spread_bps": spread_bps,
+                                    "market_regime": row.get("market_regime"),
+                                    "drop_reason": "BROAD_DECLINE_FLOOR",
+                                })
                             continue
                         ranked.append(row)
                     self.admission["broad_decline_floor_dropped"] = broad_decline_floor_dropped
@@ -1997,6 +2113,7 @@ class Engine:
                             "floor": max(config.minimum_score, 85),
                             "sample": broad_decline_floor_candidates[:10],
                         })
+                        _append_dropped_candidates_jsonl(store, broad_decline_floor_all)
                     ranked.sort(key=lambda row: row["symbol"] not in rotations)
                     if self.discovery:
                         with store.connect() as conn:

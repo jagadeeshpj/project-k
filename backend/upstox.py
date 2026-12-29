@@ -389,6 +389,7 @@ class UpstoxMarket:
         self.read_requests = deque()
         self.cash_calendar = None
         self.algo = None  # optional read-only second data route, attached lazily by the data layer
+        self.store = None  # optional Store for best-effort completed 5m/1d bar persistence
         self.next_calendar_refresh = 0
         self.tick_listeners = []
         self.raw_tick_listeners = []
@@ -1215,7 +1216,35 @@ class UpstoxMarket:
         except ValueError:
             raise MarketError("Verified cash-equity identity is required for transaction costs", 422) from None
 
+    @staticmethod
+    def _persist_completed_bars(store, key, interval, rows, today):
+        """Best-effort idempotent INSERT OR IGNORE for completed 5m/1d bars only."""
+        if store is None or interval not in {"5m", "1d"} or not rows:
+            return 0
+        try:
+            from backend.lifecycle import day_key
+            completed = [
+                (key, interval, int(bar["time"]), day_key(bar["time"]),
+                 float(bar["open"]), float(bar["high"]), float(bar["low"]), float(bar["close"]), int(bar["volume"]))
+                for bar in rows
+                if datetime.fromtimestamp(bar["time"], IST).date() < today
+            ]
+            if not completed:
+                return 0
+            with store.connect() as conn:
+                cur = conn.executemany(
+                    """INSERT OR IGNORE INTO candle_cache_bars(
+                           instrument_key, interval, time, trade_date, open, high, low, close, volume
+                       ) VALUES (?,?,?,?,?,?,?,?,?)""",
+                    completed,
+                )
+                return max(0, cur.rowcount or 0)
+        except Exception:  # noqa: BLE001
+            return 0
+
     def candles(self, settings, symbol, interval, start=None, end=None, *, store=None):
+        if store is None:
+            store = getattr(self, "store", None)
         provider_interval = re.fullmatch(r"(minutes|hours)/([1-9][0-9]{0,2})", interval)
         if provider_interval:
             interval = provider_interval[2] + ("m" if provider_interval[1] == "minutes" else "h")
@@ -1304,6 +1333,7 @@ class UpstoxMarket:
                     collected.update((bar["time"], bar) for bar in bars)
                 if until == today and intraday and self.trading_dates(key, today, today) != []:
                     live_rows = self.normalize_candles(self.get(settings, f"/v3/historical-candle/intraday/{tail}"))
+                    self._persist_completed_bars(store, key, interval, live_rows, today)
                     collected.update((bar["time"], bar) for bar in live_rows
                                      if datetime.fromtimestamp(bar["time"], IST).date() == today)
                 continue
@@ -1323,6 +1353,8 @@ class UpstoxMarket:
                         conn.execute("INSERT OR REPLACE INTO historical_candle_cache VALUES(?,unixepoch(),?)",
                                      (path, json.dumps(result, separators=(",", ":"))))
                         conn.execute("DELETE FROM historical_candle_cache WHERE key IN (SELECT key FROM historical_candle_cache ORDER BY retrieved DESC,rowid DESC LIMIT -1 OFFSET 120)")
+            if store is not None and interval in {"5m", "1d"}:
+                self._persist_completed_bars(store, key, interval, result, today)
             collected.update((bar["time"], bar) for bar in result)
         if persistent:
             completed_cache.usage(store, today, hits, checked)

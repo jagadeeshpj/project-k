@@ -268,6 +268,14 @@ async def nse_mcp_keepalive(_database, shutdown: asyncio.Event) -> None:
             pass
 
 
+def _optimize_store(db) -> None:
+    try:
+        with db.connect() as conn:
+            conn.execute("PRAGMA optimize")
+    except Exception as exc:  # noqa: BLE001
+        log.warning("shutdown PRAGMA optimize failed: %s", exc)
+
+
 @asynccontextmanager
 async def lifespan(_app):
     shutdown = asyncio.Event()
@@ -277,8 +285,8 @@ async def lifespan(_app):
         if recorder is not None:
             recorder.start()
             market.raw_tick_listeners.append(recorder.enqueue_raw)
-        await run_in_threadpool(handle_open_session_on_startup, store)
-        await run_in_threadpool(recover, store)
+        startup_info = await run_in_threadpool(handle_open_session_on_startup, store)
+        await run_in_threadpool(recover, store, graceful_marker=startup_info.get("marker"))
         await run_in_threadpool(recover_research, store)
         await run_in_threadpool(buddy.recover, store)
         await run_in_threadpool(shortlist_recovery.recover, store)
@@ -319,6 +327,7 @@ async def lifespan(_app):
             if recorder is not None:
                 recorder.stop()
             perf_log.stop()
+            await run_in_threadpool(_optimize_store, store)
             await run_in_threadpool(store.checkpoint_audit)  # S7: clean shutdown pins the chain head off-DB
             if not fixture_mode():
                 config = await run_in_threadpool(load_settings, store)

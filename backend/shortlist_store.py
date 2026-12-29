@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Literal
 
+from backend import pit_snapshots
 from backend.shortlist_types import HORIZONS
 
 SCHEMA = """
@@ -42,6 +43,7 @@ def tx(conn):
 
 def init(conn) -> None:
     conn.executescript(SCHEMA)
+    pit_snapshots.ensure_schema(conn)
 
 
 def heartbeat_path(store) -> Path:
@@ -125,6 +127,7 @@ def _dec(v):
 
 
 def publish(conn, rows: list[dict], *, now: int) -> int:
+    pit_snapshots.ensure_schema(conn)
     with tx(conn):
         rev = _bump(conn)
         for r in rows:
@@ -133,13 +136,40 @@ def publish(conn, rows: list[dict], *, now: int) -> int:
                 "reasons,research,cycle_id,revision,published_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 (r["horizon"], r["symbol"], r.get("instrument_key"), r.get("rank"), r.get("score"), r.get("status"),
                  r.get("freshness"), _enc(r.get("reasons")), _enc(r.get("research")), r.get("cycle_id"), rev, now))
+            norm_sym = pit_snapshots.normalize_symbol(r["symbol"])
+            pit_snapshots.record_snapshot(
+                conn,
+                "shortlist_published",
+                norm_sym,
+                {
+                    "horizon": r["horizon"],
+                    "symbol": norm_sym,
+                    "instrument_key": r.get("instrument_key"),
+                    "rank": r.get("rank"),
+                    "score": r.get("score"),
+                    "status": r.get("status"),
+                    "freshness": r.get("freshness"),
+                    "reasons": _dec(r.get("reasons")),
+                    "research": _dec(r.get("research")),
+                    "cycle_id": r.get("cycle_id"),
+                },
+                horizon=r["horizon"],
+                observed_at=now,
+                dedupe_key=f"published:{r['horizon']}:{norm_sym}",
+            )
     return rev
 
 
 def unpublish(conn, horizon: str, symbols: list[str]) -> int:
     with tx(conn):
-        n = sum(conn.execute("DELETE FROM shortlist_published WHERE horizon=? AND symbol=?", (horizon, s)).rowcount
-                for s in symbols)
+        n = 0
+        for s in symbols:
+            norm = pit_snapshots.normalize_symbol(s)
+            n += conn.execute(
+                "DELETE FROM shortlist_published WHERE horizon=? AND "
+                "(symbol=? OR UPPER(REPLACE(REPLACE(symbol, 'NSE:', ''), 'BSE:', ''))=?)",
+                (horizon, s, norm),
+            ).rowcount
         if n:
             _bump(conn)
     return n
