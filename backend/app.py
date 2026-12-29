@@ -474,6 +474,8 @@ app.include_router(real_orders_router(lambda: store))
 app.include_router(news_router(lambda: store))
 app.include_router(shortlist_router(shortlist, lambda: store, market, research))
 app.include_router(buddy_analysis_router(lambda: store, market, providers, fixture_mode, ai_router=ai_router))
+from backend.buddy_chat_v2 import buddy_chat_v2_router
+app.include_router(buddy_chat_v2_router(lambda: store, market, providers, fixture_mode, ai_router=ai_router))
 from backend.demo_routes import demo_router
 app.include_router(demo_router)
 from backend.strategy_book import strategy_router

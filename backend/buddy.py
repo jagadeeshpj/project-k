@@ -120,10 +120,17 @@ def symbols_for(question, explicit, previous, universe):
     search = normalized(re.sub(venue_symbol, "", question, flags=re.I))
     haystack = f" {search} "
     venues = set(re.findall(r"\b(nse|bse)\b", search))
-    ignore = {"buy", "sell", "hold", "stock", "bank", "power", "india", "compare", "market", "profit", "risk", "fund", "long",
-              "short", "now", "good", "health", "what", "years", "value", "about", "falls", "better", "how", "can", "for", "why",
-              "shares", "share", "invested", "investment", "price", "average", "holding", "holdings", "tell", "please", "have",
-              "analyze", "analyse", "review", "research", "nse", "bse", "bought", "company", "latest", "currently"}
+    ignore = {"buy", "sell", "hold", "stock", "stocks", "bank", "power", "india", "compare", "market", "profit", "profits",
+              "risk", "risks", "fund", "long", "short", "now", "good", "health", "what", "when", "where", "which", "years",
+              "year", "value", "about", "falls", "better", "how", "can", "for", "why", "shares", "share", "invest", "invested",
+              "investing", "investment", "price", "average", "holding", "holdings", "tell", "please", "have", "analyze",
+              "analyse", "review", "research", "nse", "bse", "bought", "company", "latest", "currently", "today", "todaay",
+              "tomorrow", "yesterday", "end", "day", "days", "much", "will", "get", "gets", "got", "return", "returns",
+              "money", "rupees", "rupee", "inr", "give", "make", "made", "from", "with", "this", "that", "these", "those",
+              "into", "over", "under", "should", "would", "could", "worth", "not", "yes", "and", "the", "are", "was",
+              "were", "your", "you", "our", "all", "any", "some", "more", "less", "best", "top", "gain", "gains", "loss",
+              "losses", "expect", "expected", "target", "stop", "entry", "exit", "avoid", "wait", "verdict", "check",
+              "show", "explain", "summary", "news", "chart", "trend", "gate", "peer", "vs", "versus"}
     matches = {}
     for symbol, entry in universe.items():
         ticker = normalized(str(entry.get("trading_symbol") or symbol.removeprefix("BSE:")))
@@ -153,16 +160,19 @@ def symbols_for(question, explicit, previous, universe):
         return list(dict.fromkeys(resolved))[:4], list(dict.fromkeys(options))[:16], invalid
     if invalid:
         return [], [], invalid
-    names = [word for word in search.split() if len(word) >= 3 and any(char.isalpha() for char in word) and word not in ignore]
+    names = [word for word in search.split() if len(word) >= 3 and any(char.isalpha() for char in word)
+             and not re.fullmatch(r"\d+[klm]?", word) and word not in ignore]
     if names and (not position_input(question) or re.search(r"\bshares?\s+of\b", question, re.I)):
-        choices = instrument_search(universe, " ".join(names))
-        if choices["total"]:
-            return [], [item["symbol"] for item in choices["rows"][:8]], []
-        if len(names) == 1:
-            tickers = [symbol for symbol in universe if not symbol.startswith("BSE:")]
-            nearest = get_close_matches(names[0].upper(), tickers, n=3, cutoff=.83)
-            if nearest:
-                return [], nearest, []
+        # Do not run fuzzy substring search on long conversational questions (prevents 'today'/'invest' -> ANJALILA)
+        if len(names) <= 3:
+            choices = instrument_search(universe, " ".join(names))
+            if choices["total"]:
+                return [], [item["symbol"] for item in choices["rows"][:8]], []
+            if len(names) == 1:
+                tickers = [symbol for symbol in universe if not symbol.startswith("BSE:")]
+                nearest = get_close_matches(names[0].upper(), tickers, n=3, cutoff=.83)
+                if nearest:
+                    return [], nearest, []
     contextual = bool(position_input(question)) or re.search(r"\b(it|this|same|that|earlier|previous|since|thesis|horizon|years|days|profit|risk)\b", search)
     if previous and contextual and not re.search(r"\bshares?\s+of\b", question, re.I):
         choices = [symbol for symbol in previous if symbol in universe]
