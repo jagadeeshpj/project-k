@@ -966,6 +966,11 @@ class Providers:
                         body["max_tokens"] = max(int(max_tokens), 520)
                     elif name == "openrouter":
                         body["max_tokens"] = max(int(max_tokens), 560)
+            else:
+                if name == "gemini" and model.startswith("gemini-3.") and "-lite" not in model:
+                    body["reasoning_effort"] = "low"
+                elif name == "groq" and model in {"openai/gpt-oss-20b", "openai/gpt-oss-120b"}:
+                    body["reasoning_effort"] = "low"
             path = "/chat/completions"
         options = {"native": True} if local_native else {}
         if request_id:

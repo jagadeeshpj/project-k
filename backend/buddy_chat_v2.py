@@ -1038,19 +1038,22 @@ def buddy_chat_v2_router(current_store, market, providers, fixture_mode, ai_rout
                 text, route = await ai_router.complete(
                     store, "Buddy", V2_PROMPT, public,
                     lambda raw: raw.strip(),
-                    diagnostic=True, max_tokens=900,
+                    diagnostic=True, max_tokens=2048,
                     external=public, expect_json=False,
                     only=only_id,
                 )
-                if not text or not text.strip():
+                clean_text = (text or "").strip()
+                if not clean_text:
                     raise ValueError("Empty AI response")
+                if analyses and len(clean_text) < 220 and clean_text[-1:] not in (".", "!", "?", ")", "*", "`"):
+                    raise ValueError(f"Truncated AI response ({len(clean_text)} chars)")
                 return {
                     "state": "ok",
                     "label": "AI (Free/Local)",
                     "provider": route["provider"],
                     "model": route["model"],
                     "tier": "free",
-                    "text": text.strip(),
+                    "text": clean_text,
                 }
             except (ProviderError, OSError, ValueError) as exc:
                 last_exc = exc
