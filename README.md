@@ -82,7 +82,7 @@ Five-Workspace Vanilla-JS UI  <── REST + WS ──>  FastAPI Server (127.0.0
 
 ## Repository & Folder Structure
 
-Total tracked layout: `839` Git-tracked files across root, `backend/`, `scripts/`, `tests/`, `docs/`, `.agents/`, `.claude/`, and `logs-archive/` (runtime `data/` and `.env` are gitignored).
+Total tracked layout: `829` Git-tracked files across root, `backend/`, `scripts/`, `tests/`, `docs/`, `.agents/`, `.claude/`, and `logs-archive/` (runtime `data/` and `.env` are gitignored).
 
 ```text
 Project-k/
@@ -109,7 +109,7 @@ Project-k/
 ├── readme__1206.md                 # A-Z feature handoff inventory
 ├── Project-k_ stok_12052026_.txt   # Original requirements notes
 │
-├── backend/                        # FastAPI server, engine, AI routing, ledger & static UI (209 files)
+├── backend/                        # FastAPI server, engine, AI routing, ledger & static UI (199 files)
 │   ├── app.py                      # FastAPI entrypoint, lifespan workers & middleware
 │   ├── core.py                     # SQLite Store (WAL, v18), ledger, orders, audit chain, round-trip outcomes
 │   ├── lifecycle.py                # Trading sessions, IST market hours, intraday square-off
@@ -208,8 +208,7 @@ Project-k/
 │   └── static/                     # Vanilla-JS frontend & styles
 │       ├── ws/                     # Five-workspace modules (home, discover, ai-research,
 │       │                           # portfolio, activity, settings-x, buddy-drawer, shell,
-│       │                           # tokens, ui, shortlist-panel, order-flow, guardian, etc.)
-│       ├── _legacy/                # Legacy UI assets (2 files)
+│       │                           # tokens, ui, shortlist-panel, order-flow, etc.)
 │       └── *.js / *.css            # Shared terminal, charts, sessions, watchlists & indicators
 │
 ├── scripts/                        # Operations, maintenance, backfill & benchmarks (29 files)

@@ -15,13 +15,12 @@ The target must be a database inside the OS temp dir; ``data/nexus.db`` and anyt
 import argparse
 import json
 import math
-import os
 import random
 import statistics
 import sys
 import tempfile
 import time
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent

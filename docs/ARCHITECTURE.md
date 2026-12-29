@@ -204,8 +204,8 @@ candidate_outcomes (non-synthetic only via provenance.py)
 - **Workspace Modules:**
   - `home.js` / `home.css` — engine state, `WINDOW_PACED` / `CAP_REACHED`, unified spend & budget warnings, today's P&L.
   - `discover.js` / `order-flow.js` / `shortlist-panel.js` — scanner, order-flow radar, shortlist funnel.
-  - `ai-research.js` / `decisions.css` / `gate-panel.js` — five-specialist review cards, evidence isolation, investor gate details.
-  - `portfolio.js` / `guardian.js` / `paper-ticket.js` — positions, fills, charges, protection status, manual paper ticket.
+  - `ai-research.js` / `gate-panel.js` — five-specialist review cards, evidence isolation, investor gate details.
+  - `portfolio.js` / `paper-ticket.js` — positions, fills, charges, protection status, manual paper ticket.
   - `activity.js` / `activity.css` — audit log, provider switches, rejection reasons.
   - `settings-x.js` / `sessions.js` / `intelligence.js` — Upstox auth, AI Router profiles, strategies, system recovery & Learning Loop controls.
   - `buddy-drawer.js` / `buddy-drawer.css` — slide-out NEXUS Buddy v2 conversational drawer.
