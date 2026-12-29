@@ -9,7 +9,7 @@ import logging
 import os
 from pathlib import Path
 import sqlite3
-from math import ceil
+from math import ceil, isfinite
 from time import monotonic, time
 from urllib.parse import quote, urlsplit
 from hashlib import sha256
@@ -25,7 +25,13 @@ from backend.cash_equity_costs import adverse_price, horizon_cost_feasibility
 from backend.core import execute, precheck_paper_costs, utcnow
 from backend.execution_trace import managed_candidate, record_stage
 from backend.investor_gate import FlagReview, evaluate_gate, forced_override, load_gate_settings, preadmission_gate_check, record_verdict
-from backend.quant_features import compute_volume_features, load_5m_slot_history, load_session_calendar
+from backend.quant_features import (
+    compute_volume_features,
+    intraday_cum_volume_fraction,
+    load_5m_slot_history,
+    load_adv20_daily,
+    load_session_calendar,
+)
 from backend.investment import financial_series, ratio_values
 from backend.investor_analysis import earnings_view, investor_summary, ownership_view, red_flags, tag_news
 from backend.market_intelligence import collect, validate_candidate
@@ -1025,11 +1031,13 @@ class Engine:
                 closes = [bar["close"] for bar in complete]
                 returns = [current / previous - 1 for previous, current in zip(closes, closes[1:])]
                 volume_baseline = fmean(bar["volume"] for bar in complete[:-1])
+                bar_rvol = round(complete[-1]["volume"] / volume_baseline, 3) if volume_baseline else None
                 computed = {"return_pct": round(100 * (closes[-1] / closes[0] - 1), 4),
                             "bar_volatility_pct": round(100 * pstdev(returns), 4),
-                            "relative_volume": round(complete[-1]["volume"] / volume_baseline, 3) if volume_baseline else None,
+                            "relative_volume": bar_rvol,
+                            "bar_rvol": bar_rvol,
                             "completed_bars": len(complete)}
-                # Additive time-of-day RVOL & volume acceleration (does NOT alter relative_volume).
+                # Time-of-day RVOL (per-slot preferred, cumulative ADV20 fallback, bar_rvol last).
                 target_bar_date = datetime.fromtimestamp(complete[-1]["time"], IST).date()
                 slot_history = await run_in_threadpool(
                     load_5m_slot_history, store, key, before_date=target_bar_date, limit_days=40
@@ -1046,10 +1054,53 @@ class Engine:
                     holidays=closed_holidays,
                     shortened_sessions=shortened_sessions,
                 )
-                computed["rvol_tod"] = vol_feats["rvol_tod"]
+                today_5m_bars = [
+                    bar for bar in (bars if isinstance(bars, list) else ())
+                    if isinstance(bar, dict)
+                    and isinstance(bar.get("time"), (int, float))
+                    and not isinstance(bar.get("time"), bool)
+                    and isfinite(float(bar["time"]))
+                    and bar["time"] + 300 <= now_epoch
+                    and datetime.fromtimestamp(bar["time"], IST).date() == target_bar_date
+                ]
+                sum_5m = sum(
+                    max(0.0, float(bar["volume"]))
+                    for bar in today_5m_bars
+                    if isinstance(bar.get("volume"), (int, float))
+                    and not isinstance(bar.get("volume"), bool)
+                    and isfinite(float(bar["volume"]))
+                )
+                row_vol_raw = row.get("volume")
+                row_vol = (
+                    float(row_vol_raw)
+                    if isinstance(row_vol_raw, (int, float))
+                    and not isinstance(row_vol_raw, bool)
+                    and isfinite(float(row_vol_raw))
+                    and float(row_vol_raw) > 0.0
+                    else 0.0
+                )
+                today_cum_volume = max(sum_5m, row_vol)
+                adv20_daily = await run_in_threadpool(load_adv20_daily, store, key, before_date=target_bar_date)
+                bar_end_ist = datetime.fromtimestamp(complete[-1]["time"] + 300, IST)
+                rvol_cum_tod = (
+                    round(today_cum_volume / (adv20_daily * intraday_cum_volume_fraction(bar_end_ist)), 3)
+                    if adv20_daily and adv20_daily > 0 and today_cum_volume > 0
+                    else None
+                )
+                rvol_tod_val = vol_feats["rvol_tod"]
+                if isinstance(rvol_tod_val, (int, float)) and not isinstance(rvol_tod_val, bool):
+                    computed["relative_volume"] = rvol_tod_val
+                elif rvol_cum_tod is not None:
+                    computed["relative_volume"] = rvol_cum_tod
+                else:
+                    computed["relative_volume"] = bar_rvol
+                computed["rvol_tod"] = rvol_tod_val
                 computed["rvol_tod_median"] = vol_feats["rvol_tod_median"]
                 computed["rvol_tod_sessions"] = vol_feats["rvol_tod_sessions"]
                 computed["volume_acceleration"] = vol_feats["volume_acceleration"]
+                computed["today_cum_volume"] = today_cum_volume
+                computed["adv20_daily"] = adv20_daily
+                computed["rvol_cum_tod"] = rvol_cum_tod
                 # Task B2a: additive deterministic metrics (never alters existing scoring weights or gates).
                 ret_pct = computed["return_pct"]
                 trend_state = "UP" if ret_pct > 0.1 else "DOWN" if ret_pct < -0.1 else "FLAT"
@@ -1145,7 +1196,24 @@ class Engine:
         today = datetime.fromtimestamp(time(), IST).date()
         quarterly_rows = financial_series({"income-statement": quarterly}, "quarterly") if isinstance(quarterly, dict) and (
             str(quarterly.get("units_in", "")).lower() == "crore") else []
+        statement_type = "consolidated"
+        if not quarterly_rows:
+            try:
+                standalone_q = await run_in_threadpool(
+                    cached, store, f"financial:{isin}:income-statement:quarterly:standalone",
+                    lambda: self.market.get(
+                        config, "/v2/fundamentals/" + quote(isin, safe="") + "/income-statement",
+                        {"type": "standalone", "time_period": "quarterly", "fs": "true"}), 1800,
+                )
+            except Exception:
+                standalone_q = None
+            standalone_rows = financial_series({"income-statement": standalone_q}, "quarterly") if isinstance(standalone_q, dict) and (
+                str(standalone_q.get("units_in", "")).lower() == "crore") else []
+            if standalone_rows:
+                quarterly_rows = standalone_rows
+                statement_type = "standalone"
         earnings = earnings_view(quarterly_rows, today, load_gate_settings(store).stale_after_days, retrieved_at=now)
+        earnings["statement_type"] = statement_type
         if earnings["data_state"] == "MISSING":
             issues["earnings"] = "Upstox quarterly income statement request failed" if isinstance(quarterly, Exception) else (
                 "No reported quarterly consolidated income statement was available")
