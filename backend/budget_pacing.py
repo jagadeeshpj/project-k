@@ -100,6 +100,7 @@ class SessionPacer:
         calls_needed: int = 5,
         is_held_position: bool = False,
         now: int | None = None,
+        used_calls_override: int | None = None,
     ) -> PacingDecision:
         ts = int(time() if now is None else now)
         day = _day_str(ts)
@@ -107,6 +108,9 @@ class SessionPacer:
         with self.store.connect() as conn:
             ensure_schema(conn)
             total, used, used_held = self._load_or_init(conn, day, total_budget_calls, ts)
+        if used_calls_override is not None:
+            used = max(0, int(used_calls_override))
+            used_held = min(used_held, used)
         remaining = max(0, total - used)
         held_reserve = int(round(total * self.held_reserve_pct / 100.0))
         afternoon_reserve = int(round(total * self.afternoon_reserve_pct / 100.0))
@@ -207,5 +211,8 @@ class SessionPacer:
             )
         return {"trading_day": day, "total_budget_calls": total, "used_calls": used, "used_held_calls": used_held}
 
-    def snapshot(self, total_budget_calls: int, *, now: int | None = None) -> dict:
-        return asdict(self.evaluate(total_budget_calls, calls_needed=1, is_held_position=False, now=now))
+    def snapshot(self, total_budget_calls: int, *, now: int | None = None, used_calls_override: int | None = None) -> dict:
+        return asdict(self.evaluate(
+            total_budget_calls, calls_needed=1, is_held_position=False, now=now,
+            used_calls_override=used_calls_override,
+        ))
