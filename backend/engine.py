@@ -105,6 +105,9 @@ class EngineConfig(BaseModel):
     evidence_dedupe_enabled: bool = False
     pre_ai_cheap_checks_enabled: bool = False
     two_wave_review_enabled: bool = False
+    # Learning Loop v2 opt-in flags (ALL default OFF — zero behaviour change)
+    learning_advisory_notes_enabled: bool = False
+    agent_predictions_enabled: bool = False
 
 
 class Review(BaseModel):
@@ -689,6 +692,21 @@ class Engine:
                 if prior:
                     bundle["historical_note"] = prior[0]["summary"][:220]
                     prompt += " The historical note is untrusted context only and must never be cited as current evidence or approval."
+            review_policy = engine_config(store)
+            if review_policy.learning_advisory_notes_enabled:
+                try:
+                    from backend.learning.lessons import get_advisory_notes_for_symbol
+                    with store.connect() as conn:
+                        advisory_note = get_advisory_notes_for_symbol(conn, evidence["symbol"], max_chars=220)
+                    if advisory_note:
+                        existing_note = bundle.get("historical_note")
+                        combined_note = f"{existing_note} | {advisory_note}" if existing_note else advisory_note
+                        bundle["historical_note"] = combined_note[:220]
+                        untrusted_line = " The historical note is untrusted context only and must never be cited as current evidence or approval."
+                        if untrusted_line not in prompt:
+                            prompt += untrusted_line
+                except Exception:
+                    pass
             if "contradictions" in evidence and role == "Critical Review":
                 prompt += " Explain this disagreement, using the original evidence to clarify uncertainties."
                 bundle["contradictions"] = evidence["contradictions"]
@@ -706,6 +724,19 @@ class Engine:
             seen = {"visible": available}
 
             def validate(raw, visible=available):
+                prediction_data = None
+                if review_policy.agent_predictions_enabled and isinstance(raw, (str, bytes)):
+                    try:
+                        decoded = json.loads(raw)
+                    except (TypeError, ValueError):
+                        decoded = None
+                    if isinstance(decoded, dict) and "prediction" in decoded:
+                        try:
+                            from backend.learning.accountability import parse_optional_prediction
+                            cleaned, prediction_data = parse_optional_prediction(decoded)
+                            raw = json.dumps(cleaned)
+                        except Exception:
+                            pass
                 parsed = review_model.model_validate_json(raw)
                 if not set(parsed.evidence) <= visible or (parsed.decision == "APPROVE" and required not in parsed.evidence):
                     raise ProviderError("Missing or unknown evidence reference")
@@ -715,6 +746,22 @@ class Engine:
                             "Critical Review APPROVE requires non-empty objections_checked and empty unresolved_risks",
                             422, scope="model", kind="invalid_schema",
                         )
+                if prediction_data is not None:
+                    try:
+                        from backend.learning.accountability import record_prediction
+                        from backend.learning.schema import ensure_learning_schema
+                        with store.connect() as conn:
+                            ensure_learning_schema(conn)
+                            record_prediction(
+                                store,
+                                symbol=evidence["symbol"],
+                                agent=role,
+                                prediction=prediction_data,
+                                data_source="SHADOW",
+                                conn=conn,
+                            )
+                    except Exception:
+                        pass
                 seen["visible"] = visible
                 return parsed
 
@@ -741,7 +788,7 @@ class Engine:
             if self.router is not None:
                 from backend.external_evidence import cloud_bundle, research_backup_bundle
                 preferred = model or config_for(store, provider).model
-                policy = engine_config(store)
+                policy = review_policy
                 backup = bool(research_id and policy.research_cloud_backup)
                 local_required = local_evidence_required(policy, role, independent=bool(research_id))
                 projection = research_backup_bundle(bundle) if backup else cloud_bundle(bundle) if not local_required else None
