@@ -130,13 +130,24 @@ async function loadStrategies() {
     h("details", { class: "strategy-limits" }, h("summary", {}, "Limits"),
       h("div", { class: "strat-line" }, STRAT_FIELDS.map(([key, label]) =>
         h("label", { class: "strategy-field" }, label, " ",
-          h("input", { type: "number", name: key, value: s[key], step: "any", min: 0, "aria-label": `${name} ${label}` })))))));
+          h("input", {
+            type: "number",
+            name: key,
+            value: s[key] == null ? "" : s[key],
+            step: "any",
+            min: 0,
+            placeholder: key === "capital_rupees" ? "Uncapped (uses available cash)" : undefined,
+            "aria-label": `${name} ${label}`,
+          })))))));
   const save = async () => {
     msg.textContent = "Saving...";
     const strategies = {};
     for (const row of rows) {
       const s = { authorized: row.querySelector('[name="authorized"]').checked };
-      for (const [key] of STRAT_FIELDS) s[key] = Number(row.querySelector(`[name="${key}"]`).value);
+      for (const [key] of STRAT_FIELDS) {
+        const rawVal = row.querySelector(`[name="${key}"]`).value.trim();
+        s[key] = (key === "capital_rupees" && rawVal === "") ? null : Number(rawVal);
+      }
       strategies[row.dataset.strategy] = s;
     }
     try {

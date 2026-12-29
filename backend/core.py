@@ -535,7 +535,8 @@ def size_managed_buy(conn, session, config, ticks, stop_ticks, volume, terms, da
             open_loss += paper_charges(conn, stored_terms(conn, row["symbol"]), day, "SELL", stop_value).total
     from backend.paper_execution import pending_reserved_paise
     reserved = cash_reserved(conn, rotation["id"] if rotation else None) + pending_reserved_paise(conn)
-    available = min(cash, config.capital_rupees * 100 - committed) - reserved
+    cap_budget = cash if config.capital_rupees is None else min(cash, config.capital_rupees * 100 - committed)
+    available = cap_budget - reserved
     if rotation:
         available = min(available, rotation["reserved_paise"])
     risk_cap = config.max_position_risk_rupees * 100
@@ -586,7 +587,8 @@ def precheck_paper_costs(store, session, symbol, instrument, mark, spread_bps, *
         terms = paper_order_terms(conn, symbol, instrument, managed=True, session=session)
         cash = paise(conn.execute("SELECT value FROM settings WHERE key='cash'").fetchone()[0])
         committed = conn.execute("SELECT COALESCE(SUM(cost_paise),0) FROM positions").fetchone()[0]
-        budget = (min(cash, config.capital_rupees * 100 - committed, PAPER_BUY_CAP * 100)
+        cap_budget = cash if config.capital_rupees is None else min(cash, config.capital_rupees * 100 - committed)
+        budget = (min(cap_budget, PAPER_BUY_CAP * 100)
                   if replacement_budget is None else min(replacement_budget, PAPER_BUY_CAP * 100))
         day = day_key()
         return target_envelope(budget, mark, round_div(mark * 104, 100), spread_bps,

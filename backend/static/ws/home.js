@@ -102,7 +102,7 @@ function buildSessionDrawer() {
   f.custom_minutes = h("input", { id: "hs-custom_minutes", type: "number", min: 15, max: 720, placeholder: "Server default" });
   f.customWrap = field("Custom minutes", f.custom_minutes, "hs-custom-wrap");
   f.winddown_minutes = h("input", { id: "hs-winddown_minutes", type: "number", min: 0, max: 30, required: true, placeholder: "Server default" });
-  f.capital_rupees = h("input", { id: "hs-capital_rupees", type: "number", min: 100, max: 10000, required: true, placeholder: "Server default" });
+  f.capital_rupees = h("input", { id: "hs-capital_rupees", type: "number", min: 100, placeholder: "Uncapped (uses available cash)" });
   f.max_daily_loss_rupees = h("input", { id: "hs-max_daily_loss_rupees", type: "number", min: 1, max: 2500, required: true, placeholder: "Server default" });
   f.strategy = h("select", { id: "hs-strategy" }, h("option", { value: "verified-momentum" }, "Verified momentum"));
   f.strategyNote = h("p", { id: "hs-strategy-note", class: "hsd-note" }, "");
@@ -228,7 +228,9 @@ async function openSessionDrawer() {
     if (viewRes.status === "fulfilled" && viewRes.value?.defaults) {
       const d = viewRes.value.defaults;
       for (const k of [...SESSION_INPUTS, ...SESSION_SELECTS]) {
-        if (d[k] != null && drawerFields[k]) drawerFields[k].value = d[k];
+        if (!drawerFields[k]) continue;
+        if (d[k] != null) drawerFields[k].value = d[k];
+        else if (k === "capital_rupees") drawerFields[k].value = "";
       }
       for (const k of MANUAL_PERMS) drawerFields[k].checked = d[k] === true;
       drawerFields.symbols.value = Array.isArray(d.symbols) ? d.symbols.join(", ") : "";

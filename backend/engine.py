@@ -1239,28 +1239,42 @@ class Engine:
         horizon = row.get("strategy", "intraday")
         cost_feas = None
         all_plans = {}
+        def _plan_capital_paise(conn, plan) -> int:
+            if not plan:
+                return 0
+            if plan.capital_rupees is not None:
+                return int(plan.capital_rupees) * 100
+            cash_row = conn.execute("SELECT value FROM settings WHERE key='cash'").fetchone()
+            try:
+                return max(0, paise(cash_row[0])) if cash_row and cash_row[0] is not None else 2500 * 100
+            except (TypeError, ValueError):
+                return 2500 * 100
+
         with store.connect() as conn:
             all_plans = strategy_book.load(conn).strategies
             plan_for_feas = all_plans.get(horizon)
+            plan_cap_paise = _plan_capital_paise(conn, plan_for_feas)
+            swing_plan_init = all_plans.get("swing")
+            swing_cap_paise = _plan_capital_paise(conn, swing_plan_init)
         raw_spread = row.get("spread")
         try:
             spread_bps = max(0, min(200, int(round(float(raw_spread) * 10_000)))) if raw_spread is not None else 0
         except (TypeError, ValueError):
             spread_bps = 0
-        if plan_for_feas and row.get("price") and float(row["price"]) > 0 and plan_for_feas.capital_rupees > 0:
+        if plan_for_feas and row.get("price") and float(row["price"]) > 0 and plan_cap_paise > 0:
             try:
                 cost_feas = horizon_cost_feasibility(
-                    horizon, paise(row["price"]), plan_for_feas.capital_rupees * 100, spread_bps,
+                    horizon, paise(row["price"]), plan_cap_paise, spread_bps,
                     stop_pct=plan_for_feas.stop_pct, target_pct=plan_for_feas.target_pct,
                     min_reward_risk=plan_for_feas.min_reward_risk,
                     slippage_bps=config.paper_slippage_bps, impact_bps=config.paper_impact_bps,
                 )
                 # Evaluate intraday and swing independently: an infeasible intraday bracket must not eliminate a valid swing setup.
                 if horizon == "intraday" and not cost_feas["feasible"]:
-                    swing_plan = all_plans.get("swing")
-                    if swing_plan and swing_plan.authorized and swing_plan.capital_rupees > 0:
+                    swing_plan = swing_plan_init
+                    if swing_plan and swing_plan.authorized and swing_cap_paise > 0:
                         swing_feas = horizon_cost_feasibility(
-                            "swing", paise(row["price"]), swing_plan.capital_rupees * 100, spread_bps,
+                            "swing", paise(row["price"]), swing_cap_paise, spread_bps,
                             stop_pct=swing_plan.stop_pct, target_pct=swing_plan.target_pct,
                             min_reward_risk=swing_plan.min_reward_risk,
                             slippage_bps=config.paper_slippage_bps, impact_bps=config.paper_impact_bps,

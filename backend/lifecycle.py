@@ -101,7 +101,7 @@ class SessionSettings(BaseModel):
     mode: Literal["monitor", "paper"] = "monitor"
     strategy: Literal["verified-momentum"] = "verified-momentum"
     symbols: list[str] = Field(default_factory=list, max_length=100)
-    capital_rupees: int = Field(5000, ge=100, le=10000)
+    capital_rupees: int | None = Field(5000, ge=100)
     max_daily_loss_rupees: int = Field(300, ge=1, le=2500)
     max_position_risk_rupees: int = Field(50, ge=1, le=250)
     ai_calls: int = Field(30, ge=0, le=2000)
@@ -347,7 +347,7 @@ def guard_entry(conn, session_id, symbol, total, *, now=None, rotation_id=None):
     row = active(conn)
     config = guard_order_window(row, session_id, symbol, now)
     costs = conn.execute("SELECT COALESCE(SUM(cost_paise),0) FROM positions").fetchone()[0]
-    if costs + total + cash_reserved(conn, rotation_id) > config.capital_rupees * 100:
+    if config.capital_rupees is not None and costs + total + cash_reserved(conn, rotation_id) > config.capital_rupees * 100:
         raise ValueError("Session capital allocation reached")
     # the daily loss limit for every BUY is enforced by backend.daily_loss inside the paper fill
 

@@ -699,7 +699,7 @@
             </fieldset>
             <label>Strategy<select id="session-strategy"><option value="verified-momentum">Verified momentum</option></select></label>
             <label class="backtest-file">Symbols (blank = all subscribed)<input id="session-symbols" placeholder="INFY, RELIANCE, BSE:HDFCBANK"></label>
-            <label>Capital cap (INR)<input id="session-capital_rupees" type="number" min="100" max="10000" required></label>
+            <label>Capital cap (INR)<input id="session-capital_rupees" type="number" min="100" placeholder="Uncapped (uses available cash)"></label>
             <label>Daily realized loss cap (INR)<input id="session-max_daily_loss_rupees" type="number" min="1" max="2500" required></label>
             <label>Stop risk per managed position (INR)<input id="session-max_position_risk_rupees" type="number" min="1" max="250" required></label>
             <label>AI requests per session<input id="session-ai_calls" type="number" min="0" max="500" required></label>
