@@ -287,10 +287,203 @@ function curveSvg(points) {
   return svg;
 }
 
+const sourceKind = (src) => {
+  const s = String(src || "").toUpperCase();
+  if (s === "PAPER") return "info";
+  if (s === "SYNTHETIC") return "neg";
+  if (s === "SHADOW" || s === "BACKTEST") return "warn";
+  return "";
+};
+const outcomeKind = (out) => {
+  const s = String(out || "").toUpperCase();
+  if (s === "ACCEPT_FOR_REVIEW") return "pos";
+  if (s === "REJECT") return "neg";
+  if (s === "INSUFFICIENT_DATA") return "warn";
+  return "info";
+};
+const statusKind = (st) => {
+  const s = String(st || "").toUpperCase();
+  if (s === "PAPER_AUTHORIZED") return "pos";
+  if (s === "SHADOW") return "warn";
+  if (s === "REJECTED") return "neg";
+  if (s === "RETIRED") return "";
+  return "info";
+};
+const fmtRate = (v) => (v == null || Number.isNaN(+v) ? "—" : `${fmtNum(+v * 100, 1)}%`);
+const isCriticalAgent = (name) => String(name || "").trim().toLowerCase() === "critical review";
+
+function buildStrategyVersionsPanel(regRes, valRes, onRefresh) {
+  if (regRes.error) {
+    return panel("Strategy Versions & Rollback", stateMsg("unavailable", `Strategy registry unavailable: ${regRes.error}`));
+  }
+  const versions = Array.isArray(regRes.data)
+    ? regRes.data
+    : (regRes.data?.versions || regRes.data?.items || []);
+  const trialCounts = regRes.data?.trial_counts || {};
+  const validations = (!valRes.error && Array.isArray(valRes.data))
+    ? valRes.data
+    : (!valRes.error ? (valRes.data?.validations || valRes.data?.items || []) : []);
+
+  const latestByVersion = new Map();
+  const latestByStrategy = new Map();
+  for (const v of validations) {
+    if (!v || !v.strategy_id) continue;
+    const vKey = `${v.strategy_id}::${v.candidate_version || ""}`;
+    if (!latestByVersion.has(vKey)) latestByVersion.set(vKey, v);
+    if (!latestByStrategy.has(v.strategy_id)) latestByStrategy.set(v.strategy_id, v);
+  }
+
+  const statusMsg = h("div", { class: "pf-result", role: "status", "aria-live": "polite" });
+
+  const rollbackBtn = (row) => {
+    const target = row.rollback_target;
+    const btn = h("button", {
+      type: "button",
+      class: "pf-mini",
+      disabled: !target,
+      title: target ? `Rollback ${row.strategy_id} to ${target}` : "No rollback target available",
+      onclick: async () => {
+        if (!target) return;
+        btn.disabled = true;
+        statusMsg.className = "pf-result";
+        statusMsg.textContent = `Rolling back ${row.strategy_id} to ${target}…`;
+        try {
+          const res = await fetch(`/api/learning/registry/${encodeURIComponent(row.strategy_id)}/rollback`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ reason: `Operator rollback from ${row.version} to ${target}` }),
+          });
+          const j = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            statusMsg.className = "pf-result refused";
+            statusMsg.textContent = `Rollback failed (${res.status}): ${typeof j.detail === "string" ? j.detail : "Request refused."}`;
+            btn.disabled = false;
+            return;
+          }
+          statusMsg.className = "pf-result ok";
+          statusMsg.textContent = `Rolled back ${row.strategy_id} to ${target}.`;
+          if (typeof onRefresh === "function") await onRefresh();
+        } catch (err) {
+          statusMsg.className = "pf-result refused";
+          statusMsg.textContent = `Rollback failed: ${err?.message || err}`;
+          btn.disabled = false;
+        }
+      },
+    }, "Rollback");
+    return btn;
+  };
+
+  const rows = versions.map((row) => {
+    const vMatch = latestByVersion.get(`${row.strategy_id}::${row.version || ""}`);
+    const sMatch = latestByStrategy.get(row.strategy_id);
+    const val = vMatch || sMatch || null;
+    const lineage = row.lineage_id || val?.report?.lineage_id || row.strategy_id;
+    const trials = row.trial_count ?? trialCounts[lineage] ?? trialCounts[row.strategy_id] ?? val?.report?.trial_count ?? 0;
+    const outcome = val?.outcome || val?.result || null;
+    return { ...row, _trials: trials, _outcome: outcome };
+  });
+
+  const tbl = table([
+    { key: "strategy_id", label: "Strategy ID" },
+    { key: "horizon", label: "Horizon" },
+    { key: "version", label: "Version" },
+    { key: "status", label: "Status", render: (r) => badge(String(r.status || "—").replaceAll("_", " "), statusKind(r.status)) },
+    { key: "data_source", label: "Source", render: (r) => badge(String(r.data_source || "UNKNOWN").toUpperCase(), sourceKind(r.data_source)) },
+    { key: "_trials", label: "Trials", num: true, render: (r) => String(r._trials ?? 0) },
+    { key: "_outcome", label: "Latest Validation", render: (r) => (r._outcome ? badge(String(r._outcome), outcomeKind(r._outcome)) : "—") },
+    { key: "rollback", label: "Rollback", render: (r) => rollbackBtn(r) },
+  ], rows, { empty: "No strategy versions registered yet." });
+
+  return panel("Strategy Versions & Rollback", h("div", { class: "pf-learn-stack" },
+    h("p", { class: "pf-note" }, "Lineage versions, trial counts, and deterministic validation outcomes. Rollback requires a recorded target version and is audited."),
+    valRes.error ? h("p", { class: "pf-note pf-neg" }, `Validations unavailable: ${valRes.error}`) : null,
+    statusMsg,
+    h("div", { class: "pf-table-wrap", tabindex: "0", role: "region", "aria-label": "Strategy versions" }, tbl)));
+}
+
+function buildAccountabilityPanel(accRes) {
+  if (accRes.error) {
+    return panel("Per-Agent Accountability", stateMsg("unavailable", `Accountability unavailable: ${accRes.error}`));
+  }
+  const minCal = accRes.data?.min_calibration_sample ?? 100;
+  const provSource = accRes.data?.data_source ? String(accRes.data.data_source).toUpperCase() : "SHADOW";
+  const agentsMap = accRes.data?.agents || {};
+  const agentRows = Array.isArray(agentsMap) ? agentsMap : Object.values(agentsMap);
+
+  const regimeText = (byRegime) => {
+    const entries = Object.entries(byRegime || {});
+    if (!entries.length) return "—";
+    return entries.map(([k, v]) => `${k}: ${v?.sample_count ?? 0}`).join(" · ");
+  };
+
+  const mainTbl = table([
+    { key: "agent", label: "Agent" },
+    { key: "sample_count", label: "Samples", num: true, render: (r) => String(r.sample_count ?? 0) },
+    { key: "scored_count", label: "Scored", num: true, render: (r) => String(r.scored_count ?? 0) },
+    { key: "brier_score", label: "Brier", num: true, render: (r) => (isCriticalAgent(r.agent) || r.brier_score == null ? "—" : fmtNum(r.brier_score, 4)) },
+    {
+      key: "hit_vs_base",
+      label: "Hit / Base (or Risks)",
+      render: (r) => {
+        if (isCriticalAgent(r.agent)) {
+          const mat = r.risks_materialized ?? 0;
+          const tot = r.flagged_risks_total ?? 0;
+          const prec = r.risk_precision != null ? ` (${fmtRate(r.risk_precision)})` : "";
+          return `${mat} / ${tot}${prec}`;
+        }
+        return `${fmtRate(r.hit_rate)} / ${fmtRate(r.base_rate)}`;
+      },
+    },
+    { key: "abstention_rate", label: "Abstain", num: true, render: (r) => fmtRate(r.abstention_rate) },
+    {
+      key: "calibration_status",
+      label: "Calibration",
+      render: (r) => {
+        const ok = r.calibration_status === "OK" && (r.scored_count ?? 0) >= 100;
+        const label = ok ? "OK" : (r.calibration_status || "INSUFFICIENT_SAMPLE");
+        return badge(label, ok ? "pos" : "warn");
+      },
+    },
+    { key: "by_regime", label: "Regimes", render: (r) => regimeText(r.by_regime) },
+  ], agentRows, { empty: "No agent predictions recorded yet." });
+
+  const calibratedAgents = agentRows.filter(
+    (r) => !isCriticalAgent(r.agent)
+      && r.calibration_status === "OK"
+      && (r.scored_count ?? 0) >= 100
+      && Array.isArray(r.calibration_deciles)
+      && r.calibration_deciles.length > 0
+  );
+
+  const decileBlocks = calibratedAgents.map((r) => h("div", { class: "pf-cal-block" },
+    h("h3", { class: "pf-subhead" }, `${r.agent} · Calibration deciles (n=${r.scored_count})`),
+    h("div", { class: "pf-table-wrap", tabindex: "0", role: "region", "aria-label": `${r.agent} calibration deciles` },
+      table([
+        { key: "bin", label: "Probability bin", render: (d) => `${fmtNum(d.low * 100, 0)}%–${fmtNum(d.high * 100, 0)}%` },
+        { key: "count", label: "Count", num: true, render: (d) => String(d.count ?? 0) },
+        { key: "mean_probability", label: "Mean prob", num: true, render: (d) => fmtRate(d.mean_probability) },
+        { key: "observed_rate", label: "Observed rate", num: true, render: (d) => fmtRate(d.observed_rate) },
+      ], r.calibration_deciles, { empty: "No decile bins." }))));
+
+  return panel("Per-Agent Accountability", h("div", { class: "pf-learn-stack" },
+    h("p", { class: "pf-note" },
+      badge(provSource, sourceKind(provSource)),
+      " Agents are scored against their own predictions — never by trade P&L. ",
+      `Calibration deciles unlock at ≥ ${minCal} scored samples.`),
+    h("div", { class: "pf-table-wrap", tabindex: "0", role: "region", "aria-label": "Per-agent accountability" }, mainTbl),
+    decileBlocks.length ? h("div", { class: "pf-cal-grid" }, decileBlocks) : null));
+}
+
 async function renderPerformance(body) {
   const days = RANGES.find(([k]) => k === range)?.[1] || 30;
   const q = `from=${ist(days - 1)}&to=${ist()}`;
-  const [fillsRes, mirrorRes] = await Promise.all([safeRead(`portfolio/journal/export?format=json&${q}`), safeRead(`portfolio/performance-mirror?${q}`)]);
+  const [fillsRes, mirrorRes, regRes, valRes, accRes] = await Promise.all([
+    safeRead(`portfolio/journal/export?format=json&${q}`),
+    safeRead(`portfolio/performance-mirror?${q}`),
+    safeRead("learning/registry"),
+    safeRead("learning/validations"),
+    safeRead("learning/accountability"),
+  ]);
   const closed = (fillsRes.data || []).filter((x) => x.record_type === "FILL" && x.net_pnl_paise != null);
 
   let run = 0, peak = 0, dd = 0;
@@ -345,7 +538,9 @@ async function renderPerformance(body) {
       metric("Avg win / loss", s?.average_win_paise != null || s?.average_loss_paise != null ? `${s?.average_win_paise != null ? fmtMoney(paise(s.average_win_paise)) : "—"} / ${s?.average_loss_paise != null ? fmtMoney(paise(s.average_loss_paise)) : "—"}` : "—")),
     panel("Realized Paper Equity Curve (After Costs)", closed.length ? curveSvg(pts) : stateMsg("empty", `No closed paper fills in the ${range} range.`)),
     btDetails,
-    stressDetails);
+    stressDetails,
+    buildStrategyVersionsPanel(regRes, valRes, () => renderPerformance(body)),
+    buildAccountabilityPanel(accRes));
 }
 
 async function render(host, force = false) {

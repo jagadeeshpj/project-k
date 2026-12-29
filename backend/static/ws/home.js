@@ -457,7 +457,7 @@ function paintPositions() {
   );
 }
 
-const PAINTERS = [paintMetrics, paintPipeline, paintMarketStatus, paintActivity, paintBriefing, paintOpportunities, paintPositions, paintActions];
+const PAINTERS = [paintMetrics, paintPipeline, paintMarketStatus, paintActivity, paintBriefing, paintOpportunities, paintPositions, paintActions, paintLearningBadge];
 let paintQueued = false;
 function paintAll() {
   if (paintQueued) return;
@@ -478,6 +478,7 @@ const TTL = {
   decisions: 59000,
   "opportunities?view=preliminary&limit=8": 59000,
   scanner: 59000,
+  "learning/status": POLL_MS - 500,
 };
 
 async function refresh(force = false) {
@@ -497,6 +498,7 @@ async function refresh(force = false) {
     get("eng", "engine"),
     get("ready", "ai-router/readiness"),
     get("lc", "system/lifecycle"),
+    get("learning", "learning/status"),
   ]);
   if (!wsData?.research) await get("research", "research/sessions");
   if (!opps?.rows?.length) await get("scan", "scanner"); else last = { ...last, scan: null };
@@ -508,6 +510,43 @@ async function refresh(force = false) {
     ui.updated.title = `Last updated: ${new Date(now).toLocaleString("en-IN", { hour12: false, timeZone: IST })} IST`;
     ui.updated.textContent = fmtUpdated(now, "Updated");
   }
+}
+
+function paintLearningBadge() {
+  if (!ui?.learningBadge) return;
+  const s = last.learning;
+  if (!s || typeof s !== "object" || !s.state) {
+    ui.learningBadge.hidden = true;
+    return;
+  }
+  const st = String(s.state).toUpperCase();
+  let label = `Learning: ${pretty(st)}`;
+  let kind = "info";
+  if (st === "PAUSED") {
+    label = "Learning: PAUSED";
+    kind = "warn";
+  } else if (st === "RUNNING") {
+    label = "Learning: RUNNING";
+    kind = "info";
+  } else if (st === "WAITING_FOR_DATA") {
+    const labeled = s.labeled_total ?? 0;
+    const needed = s.min_total_signals ?? "—";
+    label = `Learning: Waiting for data (${labeled}/${needed})`;
+    kind = "warn";
+  } else if (st === "IDLE") {
+    label = "Learning: IDLE";
+    kind = "pos";
+  }
+  const pending = Number(s.pending_approvals || 0);
+  if (pending > 0) {
+    label += ` · ${pending} pending approval(s)`;
+  }
+  const titleBase = "Offline learning layer — zero authority over live trades; no profitability claimed";
+  ui.learningBadge.title = s.data_notice ? `${titleBase}. ${s.data_notice}` : titleBase;
+  ui.learningBadge.replaceChildren(
+    h("span", { class: `home-telemetry-pill ${kind}` }, label),
+  );
+  ui.learningBadge.hidden = false;
 }
 
 function paintAlertsBanner() {
@@ -565,6 +604,13 @@ function build(root) {
     positions: h("div", {}, stateMsg("loading", "Loading open paper positions...")),
     radarSrc: h("small", { class: "mission-note" }),
     updated: updatedTag(null, { label: "Updated", testid: "home-last-updated" }),
+    learningBadge: h("a", {
+      href: "#activity/learning",
+      dataset: { testid: "learning-status-badge" },
+      title: "Offline learning layer — zero authority over live trades; no profitability claimed",
+      style: "text-decoration:none",
+      hidden: true,
+    }),
     alertBanner: h("div", { class: "home-alert-banner", role: "alert", hidden: true }),
     rcStatusStrip: h("div", { class: "home-telemetry-grid", dataset: { testid: "home-rc-status-banner" }, hidden: true }),
     newsBox: h("div", { class: "news-box" }, stateMsg("loading", "Loading critical alerts & blockers...")),
@@ -586,7 +632,7 @@ function build(root) {
   }, "Compact monitor ↗");
 
   root.replaceChildren(
-    h("header", { class: "home-head" }, ui.actions, h("div", { class: "home-actions" }, ui.updated, monitorLink)),
+    h("header", { class: "home-head" }, ui.actions, h("div", { class: "home-actions" }, ui.learningBadge, ui.updated, monitorLink)),
     ui.alertBanner,
     ui.rcStatusStrip,
     ui.msg,

@@ -477,6 +477,8 @@ from backend.demo_routes import demo_router
 app.include_router(demo_router)
 from backend.strategy_book import strategy_router
 app.include_router(strategy_router(lambda: store, localhost_settings))
+from backend.learning.routes import learning_router
+app.include_router(learning_router(lambda: store, localhost_settings, sessions=sessions, rate_buckets=engine.rate_buckets))
 
 
 @app.exception_handler(MarketError)
