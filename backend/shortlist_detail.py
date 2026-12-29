@@ -6,7 +6,7 @@ investor gate, 5 specialist approvals and news risk blocks are unchanged and re-
 import hashlib
 import json
 import sqlite3
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from math import floor, log
 from typing import Callable
 

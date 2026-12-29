@@ -8,7 +8,7 @@ from time import time
 
 from fastapi.concurrency import run_in_threadpool
 
-from backend.lifecycle import active_session, cached, day_key, entry_cutoff, paise
+from backend.lifecycle import active_session, cached, day_key, entry_cutoff
 from backend.discovery_policy import active_exchange, filter_quote, next_batch, policy_for, primary_listings, quote_state, roster, synchronize
 from backend.upstox import FULL_QUOTES_PATH, READ_LIMITS, MarketError, effective_parallel_batches, load_settings
 

@@ -13,7 +13,6 @@ from statistics import fmean, median
 from time import monotonic, time
 from types import SimpleNamespace
 from typing import Literal
-from urllib.parse import quote
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Query, Request

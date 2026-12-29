@@ -5,7 +5,7 @@ No AI, no network. News text is untrusted: sanitize() output is inert data only.
 import html
 import re
 import unicodedata
-from bisect import bisect_left, bisect_right
+from bisect import bisect_left
 
 from backend.intelligence import SUSPECT
 from backend.intelligence_sources import angle

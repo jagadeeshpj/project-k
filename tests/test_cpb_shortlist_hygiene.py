@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from backend import intelligence_sources as isrc
 from backend import investor_gate
 from backend import pit_snapshots
+from backend import shortlist_brain as brain
 from backend import shortlist_detail as detail
 from backend import shortlist_features as sf
 from backend import shortlist_pipeline as sp
@@ -397,3 +398,31 @@ def test_intelligence_sources_effective_at_propagation():
     )
     assert len(fund) == 1
     assert fund[0].effective_at is not None
+
+
+def test_shortlist_brain_consolidate_excludes_none_gate_verdict_ids():
+    now = 1_767_000_000
+    dossier = SimpleNamespace(
+        symbol="ACEVECTOR",
+        horizon="swing",
+        fingerprint="fp1",
+        passes=True,
+        status="READY",
+        blockers=[],
+    )
+    gates = brain.GateReads(
+        verdicts=[
+            {"id": None, "symbol": "ACEVECTOR", "verdict": "PASS", "expires_at": now + 3600},
+            {"id": 42, "symbol": "ACEVECTOR", "verdict": "PASS", "expires_at": now + 3600},
+        ],
+        news_block=None,
+        news_checked=True,
+        intel_hold=False,
+        session=None,
+        entry_cutoff=None,
+        emergency_stop=False,
+        paper_mode=True,
+        authorized=frozenset(),
+    )
+    outcome = brain.consolidate(dossier, research=None, gates=gates, freshness="FRESH", now=now)
+    assert outcome.evidence["gate_verdict_ids"] == [42]

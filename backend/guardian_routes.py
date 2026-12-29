@@ -160,7 +160,6 @@ def guardian_router(current_store, market):
                              "thesis": plan["reason"] if plan and plan["reason"] else None,
                              "decision": dict(decision) if decision else None,
                              "sector": sectors.get(catalog.get(symbol)) or labels.get(symbol)})
-            equity_paise = paise(account["equity"]) if account["equity"] is not None else None
             for r in rows:
                 r["allocation_pct"] = (round(100 * r["quantity"] * r["mark"] / account["equity"], 2)
                                        if r["mark"] is not None and account["equity"] else None)

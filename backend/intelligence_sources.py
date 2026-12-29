@@ -1,7 +1,7 @@
 """Bounded official-source connectors and deterministic early-warning detectors."""
 
 import asyncio
-from datetime import UTC, datetime
+from datetime import datetime
 from email.utils import parsedate_to_datetime
 from math import isfinite
 from statistics import mean, median, stdev
@@ -9,7 +9,6 @@ from time import monotonic, time
 import json
 import re
 from urllib.parse import quote, urljoin, urlsplit
-from xml.etree import ElementTree
 
 from fastapi.concurrency import run_in_threadpool
 import httpx2

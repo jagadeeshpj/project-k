@@ -20,7 +20,7 @@ from backend.activity import SCHEMA as ACTIVITY_SCHEMA, SECRET, project_audit
 from backend.cash_equity_costs import (LEGACY_FEE_RATE, SCHEMA as FILL_COST_SCHEMA, Charges, PaperTerms, affordable_shares,
                                        brokerage_for, legacy_charges, paper_charges, record_paper_cost, stored_terms, target_envelope)
 from backend.execution_trace import SCHEMA as TRACE_SCHEMA, managed_candidate, record_stage
-from backend.lifecycle import (SCHEMA as LIFECYCLE_SCHEMA, active as open_session, day_key, entry_cutoff,
+from backend.lifecycle import (SCHEMA as LIFECYCLE_SCHEMA, active as open_session, day_key,
                                guard_entry, guard_manual_order, guard_order_window, intraday_positions_to_close, liquidation_cutoff,
                                migration, paise, reconcile, round_div, settings_of)
 from backend import daily_loss, strategy_book

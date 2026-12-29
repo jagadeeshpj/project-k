@@ -280,9 +280,6 @@ def specialists_approved(reports):
 
 
 def approval(conn, identifier, rotation, now, issuer=None):
-    # Import locally because the engine also calls this service.
-    from backend.engine import ROLES
-
     row = conn.execute("""SELECT o.*,d.id AS decision_id,d.reports,t.state AS task_state,t.lease_until
         FROM opportunity_records o JOIN research_decisions x ON x.candidate=o.id JOIN decisions d ON d.id=x.decision_id
         JOIN research_tasks t ON t.id=o.id WHERE o.id=? AND d.action='BUY'""", (identifier,)).fetchone()

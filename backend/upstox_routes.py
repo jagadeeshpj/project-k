@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from typing import Literal
 
-from backend.upstox import INDEX_KEYS, MarketError, MarketSettings, jwt_expiry_claims, load_settings, market_day, store_settings
+from backend.upstox import INDEX_KEYS, MarketSettings, jwt_expiry_claims, load_settings, market_day, store_settings
 
 log = logging.getLogger(__name__)
 

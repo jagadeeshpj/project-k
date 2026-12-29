@@ -9,7 +9,6 @@ from __future__ import annotations
 from hashlib import sha256
 import json
 import sqlite3
-from typing import Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
 

@@ -7,7 +7,7 @@ from collections import deque
 from concurrent.futures import Future
 from contextlib import nullcontext
 import ctypes
-from datetime import UTC, date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from email.utils import parsedate_to_datetime
 from functools import partial

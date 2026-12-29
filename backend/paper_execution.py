@@ -28,11 +28,10 @@ from backend.core import (
     INSTRUMENTS,
     PAPER_BUY_CAP,
     EmergencyStopConfirmRequired,
-    RiskEngine,
     commit_paper_fill,
     paper_order_terms,
 )
-from backend.lifecycle import active as open_session, day_key, paise, reconcile, round_div
+from backend.lifecycle import active as open_session, day_key, paise, round_div
 from backend.upstox import DEFAULT_TICK_SIZE, STALE_SECONDS, normalize_tick_size, validate_price_tick
 from backend.upstox_routes import localhost_settings
 
@@ -213,7 +212,6 @@ def _market_quote(market, symbol: str, *, fixture: bool, now: float):
 
     seg = (tick or {}).get("segment") or ("BSE_EQ" if symbol.startswith("BSE:") else "NSE_EQ")
     seg_status = segments.get(seg)
-    venue = seg.partition("_")[0]
     holiday = False
     if hasattr(market, "trading_dates"):
         from backend.lifecycle import IST

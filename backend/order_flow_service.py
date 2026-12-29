@@ -7,7 +7,6 @@ OAuth/WebSocket connections, and never places orders.
 
 from __future__ import annotations
 
-from datetime import datetime
 import logging
 import threading
 from time import time
@@ -15,7 +14,6 @@ from time import time
 log = logging.getLogger(__name__)
 
 from backend.core import INSTRUMENTS
-from backend.lifecycle import IST
 from backend.order_blocks import detect_order_blocks
 from backend.order_flow_alerts import evaluate_alerts_for_symbol, persist_alerts
 from backend.order_flow_backtest import run_order_flow_backtest

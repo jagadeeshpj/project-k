@@ -5,10 +5,10 @@ from time import time
 import httpx2
 import pytest
 
-from backend.ai_providers import ProviderConfig, ProviderError, Providers
+from backend.ai_providers import ProviderConfig, Providers
 from backend.ai_router import AIRouter, ModelProfile, RouterSettings
 from backend.core import Store
-from backend.engine import Engine, EngineConfig, REVIEW_SCHEMA, save_engine
+from backend.engine import Engine, EngineConfig, save_engine
 from backend.lifecycle import SessionSettings, authorize
 
 

@@ -6,7 +6,6 @@ These checks may ONLY skip unnecessary AI calls — they can NEVER approve a tra
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import Mapping
 
 
 class PreAICheckTracker:

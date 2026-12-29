@@ -6,7 +6,6 @@ unreachable sources never clear them. There is deliberately no manual-acknowledg
 """
 import json
 import re
-import sqlite3
 
 from backend.news_classify import OFFICIAL, RISK_KEYWORDS, categories, risk_topic
 

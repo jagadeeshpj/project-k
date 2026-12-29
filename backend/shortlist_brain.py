@@ -79,7 +79,7 @@ def _session_ok(g: GateReads, now: int) -> bool:
 
 
 def consolidate(dossier, research: dict | None, gates: GateReads, *, freshness: str, now: int) -> Outcome:
-    ev = {"fingerprint": dossier.fingerprint, "gate_verdict_ids": [v.get("id") for v in gates.verdicts],
+    ev = {"fingerprint": dossier.fingerprint, "gate_verdict_ids": [v.get("id") for v in gates.verdicts if v.get("id") is not None],
           "finding_id": (research or {}).get("finding_id"), "freshness": freshness}
 
     def out(status, reasons):
