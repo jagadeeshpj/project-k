@@ -143,6 +143,33 @@ if (source && target) {
 
 $("ask-nexus")?.addEventListener("click", () => window.dispatchEvent(new CustomEvent("nexus:buddy-open", { detail: { symbol: NexusStore.get("symbol") || "" } })));
 
+// Dark / light theme toggle persisted in localStorage; follows system preference changes when no manual override is saved.
+{
+  const KEY = "nexus.theme";
+  const btn = $("theme-toggle");
+  const root = document.documentElement;
+  const mq = window.matchMedia?.("(prefers-color-scheme: dark)");
+  const apply = (theme) => {
+    const next = theme === "light" ? "light" : "dark";
+    root.dataset.theme = next;
+    if (btn) {
+      btn.setAttribute("aria-pressed", String(next === "light"));
+      btn.title = next === "light" ? "Switch to dark theme" : "Switch to light theme";
+    }
+  };
+  let saved = null;
+  try { saved = localStorage.getItem(KEY); } catch { saved = null; }
+  apply(saved || root.dataset.theme || "dark");
+  btn?.addEventListener("click", () => {
+    const next = root.dataset.theme === "light" ? "dark" : "light";
+    apply(next);
+    try { localStorage.setItem(KEY, next); } catch { /* ignore storage errors */ }
+  });
+  mq?.addEventListener?.("change", (e) => {
+    try { if (!localStorage.getItem(KEY)) apply(e.matches ? "dark" : "light"); } catch { /* ignore */ }
+  });
+}
+
 {
   const root = $("exchange-switch");
   const syncSwitch = (ex = NexusStore.getExchange()) => {
@@ -255,13 +282,13 @@ if (location.hash.length > 1) {
         authBanner = document.createElement("div");
         authBanner.setAttribute("role", "status");
         authBanner.dataset.testid = "upstox-auth-banner";
-        authBanner.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 12px;background:#78350f;color:#fef3c7;font:600 12px var(--font-ui);border-bottom:1px solid #d97706";
+        authBanner.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 14px;background:linear-gradient(90deg,rgb(245 158 11 / .22),rgb(245 158 11 / .08));color:var(--warn);font:600 12px var(--font-ui);border-bottom:1px solid rgb(245 158 11 / .45)";
         const msg = document.createElement("span");
         msg.textContent = "Upstox read-only authentication expired (EXPIRED / AUTH FAILED). Live quotes paused — using historical/cached data where available.";
         const link = document.createElement("a");
         link.href = "#settings/market-data";
         link.textContent = "Reconnect Upstox";
-        link.style.cssText = "color:#fde68a;text-decoration:underline;white-space:nowrap";
+        link.style.cssText = "color:var(--warn);background:var(--warn-tint);border:1px solid rgb(245 158 11 / .55);border-radius:999px;padding:2px 10px;text-decoration:none;white-space:nowrap;font-weight:700";
         authBanner.append(msg, link);
         document.body.prepend(authBanner);
       }

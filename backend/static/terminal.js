@@ -1285,6 +1285,11 @@ async function refreshUpstox(fill) {
     state.upstoxReady = true;
   }
   $("upstox-token").placeholder = status.credential_saved ? "Credential saved · enter only to replace" : "Paste token";
+  const stampIst = (v) => v ? `${stamp(v)} IST` : "—";
+  const catalogBreakdown = status.catalog_by_exchange && typeof status.catalog_by_exchange === "object"
+    ? Object.entries(status.catalog_by_exchange).sort(([a], [b]) => a.localeCompare(b)).map(([ex, n]) => `${ex} ${n}`).join(" · ")
+    : "";
+  const tokenStatusLabel = (status.token_status ?? "UNKNOWN").replaceAll("_", " ");
   definitions("upstox-status", [
     ["Credential", status.credential_saved ? "Stored with Windows DPAPI" : "Missing"],
     ["Remaining validity", status.remaining_seconds == null ? (status.remaining_days == null ? "Unknown · Set expiry" : status.remaining_days + " days") : `${Math.ceil(status.remaining_seconds / 60)} min`],
@@ -1292,21 +1297,25 @@ async function refreshUpstox(fill) {
     ["WebSocket", status.websocket],
     ["Full depth / LTPC subscriptions", `${status.full_depth_subscriptions ?? 0} / ${status.subscriptions - (status.full_depth_subscriptions ?? 0)}`],
     ["WebSocket reconnects / unreadable frames", `${status.reconnect_count ?? 0} / ${status.invalid_frames ?? 0}`],
-    ["Catalog entries loaded", status.catalog_size],
+    ["Catalog entries loaded", catalogBreakdown ? `${status.catalog_size} (${catalogBreakdown})` : status.catalog_size],
     ["Rate-limit responses", status.rate_limit_count],
     ["Rate-limit cooldown", status.retry_after_seconds ? status.retry_after_seconds + " s" : "None"],
     ["Ticks received", status.tick_count],
-    ["Last tick", status.last_tick ? stamp(status.last_tick * 1000) : "—"],
+    ["Last tick", status.last_tick ? stampIst(status.last_tick * 1000) : "—"],
     ["Feed age", status.feed_age_seconds == null ? "—" : status.feed_age_seconds + " s"],
     ["Market frame age", status.frame_age_seconds == null ? "—" : status.frame_age_seconds + " s"],
     ["Duplicate / out-of-order ticks discarded", `${status.duplicates ?? 0} / ${status.out_of_order ?? 0}`],
     ["Last API latency", status.api_latency_ms == null ? "—" : status.api_latency_ms + " ms"],
     ["API latency p50 / p95", status.api_p50_ms == null ? "—" : `${status.api_p50_ms} / ${status.api_p95_ms} ms`],
-    ["Last successful connection test", stamp(status.last_test)],
-    ["Last REST quote", status.last_rest_quote_at ? stamp(status.last_rest_quote_at * 1000) : "—"],
-    ["Token status", (status.token_status ?? "UNKNOWN").replaceAll("_", " ")],
-    ["Token issuance", status.created || (status.issued_at ? stamp(status.issued_at * 1000) : "Unknown")],
-    ["Token expiry", status.expires || (status.expires_at ? stamp(status.expires_at * 1000) : "Unknown · Set expiry")],
+    ["Last successful connection test", stampIst(status.last_test)],
+    ["Last REST quote", status.last_rest_quote_at ? stampIst(status.last_rest_quote_at * 1000) : "—"],
+    ["Token status", (status.auth_type === "oauth" && (status.token_status === "EXPIRING_SOON" || status.token_status === "EXPIRED"))
+      ? `${tokenStatusLabel} — Standard OAuth expires daily at 03:30 IST (Upstox rule). Reconnect now or switch to Analytics read-only token (valid up to 1 year, no 03:30 IST expiry).`
+      : status.token_status === "EXPIRING_SOON"
+        ? `${tokenStatusLabel} (Upstox OAuth resets daily at 03:30 IST)`
+        : tokenStatusLabel],
+    ["Token issuance", status.created || (status.issued_at ? stampIst(status.issued_at * 1000) : "Unknown")],
+    ["Token expiry", status.expires || (status.expires_at ? stampIst(status.expires_at * 1000) : "Unknown · Set expiry")],
     ["Market permissions", "Read-only GET + V3 feed"],
     ["Account permissions", status.static_ip_registered ? "Local IP gate enabled · Upstox enforces whitelist" : "Disabled"],
   ]);
@@ -1413,13 +1422,61 @@ async function refreshProviders(fill) {
     $("provider-output-rate").value = config.output_usd_per_million;
     $("provider-concurrency").value = config.concurrency;
     $("provider-local-slots").hidden = $("provider-name").value !== "ollama";
+    if ($("provider-extra-endpoint-wrap")) $("provider-extra-endpoint-wrap").hidden = $("provider-name").value !== "compatible";
     resetSecret("provider-key");
   }
+  const extraKeys = Array.isArray(provider.extra_keys) ? provider.extra_keys : [];
+  const keyTotal = provider.key_count ?? (provider.credential_saved ? 1 : 0);
+  const keySummary = keyTotal > 1
+    ? `${keyTotal} (${provider.credential_saved ? "Primary + " : ""}${extraKeys.length} pool)`
+    : (keyTotal === 1 ? "1 saved" : "None");
   $("provider-key").placeholder = provider.credential_saved ? "Credential saved · enter only to replace" : "Provider key";
-  definitions("provider-status", [["Health", provider.health.status], ["Last successful request", stamp(provider.health.last_success)],
+  definitions("provider-status", [["API keys saved", keySummary], ["Health", provider.health.status], ["Last successful request", stamp(provider.health.last_success)],
     ["Latency", provider.health.latency_ms == null ? "—" : provider.health.latency_ms + " ms"],
     ["Last error", provider.health.last_error || "—"], ["Daily tokens", provider.usage.daily_tokens],
     ["Monthly tokens", provider.usage.monthly_tokens], ["Estimated monthly USD", provider.usage.estimated_monthly_usd]]);
+  const extraBox = $("provider-extra-keys");
+  if (extraBox) {
+    const provName = $("provider-name").value;
+    if (!extraKeys.length) {
+      extraBox.replaceChildren(empty("No additional pool keys saved for " + providerNames[provName] + "."));
+    } else {
+      const list = extraKeys.map((entry) => {
+        const isPaid = entry.tier === "paid";
+        const tierLabel = isPaid
+          ? `PAID · ${entry.role_scope === "main_agent" ? "Main Agent" : "Any"} · ₹${Math.round(entry.monthly_cap_inr || 950)}/mo`
+          : "FREE · Pool";
+        const actions = node("span");
+        actions.style.display = "inline-flex";
+        actions.style.gap = "6px";
+        const toggle = node("button", isPaid ? "Switch to Free" : "Switch to Paid (₹950/mo)");
+        toggle.type = "button";
+        toggle.addEventListener("click", async () => {
+          try {
+            const body = isPaid
+              ? { tier: "free", role_scope: "any", monthly_cap_inr: 0 }
+              : { tier: "paid", role_scope: "main_agent", monthly_cap_inr: 950 };
+            await api(`providers/${provName}/keys/${entry.slot}`, "PATCH", body);
+            text("provider-extra-message", `Updated ${entry.label} to ${isPaid ? "FREE · Pool" : "PAID · Main Agent (₹950/mo)"}.`);
+            await refreshProviders(false);
+          } catch (error) { text("provider-extra-message", error.message); }
+        });
+        const rm = node("button", "Remove");
+        rm.type = "button";
+        rm.addEventListener("click", async () => {
+          if (!await confirmAction("Remove pool key", `Remove ${entry.label} from ${providerNames[provName]}?`)) return;
+          try {
+            await api(`providers/${provName}/keys/${entry.slot}`, "DELETE");
+            text("provider-extra-message", `Removed ${entry.label}.`);
+            await refreshProviders(false);
+          } catch (error) { text("provider-extra-message", error.message); }
+        });
+        actions.append(toggle, rm);
+        return [entry.label, `Slot #${entry.slot}`, tierLabel, entry.endpoint || "Default endpoint", actions];
+      });
+      extraBox.replaceChildren(makeTable(["Label", "Slot", "Tier / Role", "Endpoint", "Action"], list));
+    }
+  }
 }
 $("provider-name").addEventListener("change", () => {
   $("provider-models").replaceChildren();
@@ -1460,6 +1517,33 @@ $("provider-remove").addEventListener("click", async () => {
     text("provider-message", "Credential removed.");
     await refreshProviders(true);
   } catch (error) { text("provider-message", error.message); }
+});
+$("provider-extra-tier")?.addEventListener("change", () => {
+  if ($("provider-extra-cap-wrap")) $("provider-extra-cap-wrap").hidden = $("provider-extra-tier").value !== "paid";
+});
+$("provider-extra-key-form")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const name = $("provider-name").value;
+  const tier = $("provider-extra-tier")?.value || "free";
+  const capRaw = $("provider-extra-cap")?.valueAsNumber;
+  const payload = {
+    label: $("provider-extra-label").value.trim(),
+    token: $("provider-extra-token").value,
+    endpoint: name === "compatible" ? $("provider-extra-endpoint").value.trim() : "",
+    tier,
+    role_scope: tier === "paid" ? "main_agent" : "any",
+    monthly_cap_inr: tier === "paid" ? (Number.isFinite(capRaw) && capRaw > 0 ? capRaw : 950) : 0,
+  };
+  try {
+    const res = await api(`providers/${name}/keys`, "POST", payload);
+    resetSecret("provider-extra-token");
+    $("provider-extra-label").value = "";
+    if ($("provider-extra-endpoint")) $("provider-extra-endpoint").value = "";
+    if ($("provider-extra-tier")) $("provider-extra-tier").value = "free";
+    if ($("provider-extra-cap-wrap")) $("provider-extra-cap-wrap").hidden = true;
+    text("provider-extra-message", `Added ${res.label} (${res.key_count} total keys for ${providerNames[name]}).`);
+    await refreshProviders(false);
+  } catch (error) { text("provider-extra-message", error.message); }
 });
 
 async function refreshEngine(fill) {
@@ -1729,6 +1813,10 @@ async function start() {
       api("discovery/focus", "POST", { symbol: state.symbol }).catch(() => {});
     }
     window.dispatchEvent(new CustomEvent("nexus:view", { detail: { page: state.page, symbol: state.symbol, fixture: dashboard.quote_source === "SIMULATED" } }));
+    api("system").then((sys) => {
+      text("scanner-state", sys.last_error ? "Scanner error" : sys.session_scanner ?
+        "Trading-session worker " + sys.session_scanner.toLowerCase() : sys.scanner_enabled ? "Fixture review enabled" : "Fixture review paused");
+    }).catch(() => {});
     connectStream();
   } catch (error) {
     connection(false, "Backend setup unavailable");

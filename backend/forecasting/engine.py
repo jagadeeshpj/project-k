@@ -8,7 +8,7 @@ import statistics
 import zlib
 
 LABEL = "Statistical scenario from past prices, not a forecast or advice. Past behaviour may not repeat."
-HORIZONS = {"1M": 21, "3M": 63, "6M": 126, "1Y": 252}  # trading days
+HORIZONS = {"5D": 5, "1M": 21, "3M": 63, "6M": 126, "1Y": 252}  # trading days
 MIN_RETURNS = 252        # about one trading year of daily log returns; fewer gives unstable percentiles
 WF_MIN_TRAIN = 126       # walk-forward: smallest training window
 WF_MIN_ORIGINS = 10      # fewer test origins than this is reported as insufficient, not as a score

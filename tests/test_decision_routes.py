@@ -46,3 +46,25 @@ def test_list_skips_non_dict_report_items(tmp_path):
                      (json.dumps([None, "x", 3, {"agent": "Momentum", "verdict": "BUY", "rationale": "ok"}]),))
     response = client.get("/api/decision-centre/list")
     assert response.status_code == 200 and len(response.json()[0]["reports"]) == 1
+
+
+def test_list_passes_through_audit_fields(tmp_path):
+    store, client = make(tmp_path)
+    with store.connect() as conn:
+        conn.execute("INSERT INTO decisions(symbol,score,action,reports,created_at) VALUES ('TCS',72,'HOLD',?,'2026-01-01T00:00:00Z')",
+                     (json.dumps([{
+                         "agent": "Critical Review",
+                         "verdict": "HOLD",
+                         "rationale": "Checked risks",
+                         "source": "groq",
+                         "model": "openai/gpt-oss-120b",
+                         "objections": ["Missing YoY"],
+                         "objections_checked": ["reviewed completeness"],
+                         "unresolved_risks": ["valuation risk"],
+                     }]),))
+    report = client.get("/api/decision-centre/list").json()[0]["reports"][0]
+    assert report["source"] == "groq"
+    assert report["model"] == "openai/gpt-oss-120b"
+    assert report["objections"] == ["Missing YoY"]
+    assert report["objections_checked"] == ["reviewed completeness"]
+    assert report["unresolved_risks"] == ["valuation risk"]

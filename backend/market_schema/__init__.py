@@ -1,0 +1,72 @@
+"""Pure, zero-side-effect canonical market-data schema package (M1a).
+
+Importing this package performs NO filesystem I/O, NO SQLite connections,
+NO network calls, NO logging configuration, and NO optional heavy imports.
+"""
+from backend.market_schema.models import (
+    DQ_CODE_BITS,
+    DQ_FLAG_NAMES,
+    DQ_R1_INVALID_PRICE,
+    DQ_R2_INVALID_VOLUME,
+    DQ_R3_OUT_OF_ORDER,
+    DQ_R4_DUPLICATE,
+    DQ_R5_STALE_FEED,
+    DQ_R6_CROSSED_BOOK,
+    DQ_R7_PRICE_JUMP,
+    DQ_R8_BAD_TIMESTAMP,
+    DQ_R9_MISSING_INSTRUMENT,
+    SCHEMA_VERSION,
+    Bar,
+    CorporateAction,
+    DepthLevel,
+    Instrument,
+    MarketRecord,
+    Tick,
+    dq_flag_names,
+    epoch_ms_to_utc_ns,
+    epoch_s_to_utc_ns,
+    is_valid_paise,
+    to_paise,
+)
+from backend.market_schema.serialization import (
+    SchemaVersionError,
+    from_json_line,
+    record_from_dict,
+    record_to_dict,
+    to_json_line,
+)
+from backend.market_schema.sql import SCHEMA_V18
+from backend.market_schema.upstox_convert import raw_tuple_to_tick
+
+__all__ = [
+    "SCHEMA_VERSION",
+    "SCHEMA_V18",
+    "SchemaVersionError",
+    "Bar",
+    "CorporateAction",
+    "DepthLevel",
+    "Instrument",
+    "MarketRecord",
+    "Tick",
+    "DQ_R1_INVALID_PRICE",
+    "DQ_R2_INVALID_VOLUME",
+    "DQ_R3_OUT_OF_ORDER",
+    "DQ_R4_DUPLICATE",
+    "DQ_R5_STALE_FEED",
+    "DQ_R6_CROSSED_BOOK",
+    "DQ_R7_PRICE_JUMP",
+    "DQ_R8_BAD_TIMESTAMP",
+    "DQ_R9_MISSING_INSTRUMENT",
+    "DQ_CODE_BITS",
+    "DQ_FLAG_NAMES",
+    "dq_flag_names",
+    "epoch_ms_to_utc_ns",
+    "epoch_s_to_utc_ns",
+    "is_valid_paise",
+    "to_paise",
+    "record_to_dict",
+    "record_from_dict",
+    "to_json_line",
+    "from_json_line",
+    "raw_tuple_to_tick",
+]

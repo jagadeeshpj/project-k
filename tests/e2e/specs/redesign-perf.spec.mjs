@@ -2,13 +2,14 @@
 // All eight workspaces load first, then idle together for QA_PERF_IDLE_S (default 60) seconds.
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { startServer, stopServer } from "../lib/server.mjs";
 import { attach } from "../lib/devtools.mjs";
 import { PORT, WORKSPACES, checker, launch, newPage, settle } from "../lib/redesign.mjs";
 
 const IDLE_S = Number(process.env.QA_PERF_IDLE_S) || 60;
-const out = join(resolve(import.meta.dirname, "..", "..", ".."), "docs", "redesign", "screenshots", "accel", "qa");
+const out = join(process.env.NEXUS_E2E_SCREENSHOT_DIR || join(tmpdir(), "nexus-e2e-screenshots"), "accel", "qa");
 const qa = checker("redesign-perf");
 let browser;
 try {

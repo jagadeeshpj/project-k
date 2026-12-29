@@ -28,12 +28,11 @@ from backend.core import (
     INSTRUMENTS,
     PAPER_BUY_CAP,
     EmergencyStopConfirmRequired,
-    RiskEngine,
     commit_paper_fill,
     paper_order_terms,
 )
-from backend.lifecycle import active as open_session, day_key, paise, reconcile, round_div
-from backend.upstox import STALE_SECONDS
+from backend.lifecycle import active as open_session, day_key, paise, round_div
+from backend.upstox import DEFAULT_TICK_SIZE, STALE_SECONDS, normalize_tick_size, validate_price_tick
 from backend.upstox_routes import localhost_settings
 
 OrderType = Literal["MARKET", "LIMIT", "STOP_LOSS", "TARGET"]
@@ -65,7 +64,9 @@ CREATE TABLE IF NOT EXISTS paper_pending_orders (
     stop_paise INTEGER,
     target_paise INTEGER,
     session_id TEXT,
-    issuer TEXT
+    issuer TEXT,
+    require_manual_auth INTEGER NOT NULL DEFAULT 0,
+    require_trade_plan INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS paper_pending_orders_state ON paper_pending_orders(state, symbol);
 """
@@ -75,24 +76,30 @@ OPEN_STATES = ("PENDING", "PARTIALLY_FILLED")
 
 def init(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(paper_pending_orders)").fetchall()}
+    if "require_manual_auth" not in cols:
+        conn.execute("ALTER TABLE paper_pending_orders ADD COLUMN require_manual_auth INTEGER NOT NULL DEFAULT 0")
+    if "require_trade_plan" not in cols:
+        conn.execute("ALTER TABLE paper_pending_orders ADD COLUMN require_trade_plan INTEGER NOT NULL DEFAULT 0")
 
 
-def pending_reserved_paise(conn: sqlite3.Connection) -> int:
+def pending_reserved_paise(conn: sqlite3.Connection, except_id: str | None = None) -> int:
     try:
         return int(conn.execute(
             "SELECT COALESCE(SUM(reserved_paise),0) FROM paper_pending_orders "
-            "WHERE side='BUY' AND state IN ('PENDING','PARTIALLY_FILLED')"
+            "WHERE side='BUY' AND state IN ('PENDING','PARTIALLY_FILLED') AND id IS NOT ?",
+            (except_id,),
         ).fetchone()[0] or 0)
     except sqlite3.OperationalError:
         return 0
 
 
-def pending_sell_reserved_qty(conn: sqlite3.Connection, symbol: str) -> int:
+def pending_sell_reserved_qty(conn: sqlite3.Connection, symbol: str, except_id: str | None = None) -> int:
     try:
         return int(conn.execute(
             "SELECT COALESCE(SUM(remaining_quantity),0) FROM paper_pending_orders "
-            "WHERE side='SELL' AND symbol=? AND state IN ('PENDING','PARTIALLY_FILLED')",
-            (symbol,),
+            "WHERE side='SELL' AND symbol=? AND state IN ('PENDING','PARTIALLY_FILLED') AND id IS NOT ?",
+            (symbol, except_id),
         ).fetchone()[0] or 0)
     except sqlite3.OperationalError:
         return 0
@@ -205,7 +212,6 @@ def _market_quote(market, symbol: str, *, fixture: bool, now: float):
 
     seg = (tick or {}).get("segment") or ("BSE_EQ" if symbol.startswith("BSE:") else "NSE_EQ")
     seg_status = segments.get(seg)
-    venue = seg.partition("_")[0]
     holiday = False
     if hasattr(market, "trading_dates"):
         from backend.lifecycle import IST
@@ -405,7 +411,17 @@ def evaluate_quote_execution(
             "quote_time": trade_time, "data_source": source}
 
 
-def _validate_req_prices(req: PaperOrderRequest) -> tuple[int | None, int | None, int | None, int | None]:
+def _symbol_tick_size(market, symbol: str) -> float:
+    catalog = getattr(market, "catalog", None) if market is not None else None
+    entry = catalog.get(symbol) if isinstance(catalog, dict) else None
+    raw = entry.get("tick_size") if isinstance(entry, dict) else None
+    if raw is None:
+        return DEFAULT_TICK_SIZE
+    tick_val, _ = normalize_tick_size(raw)
+    return tick_val
+
+
+def _validate_req_prices(req: PaperOrderRequest, *, tick_size: float | None = None) -> tuple[int | None, int | None, int | None, int | None]:
     lim_p = paise(req.limit_price) if req.limit_price is not None else None
     trg_p = paise(req.trigger_price) if req.trigger_price is not None else None
     stp_p = paise(req.stop_price) if req.stop_price is not None else None
@@ -416,6 +432,13 @@ def _validate_req_prices(req: PaperOrderRequest) -> tuple[int | None, int | None
         raise ValueError(f"{req.order_type} orders require a positive trigger_price")
     if stp_p is not None and tgt_p is not None and stp_p >= tgt_p:
         raise ValueError("Stop-loss price must be below target price")
+    if tick_size is not None:
+        for label_name, val in (("limit_price", lim_p), ("trigger_price", trg_p),
+                                ("stop_price", stp_p), ("target_price", tgt_p)):
+            if val is not None:
+                ok, err = validate_price_tick(val, tick_size)
+                if not ok:
+                    raise ValueError(f"Invalid {label_name}: {err}")
     return lim_p, trg_p, stp_p, tgt_p
 
 
@@ -470,7 +493,8 @@ def _extract_microstructure(tick: dict | None, segment_status: str | None, now: 
 def preview_paper_order(store, market, req: PaperOrderRequest, *, fixture: bool = False, now: float | None = None) -> dict:
     now = time() if now is None else now
     symbol = req.symbol.strip().upper()
-    lim_p, trg_p, stp_p, tgt_p = _validate_req_prices(req)
+    tick_size = _symbol_tick_size(market, symbol)
+    lim_p, trg_p, stp_p, tgt_p = _validate_req_prices(req, tick_size=tick_size)
     tick, seg_status, auth_err, holiday = _market_quote(market, symbol, fixture=fixture, now=now)
     ev = evaluate_quote_execution(
         side=req.side, order_type=req.order_type, remaining_qty=req.quantity,
@@ -623,7 +647,8 @@ def submit_paper_order(
     now_int = int(now)
     symbol = req.symbol.strip().upper()
     order_id = (req.request_id or str(uuid4())).strip()
-    lim_p, trg_p, stp_p, tgt_p = _validate_req_prices(req)
+    tick_size = _symbol_tick_size(market, symbol)
+    lim_p, trg_p, stp_p, tgt_p = _validate_req_prices(req, tick_size=tick_size)
 
     # Check idempotency before touching market or ledger
     with store.connect() as conn:
@@ -672,6 +697,15 @@ def submit_paper_order(
             held = conn.execute("SELECT quantity FROM positions WHERE symbol=?", (symbol,)).fetchone()
             held_qty = held[0] if held else 0
             reserved_qty = pending_sell_reserved_qty(conn, symbol)
+            try:
+                rot_reserved = int(conn.execute(
+                    "SELECT COALESCE(SUM(quantity),0) FROM paper_rotations "
+                    "WHERE source_symbol=? AND status='EXIT_RESERVED'",
+                    (symbol,),
+                ).fetchone()[0] or 0)
+            except sqlite3.OperationalError:
+                rot_reserved = 0
+            reserved_qty += rot_reserved
             if req.quantity > held_qty - reserved_qty:
                 reason = f"Cannot sell more than available held quantity ({held_qty - reserved_qty} free of {held_qty})"
                 _record_rejected(conn, order_id, symbol, req, lim_p, trg_p, stp_p, tgt_p, reason, now_int, sess_id)
@@ -681,14 +715,8 @@ def submit_paper_order(
 
         if ev["action"] == "WAIT":
             if req.side == "BUY":
-                from backend.investor_gate import require_investor_gate
-                try:
-                    require_investor_gate(conn, symbol, "BUY", protective=False, autonomous=False, now=now_int, issuer=issuer)
-                except ValueError as err:
-                    _record_rejected(conn, order_id, symbol, req, lim_p, trg_p, stp_p, tgt_p, str(err), now_int, sess_id)
-                    store.audit("paper_order_rejected", {"id": order_id, "symbol": symbol, "side": "BUY", "reason": str(err)}, conn)
-                    conn.commit()
-                    raise
+                from backend.core import pre_trade_buy_guard
+
                 res_price = lim_p or trg_p or ev["reference_price_paise"]
                 if not res_price or res_price <= 0:
                     raise ValueError("Invalid price for pending order reservation")
@@ -696,25 +724,20 @@ def submit_paper_order(
                 gross = res_price * req.quantity
                 fees = paper_charges(conn, terms, day_key(now_int), "BUY", gross).total
                 reserve = gross + fees
-                from backend.rotation import cash_reserved
-
-                cash = paise(conn.execute("SELECT value FROM settings WHERE key='cash'").fetchone()[0])
-                already_reserved = cash_reserved(conn) + pending_reserved_paise(conn)
-                if reserve > cash - already_reserved:
-                    reason = "Insufficient paper cash (accounting for pending BUY reservations)"
-                    _record_rejected(conn, order_id, symbol, req, lim_p, trg_p, stp_p, tgt_p, reason, now_int, sess_id)
-                    store.audit("paper_order_rejected", {"id": order_id, "symbol": symbol, "side": "BUY", "reason": reason}, conn)
+                try:
+                    pre_trade_buy_guard(
+                        conn, symbol, now=now_int, price_paise=res_price, total_cost_paise=reserve,
+                        issuer=issuer, session=session,
+                        require_manual_authorization=require_manual_authorization,
+                        require_trade_plan=require_trade_plan,
+                        trade_plan_id=req.plan_id, quantity=req.quantity, terms=terms,
+                        autonomous=False, check_position_cap=False, check_daily_loss=True, check_investor=True,
+                    )
+                except ValueError as err:
+                    _record_rejected(conn, order_id, symbol, req, lim_p, trg_p, stp_p, tgt_p, str(err), now_int, sess_id)
+                    store.audit("paper_order_rejected", {"id": order_id, "symbol": symbol, "side": "BUY", "reason": str(err)}, conn)
                     conn.commit()
-                    raise ValueError(reason)
-                if reserve > PAPER_BUY_CAP * 100:
-                    reason = f"Per-trade risk cap of ₹{PAPER_BUY_CAP:,} exceeded"
-                    _record_rejected(conn, order_id, symbol, req, lim_p, trg_p, stp_p, tgt_p, reason, now_int, sess_id)
-                    store.audit("paper_order_rejected", {"id": order_id, "symbol": symbol, "side": "BUY", "reason": reason}, conn)
-                    conn.commit()
-                    raise ValueError(reason)
-                if unresolved := reconcile(conn)["unresolved"]:
-                    reason = f"Local order reconciliation is blocked ({unresolved} unresolved ledger issue(s))"
-                    raise ValueError(reason)
+                    raise
             else:
                 reserve = 0
             expires_at = now_int + req.ttl_seconds
@@ -722,12 +745,14 @@ def submit_paper_order(
                 """INSERT INTO paper_pending_orders(
                        id,symbol,instrument_key,exchange,side,order_type,quantity,filled_quantity,remaining_quantity,
                        limit_price_paise,trigger_price_paise,slippage_bps,state,reserved_paise,expires_at,
-                       created_at,updated_at,reason,fills_json,plan_id,stop_paise,target_paise,session_id,issuer
-                   ) VALUES(?,?,?,?,?,?,?,0,?,?,?,?, 'PENDING', ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?)""",
+                       created_at,updated_at,reason,fills_json,plan_id,stop_paise,target_paise,session_id,issuer,
+                       require_manual_auth,require_trade_plan
+                   ) VALUES(?,?,?,?,?,?,?,0,?,?,?,?, 'PENDING', ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?)""",
                 (order_id, symbol, (tick or {}).get("instrument_key"),
                  "BSE" if symbol.startswith("BSE:") else "NSE",
                  req.side, req.order_type, req.quantity, req.quantity, lim_p, trg_p, req.slippage_bps,
-                 reserve, expires_at, now_int, now_int, ev["reason"], req.plan_id, stp_p, tgt_p, sess_id, issuer),
+                 reserve, expires_at, now_int, now_int, ev["reason"], req.plan_id, stp_p, tgt_p, sess_id, issuer,
+                 int(bool(require_manual_authorization)), int(bool(require_trade_plan))),
             )
             store.audit("paper_order_placed", {"id": order_id, "symbol": symbol, "side": req.side,
                                                "order_type": req.order_type, "quantity": req.quantity,
@@ -789,14 +814,16 @@ def submit_paper_order(
             """INSERT INTO paper_pending_orders(
                    id,symbol,instrument_key,exchange,side,order_type,quantity,filled_quantity,remaining_quantity,
                    limit_price_paise,trigger_price_paise,slippage_bps,state,reserved_paise,expires_at,
-                   created_at,updated_at,reason,fills_json,plan_id,stop_paise,target_paise,session_id,issuer
-               ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   created_at,updated_at,reason,fills_json,plan_id,stop_paise,target_paise,session_id,issuer,
+                   require_manual_auth,require_trade_plan
+               ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (order_id, symbol, (tick or {}).get("instrument_key"),
              "BSE" if symbol.startswith("BSE:") else "NSE",
              req.side, req.order_type, req.quantity, fill_qty, remaining,
              lim_p, trg_p, req.slippage_bps, state, reserve, now_int + req.ttl_seconds if remaining else None,
              now_int, now_int, None if remaining == 0 else f"Partially filled ({fill_qty}/{req.quantity}); awaiting liquidity",
-             json.dumps(fills), req.plan_id, stp_p, tgt_p, sess_id, issuer),
+             json.dumps(fills), req.plan_id, stp_p, tgt_p, sess_id, issuer,
+             int(bool(require_manual_authorization)), int(bool(require_trade_plan))),
         )
         if state == "PARTIALLY_FILLED":
             store.audit("paper_order_partial_fill", {"id": order_id, "symbol": symbol, "filled": fill_qty,
@@ -853,25 +880,34 @@ def evaluate_pending_orders(store, market, *, fixture: bool = False, now: float 
             if conn.execute("SELECT 1 FROM order_requests WHERE request_id=?", (slice_id,)).fetchone():
                 continue
             try:
-                from backend.rotation import cash_reserved
+                from backend.core import pre_trade_buy_guard
 
+                req_auth = bool(fresh["require_manual_auth"]) if "require_manual_auth" in fresh.keys() else False
+                req_plan = bool(fresh["require_trade_plan"]) if "require_trade_plan" in fresh.keys() else False
+                cur_sess = open_session(conn)
                 instrument = None
                 if not fixture and fresh["side"] == "BUY" and tick and tick.get("source") == "LIVE":
                     instrument = market.fee_instrument(fresh["symbol"], tick)
                 if fresh["side"] == "BUY":
-                    terms = paper_order_terms(conn, fresh["symbol"], instrument, managed=not fixture, session=open_session(conn))
+                    terms = paper_order_terms(conn, fresh["symbol"], instrument, managed=not fixture, session=cur_sess)
                     gross = ev["fill_price_paise"] * fill_qty
                     fees = paper_charges(conn, terms, day_key(now_int), "BUY", gross).total
-                    cash = paise(conn.execute("SELECT value FROM settings WHERE key='cash'").fetchone()[0])
-                    other_reserved = cash_reserved(conn) + max(0, pending_reserved_paise(conn) - int(fresh["reserved_paise"] or 0))
-                    if gross + fees > cash - other_reserved:
-                        conn.execute("UPDATE paper_pending_orders SET updated_at=?, reason=? WHERE id=?",
-                                     (now_int, "Insufficient paper cash (accounting for other reservations)", order_id))
-                        continue
+                    pre_trade_buy_guard(
+                        conn, fresh["symbol"], now=now_int, price_paise=ev["fill_price_paise"],
+                        total_cost_paise=gross + fees, issuer=fresh["issuer"], session=cur_sess,
+                        require_manual_authorization=req_auth, require_trade_plan=req_plan,
+                        trade_plan_id=fresh["plan_id"], quantity=fill_qty, terms=terms,
+                        autonomous=False, exempt_pending_id=order_id,
+                        check_position_cap=False, check_daily_loss=True, check_investor=True,
+                    )
                 filled = commit_paper_fill(
                     store, conn, fresh["symbol"], fresh["side"], fill_qty, ev["fill_price_paise"], slice_id,
                     issuer=fresh["issuer"], session_id=fresh["session_id"], instrument=instrument,
                     quote_observed_at=ev["quote_time"],
+                    require_manual_authorization=req_auth,
+                    require_trade_plan=req_plan,
+                    trade_plan_id=fresh["plan_id"],
+                    exempt_pending_id=order_id,
                 )
             except ValueError as err:
                 conn.execute("UPDATE paper_pending_orders SET updated_at=?, reason=? WHERE id=?",

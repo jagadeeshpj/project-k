@@ -1,4 +1,4 @@
-import { h, panel, table, metric, badge, stateMsg, subview, onView, poll, selectSymbol, fmtNum, fmtPct, fmtTime, tone, NexusStore } from "/assets/ws/ui.js";
+import { h, panel, table, metric, badge, stateMsg, subview, onView, poll, selectSymbol, fmtNum, fmtPct, fmtTime, updatedTag, tone, NexusStore } from "/assets/ws/ui.js";
 import { radarNews, trackReason } from "/assets/ws/news-ui.js";
 
 // Unified DISCOVER workspace (#discover; keeps #radar/* compatibility routes intact).
@@ -66,6 +66,9 @@ const S = {
 
 let shell = null;
 let boardCtrl = null;
+let boardInFlight = null;
+let lastView = { key: "", at: 0 };
+let lastRefreshAt = 0;
 let searchTimer = null;
 let lastColKey = "";
 let researchDrawer = null;
@@ -127,10 +130,13 @@ function renderCoverage() {
   const covTotal = (c.fresh || 0) + (c.stale || 0) + (c.unavailable || 0);
   const segPct = (n) => (covTotal > 0 && n > 0 ? `${((100 * n) / covTotal).toFixed(1)}%` : "0%");
   const activeRun = S.activeJobs.find((j) => j.state === "RUNNING");
+  const exScope = c.exchange || NexusStore.getExchange();
+  const eligScope = c.eligible ?? b.eligible;
+  const scopeMismatch = b.ranked != null && eligScope != null && b.ranked > eligScope;
 
   const tiles = [
     ["Universe", c.universe],
-    ["Eligible", c.eligible ?? b.eligible],
+    ["Eligible", eligScope],
     ["Fresh", c.fresh],
     ["Stale", c.stale],
     ["Unavailable", c.unavailable ?? b.unavailable],
@@ -146,10 +152,13 @@ function renderCoverage() {
         `${pct}% (${fmtNum(attempted, 0)} / ${fmtNum(eligible, 0)})`) : null,
       activeRun ? badge(`Research running · ${activeRun.id.slice(0, 8)}`, "info") : null,
       h("span", { class: "disc-cov-note" }, [
+        exScope ? `Scope: ${exScope}` : null,
         c.snapshot_at ? `Snapshot ${fmtTime(c.snapshot_at)} (${cell(c.market_phase)})` : "No discovery snapshot yet",
         b.reference ? `Ref: ${b.reference}` : null,
         b.source ? `Source: ${b.source}` : null,
-      ].filter(Boolean).join(" · "))),
+        scopeMismatch ? "Qualified uses full board run scope" : null,
+      ].filter(Boolean).join(" · ")),
+      updatedTag(Date.now(), { label: "Synced", testid: "discover-last-updated" })),
     covTotal > 0 ? h("div", { class: "disc-cov-bar", role: "img", "aria-label": `Fresh ${c.fresh || 0}, Stale ${c.stale || 0}, Unavailable ${c.unavailable || 0}` },
       h("i", { class: "fresh", style: `width:${segPct(c.fresh)}`, title: `Fresh: ${c.fresh || 0}` }),
       h("i", { class: "stale", style: `width:${segPct(c.stale)}`, title: `Stale: ${c.stale || 0}` }),
@@ -330,7 +339,8 @@ function activeColumns() {
         if (!b) return "—";
         const parts = [];
         if (b.distance_pct != null) parts.push(`${fmtNum(b.distance_pct, 2)}% dist`);
-        if (b.invalidation != null) parts.push(`inv ${fmtNum(b.invalidation)}`);
+        const inv = b.invalidation_level ?? b.invalidation;
+        if (inv != null) parts.push(`inv ${fmtNum(inv)}`);
         if (b._excluded) parts.push("excluded");
         return h("span", { class: "disc-muted" }, parts.join(" · ") || "—");
       } },
@@ -474,9 +484,6 @@ function renderPager(shownCount) {
 
 // ---- Data loaders ----
 async function loadBoard({ force = false } = {}) {
-  boardCtrl?.abort();
-  const ctrl = new AbortController();
-  boardCtrl = ctrl;
   const baseView = S.horizon === "long_term" ? "long_term" : (BOARD_VIEW[S.lens] || "preliminary");
   const offset = S.page * PAGE_SIZE;
   const params = new URLSearchParams({ view: baseView, limit: String(PAGE_SIZE) });
@@ -484,29 +491,45 @@ async function loadBoard({ force = false } = {}) {
   if (S.q.trim()) params.set("q", S.q.trim());
   if (S.sector) params.set("sector", S.sector);
 
-  shell.busy.hidden = false;
-  try {
-    const tasks = [cachedJson(`opportunities?${params}`, { force, signal: ctrl.signal })];
-    if (S.showFlow && (!S.flowMeta || force)) tasks.push(loadFlowOverlay(force));
-    if (S.showBlocks && (!S.blockMeta || force)) tasks.push(loadBlocksOverlay(force));
-    const [data] = await Promise.all(tasks);
-    if (ctrl.signal.aborted || !(BOARD_VIEW[S.lens] || S.lens === "watchlist")) return;
-    S.total = data.total ?? 0;
-    S.rows = (data.rows || []).map((x, i) => ({ ...x, rank: offset + i + 1 }));
-    S.boardCov = data.coverage || S.boardCov;
-    shell.altBody.hidden = true;
-    shell.unifiedCard.hidden = false;
-    renderCoverage();
-    renderUnifiedTable();
-    paintSectorOptions();
-  } catch (err) {
-    if (ctrl.signal.aborted || !(BOARD_VIEW[S.lens] || S.lens === "watchlist")) return;
-    shell.unifiedCard.hidden = true;
-    shell.altBody.hidden = false;
-    shell.altBody.replaceChildren(panel("Opportunities", stateMsg("error", `Opportunity board unavailable: ${err.message}`)));
-  } finally {
-    if (!ctrl.signal.aborted) shell.busy.hidden = true;
-  }
+  const reqKey = `${NexusStore.getExchange()}|opportunities?${params}`;
+  if (boardInFlight?.key === reqKey) return boardInFlight.promise;
+
+  boardCtrl?.abort();
+  const ctrl = new AbortController();
+  boardCtrl = ctrl;
+
+  const promise = (async () => {
+    shell.busy.hidden = false;
+    try {
+      const tasks = [cachedJson(`opportunities?${params}`, { force, signal: ctrl.signal })];
+      if (S.showFlow && (!S.flowMeta || force)) tasks.push(loadFlowOverlay(force));
+      if (S.showBlocks && (!S.blockMeta || force)) tasks.push(loadBlocksOverlay(force));
+      const [data] = await Promise.all(tasks);
+      if (ctrl.signal.aborted || !(BOARD_VIEW[S.lens] || S.lens === "watchlist")) return;
+      S.total = data.total ?? 0;
+      S.rows = (data.rows || []).map((x, i) => ({ ...x, rank: offset + i + 1 }));
+      S.boardCov = data.coverage || S.boardCov;
+      shell.altBody.hidden = true;
+      shell.unifiedCard.hidden = false;
+      renderCoverage();
+      renderUnifiedTable();
+      paintSectorOptions();
+    } catch (err) {
+      if (ctrl.signal.aborted || !(BOARD_VIEW[S.lens] || S.lens === "watchlist")) return;
+      shell.unifiedCard.hidden = true;
+      shell.altBody.hidden = false;
+      shell.altBody.replaceChildren(panel("Opportunities", stateMsg("error", `Opportunity board unavailable: ${err.message}`)));
+    } finally {
+      if (boardCtrl === ctrl) {
+        boardCtrl = null;
+        boardInFlight = null;
+        shell.busy.hidden = true;
+      }
+    }
+  })();
+
+  boardInFlight = { key: reqKey, promise };
+  return promise;
 }
 
 async function renderUnifiedBody(force = false) {
@@ -517,6 +540,8 @@ async function renderUnifiedBody(force = false) {
 
 async function renderLensPanel() {
   boardCtrl?.abort();
+  boardCtrl = null;
+  boardInFlight = null;
   const activeLens = S.lens;
   shell.unifiedCard.hidden = true;
   shell.altBody.hidden = false;
@@ -833,7 +858,7 @@ function build(root) {
       dataset: { testid: "discover-start-research" },
       onclick: openResearchDrawer,
     }, "Start Research"),
-    altBody: h("div", { hidden: true }),
+    altBody: h("div", { class: "disc-alt-body", hidden: true }),
   };
   shell.busy.hidden = true;
 
@@ -856,8 +881,9 @@ function build(root) {
   shell.horizonSel = h("select", {
     id: "disc-horizon",
     "aria-label": "Time horizon",
+    title: "Opportunity board API currently filters All horizons and Long-term only",
     onchange: (e) => { S.horizon = e.target.value; S.page = 0; if (BOARD_VIEW[S.lens] || S.lens === "watchlist") loadBoard(); },
-  }, [["all", "All horizons"], ["intraday", "Intraday"], ["swing", "Swing"], ["short_term", "Short-term"], ["long_term", "Long-term"], ["multibagger", "Multibagger"]].map(([v, l]) => h("option", { value: v }, l)));
+  }, [["all", "All horizons"], ["long_term", "Long-term"], ["intraday", "Intraday (board: all)"], ["swing", "Swing (board: all)"], ["short_term", "Short-term (board: all)"], ["multibagger", "Multibagger (board: all)"]].map(([v, l]) => h("option", { value: v }, l)));
   shell.dirSel = h("select", {
     id: "disc-direction",
     "aria-label": "Direction",
@@ -949,6 +975,7 @@ function build(root) {
 }
 
 async function initialRefresh(force = false) {
+  lastRefreshAt = Date.now();
   // Coalesced single wave: reuse opportunities coverage rather than duplicate limit=1 requests
   const [disc] = await Promise.all([
     cachedJson("discovery", { force }).catch(() => null),
@@ -980,6 +1007,10 @@ function applyRouteSub() {
 
 onView("discover", async (root) => {
   if (!shell || !root.contains(shell.coverage)) build(root);
+  // the shell fires nexus:view, hashchange microtask, and setPage tickPollers for one navigation: refresh once
+  const key = `${NexusStore.getExchange()}|${location.hash}`;
+  if (key === lastView.key && Date.now() - lastView.at < 600) return;
+  lastView = { key, at: Date.now() };
   applyRouteSub();
   paintChips();
   syncControls();
@@ -991,13 +1022,16 @@ NexusStore.subscribe("exchange", () => {
   if (!shell) return;
   syncControls();
   if (document.documentElement.dataset.nexusWorkspace === "discover") {
+    // shell.js also fires hashchange after exchange changes; record lastView so onView does not double-fetch
+    lastView = { key: `${NexusStore.getExchange()}|${location.hash}`, at: Date.now() };
     S.page = 0;
     initialRefresh(true);
   }
 });
 
-// Single 20s poll while visible; skips while typing inside Discover inputs
+// Single 20s poll while visible; skips while typing inside Discover inputs or right after a view refresh
 poll("discover", () => {
   if (!shell || document.activeElement?.closest?.("#ws-discover input, #ws-discover select")) return;
+  if (Date.now() - lastRefreshAt < 2000) return;
   if (BOARD_VIEW[S.lens] || S.lens === "watchlist") initialRefresh(true);
 }, POLL_MS, ["discover", "radar"]);

@@ -1,4 +1,4 @@
-import { h, panel, table, metric, badge, stateMsg, tabs, subview, onView, poll, selectSymbol, fmtNum, fmtPct, fmtTime, tone } from "/assets/ws/ui.js";
+import { h, panel, table, metric, badge, stateMsg, tabs, subview, onView, poll, selectSymbol, fmtNum, fmtPct, fmtTime, fmtUpdated, updatedTag, tone } from "/assets/ws/ui.js";
 
 const VIEWS = [
   ["flow", "Market Flow"],
@@ -45,8 +45,7 @@ const meter = (val, kind = "info") => {
 
 const openTicket = (sym) => {
   selectSymbol(sym);
-  window.dispatchEvent(new CustomEvent("nexus:trade-ticket", { detail: { symbol: sym } }));
-  location.hash = "#guardian";
+  window.dispatchEvent(new CustomEvent("nexus:open-paper-ticket", { detail: { symbol: sym, side: "BUY" } }));
 };
 const openProfile = (sym) => { st.symbol = sym; location.hash = "#order-flow/profile"; };
 const openBlocks = (sym) => { st.symbol = sym; location.hash = "#order-flow/blocks"; };
@@ -54,13 +53,14 @@ const openBlocks = (sym) => { st.symbol = sym; location.hash = "#order-flow/bloc
 const srcKind = (s) => (s === "LIVE" || s === "LIVE_TAPE" ? "pos" : s === "SIMULATED" ? "info" : s === "UNAVAILABLE" ? "neg" : "warn");
 
 function buildShell() {
-  shell = { tabs: h("div"), body: h("div") };
+  shell = { tabs: h("div"), body: h("div"), updated: updatedTag(Date.now(), { label: "Updated", testid: "order-flow-last-updated", style: "margin-left:auto" }) };
   root.replaceChildren(
     h("header", { class: "of-head" },
       h("h1", {}, "Order Flow Intelligence"),
       badge("PAPER MODE", "info"),
       badge("REAL BROKER ORDER: LOCKED", "warn"),
-      badge("NSE F&O Focus", "")),
+      badge("NSE F&O Focus", ""),
+      shell.updated),
     h("div", { class: "of-disclaimer", role: "note" },
       badge("MANUAL REVIEW ONLY", "warn"),
       "Order-flow and order-block rankings are preliminary research signals — never BUY ELIGIBLE and never auto-execute trades. 5-specialist consensus and Risk Guardian remain mandatory."),

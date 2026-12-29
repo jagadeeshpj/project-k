@@ -5,7 +5,44 @@ Every URL below is a CANDIDATE: unverified until verify_source() says otherwise.
 """
 import json
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
+
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def _parse_pubdate(raw):
+    """Parse RSS pubDate strings including official BSE, SEBI, and RBI Indian formats."""
+    if not raw:
+        return None
+    text = " ".join(str(raw).split())
+    if not text:
+        return None
+    # 1. Standard RFC-2822 (assume IST when official Indian feeds omit tzinfo)
+    try:
+        stamp = parsedate_to_datetime(text)
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=IST)
+        return int(stamp.timestamp())
+    except (ValueError, TypeError, OverflowError):
+        pass
+    # 2. Official Indian feed formats (BSE: '22-Dec-2026 11:39:09', SEBI: '21 Dec, 2026 +0530')
+    for fmt, assume_ist in (
+        ("%d-%b-%Y %H:%M:%S", True),
+        ("%d-%b-%Y %H:%M", True),
+        ("%d %b, %Y %z", False),
+        ("%d %b %Y %z", False),
+        ("%d %b, %Y %H:%M:%S %z", False),
+        ("%d %b, %Y", True),
+    ):
+        try:
+            stamp = datetime.strptime(text, fmt)
+            if assume_ist and stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=IST)
+            return int(stamp.timestamp())
+        except (ValueError, TypeError, OverflowError):
+            continue
+    return None
 from time import time
 from urllib import robotparser
 from urllib.parse import urljoin, urlsplit
@@ -24,6 +61,7 @@ CREATE TABLE IF NOT EXISTS news_seen (
 
 BACKOFF_SECONDS = 900
 STALE_SECONDS = 7 * 86400
+FUTURE_SKEW_SECONDS = 300
 
 
 @dataclass(frozen=True)
@@ -71,6 +109,8 @@ SOURCES = {s.key: s for s in (
           "https://www.business-standard.com/rss/markets-106.rss"),
     _spec("livemint", "Mint markets", "credible_media", ["www.livemint.com", "livemint.com"],
           "https://www.livemint.com/rss/markets"),
+    # Note: business.xml is stale (newest item 2024-04-23) and Moneycontrol RSS returns
+    # Akamai HTTP 403 to non-browser clients; do not spoof a browser UA or swap unverified URLs.
     _spec("moneycontrol", "Moneycontrol business", "credible_media",
           ["www.moneycontrol.com", "moneycontrol.com"], "https://www.moneycontrol.com/rss/business.xml"),
 )}
@@ -153,13 +193,18 @@ def parse_rss(data, spec):
         parts = urlsplit(link)
         if parts.scheme != "https" or parts.hostname not in spec.domains:
             continue
-        try:
-            stamp = parsedate_to_datetime(item.findtext("pubDate"))
-            published = int(stamp.timestamp()) if stamp.tzinfo else None
-        except (ValueError, TypeError, OverflowError):
-            published = None
-        extra = {tag.tag.rsplit("}", 1)[-1]: _clean(tag.text, 100) for tag in item
-               if tag.tag.rsplit("}", 1)[-1] in ("scrip_code", "category") and tag.text}
+        published = _parse_pubdate(item.findtext("pubDate"))
+        if published is not None and published > int(time()) + FUTURE_SKEW_SECONDS:
+            published = None  # refuse future-dated items so they cannot poison freshness or VERIFIED state
+        extra = {}
+        for tag in item:
+            name = tag.tag.rsplit("}", 1)[-1]
+            if not tag.text:
+                continue
+            if name in ("scrip_code", "scripcode"):
+                extra["scrip_code"] = _clean(tag.text, 100)
+            elif name == "category":
+                extra["category"] = _clean(tag.text, 100)
         items.append(RawItem((item.findtext("guid") or "").strip() or link, title,
                              _clean(item.findtext("description")), link, published, extra))
     return items
@@ -218,7 +263,7 @@ def verify_source(store, source, fetch, robots_fetch):
     url = feed_state(store, source)["url"] or spec.candidate_url
     now = int(time())
     report = {"url": url, "checked_at": now, "reachable": None, "robots_allowed": None,
-              "parsed": None, "newest_item_at": None, "age_days": None, "item_count": None}
+              "http_status": None, "parsed": None, "newest_item_at": None, "age_days": None, "item_count": None}
     status = None
     parts = urlsplit(url)
     try:
@@ -240,6 +285,7 @@ def verify_source(store, source, fetch, robots_fetch):
             code, _, body = fetch(url, {})
         except Exception:
             code, body = None, b""
+        report["http_status"] = code
         report["reachable"] = code == 200
         if code != 200:
             status = "FAILED:unreachable"

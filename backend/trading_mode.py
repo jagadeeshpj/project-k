@@ -1,6 +1,5 @@
 """Real Trading lock. Orders are never transmitted: REAL_ORDERS_PERMITTED is a build-time constant that no
 setting, env var, route or UI can change. Only paper trading is effective."""
-import json
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict

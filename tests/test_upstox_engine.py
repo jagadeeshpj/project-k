@@ -244,11 +244,13 @@ def test_shortlist_worker_keeps_scanning_during_slow_research(tmp_path, monkeypa
 def test_agent_fails_closed_on_timeout_unavailable_and_invalid_output(tmp_path):
     database = Store(str(tmp_path / "agents.db"))
 
+    current = {"mode": None}
+
     class Models:
-        async def complete(self, _store, name, *args):
-            if name == "timeout":
+        async def complete(self, _store, _provider, *args):
+            if current["mode"] == "timeout":
                 await asyncio.sleep(1)
-            if name == "unavailable":
+            if current["mode"] == "unavailable":
                 raise ProviderError("Provider unavailable")
             return "invalid JSON"
 
@@ -256,8 +258,10 @@ def test_agent_fails_closed_on_timeout_unavailable_and_invalid_output(tmp_path):
     evidence = {"symbol": "INFY", "evidence": {"news": {}}}
 
     async def scenario():
+        # Task A3 requires a router for cloud inference; exercise timeout/error/invalid via local provider.
         for name, expected in [("timeout", "deadline"), ("unavailable", "unavailable"), ("invalid", "structured")]:
-            report, _, error = await engine.review(database, "News", name, evidence, .01)
+            current["mode"] = name
+            report, _, error = await engine.review(database, "News", "ollama", evidence, .01)
             assert report is None and expected in error
 
     asyncio.run(scenario())
@@ -347,3 +351,56 @@ def test_model_transport_uses_role_input_and_separate_auth(tmp_path, monkeypatch
     assert result == "{}"
     assert provider.usage(database, name)["daily_tokens"] == 425
     assert provider.usage(database, name)["estimated_monthly_usd"] == .0004
+
+
+def test_status_reports_catalog_exchange_breakdown(tmp_path):
+    nse_rows = [
+        {"segment": "NSE_EQ", "instrument_type": "EQ", "trading_symbol": "INFY", "instrument_key": EQUITY_KEY},
+    ]
+    bse_rows = [
+        {"segment": "BSE_EQ", "instrument_type": "A", "trading_symbol": "TCS", "instrument_key": "BSE_EQ|INE467B01029"},
+        {"segment": "BSE_EQ", "instrument_type": "A", "trading_symbol": "WIPRO", "instrument_key": "BSE_EQ|INE075A01022"},
+    ]
+
+    def fetch(url, params=None, token=None):
+        if url.endswith("NSE.json.gz"):
+            return json.dumps(nse_rows).encode()
+        if url.endswith("BSE.json.gz"):
+            return json.dumps(bse_rows).encode()
+        if url.endswith("suspended-instrument.json.gz"):
+            return b"[]"
+        raise AssertionError(f"unexpected URL: {url}")
+
+    market = UpstoxMarket(token_store=WindowsTokenStore(tmp_path / "market.dpapi"), fetch=fetch)
+    settings = MarketSettings(exchange="NSE")
+    market.instrument_catalog(settings)
+    nse_status = market.status(settings)
+    assert nse_status["catalog_size"] == 1
+    assert nse_status["catalog_exchanges"] == ["NSE"]
+    assert nse_status["catalog_by_exchange"] == {"NSE": 1}
+
+    market.instrument_catalog(settings, all_exchanges=True)
+    merged_status = market.status(settings)
+    assert merged_status["catalog_size"] == 3
+    assert merged_status["catalog_exchanges"] == ["BSE", "NSE"]
+    assert merged_status["catalog_by_exchange"] == {"BSE": 2, "NSE": 1}
+
+
+def test_chart_data_keeps_multiple_daily_bars_on_default_period(tmp_path, monkeypatch):
+    market = UpstoxMarket(token_store=WindowsTokenStore(tmp_path / "market.dpapi"))
+    sample = [
+        {"time": 1796269500, "open": 100, "high": 102, "low": 99, "close": 101, "volume": 100},
+        {"time": 1796355900, "open": 101, "high": 103, "low": 100, "close": 102, "volume": 120},
+    ]
+    monkeypatch.setattr(market, "candles", lambda *a, **k: sample)
+    source, resolution, bars = market.chart_data(Store(str(tmp_path / "c.db")), MarketSettings(), "INFY", "1d")
+    assert source == "HISTORICAL" and resolution == "1d" and len(bars) == 2
+
+    intraday = [
+        {"time": 1796269500, "open": 100, "high": 101, "low": 99, "close": 100.5, "volume": 50},
+        {"time": 1796355900, "open": 101, "high": 102, "low": 100, "close": 101.5, "volume": 60},
+    ]
+    monkeypatch.setattr(market, "candles", lambda *a, **k: intraday)
+    _, _, intra_bars = market.chart_data(Store(str(tmp_path / "c.db")), MarketSettings(), "INFY", "5m")
+    # Default 5m/1D without live intraday returns historical fallback or intraday directly; ensure explicit non-empty works.
+    assert len(intra_bars) == 2

@@ -12,4 +12,5 @@
 .sl-list li { overflow-wrap: anywhere; }
 .sl-name { color: var(--muted); overflow-wrap: anywhere; }
 .sl-panel p { margin: 0 0 4px; font-size: 13px; overflow-wrap: anywhere; }
-.sl-panel .ws-body { overflow-x: auto; }
+.sl-panel .ws-body { overflow-x: auto; max-width: 100%; }
+.sl-reason { min-width: 130px; max-width: 260px; overflow-wrap: anywhere; }

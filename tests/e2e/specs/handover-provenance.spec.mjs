@@ -48,10 +48,11 @@ try {
   browser = await launch();
   const page = await (await browser.newContext({ viewport: ALL_VIEWPORTS["1366x768"] })).newPage();
 
-  // 1. Mission: shortlist panel decisions (telemetry.decisions -> shortlist_outcomes) and saved rows (-> shortlist_published)
+  // 1. Home: shortlist panel (inside collapsed System Details) decisions (telemetry.decisions -> shortlist_outcomes) and saved rows (-> shortlist_published)
   const telemetry = page.waitForResponse((r) => r.url().endsWith("/api/shortlist/telemetry") && r.ok());
-  await page.goto(url + "/#mission");
-  const panel = page.locator("#ws-mission [data-testid=shortlist-panel]");
+  await page.goto(url + "/#home");
+  await page.locator("#home-system-details > summary").click();
+  const panel = page.locator("#ws-home [data-testid=shortlist-panel]");
   await panel.locator("[data-testid=decision-item]").first().waitFor({ timeout: 30000 });
   const t = await (await telemetry).json();
   const items = await panel.locator("[data-testid=decision-item]").allInnerTexts();
@@ -60,7 +61,7 @@ try {
     trace(`${d.symbol} ${d.horizon} ${d.outcome}`, sql("SELECT * FROM shortlist_outcomes WHERE symbol=? AND horizon=? AND fingerprint=? AND status=? AND decided_at=?",
       d.symbol, d.horizon, d.evidence.fingerprint, d.outcome, d.decided_at), "shortlist decision -> shortlist_outcomes");
   }
-  await panel.locator("[data-testid=shortlist-row]").first().waitFor({ timeout: 30000 });
+  await panel.locator("[data-testid=shortlist-row]").first().waitFor({ timeout: 90000 });  // home.js POLL_MS is 20s; leave >1 poll cycle for Stage-3 publication
   const rows = await panel.locator("[data-testid=shortlist-row]").evaluateAll((e) => e.slice(0, 3).map((r) => r.innerText));
   const { rows: published } = await get("/api/shortlist?horizon=intraday");
   for (const r of published.slice(0, 2)) {
@@ -69,8 +70,8 @@ try {
       "shortlist row -> shortlist_published");
   }
 
-  // 2. Mission news activity (news/activity -> workstation_events type news) and open risks (-> news_risks)
-  const news = page.locator("#ws-mission .news-box");
+  // 2. Home news activity (news/activity -> workstation_events type news) and open risks (-> news_risks)
+  const news = page.locator("#ws-home .news-box");
   await news.locator("li").first().waitFor({ timeout: 30000 });
   const newsText = await news.innerText();
   const activity = (await get("/api/news/activity")).events;
@@ -83,12 +84,12 @@ try {
     trace(`risk ${r.tier} ${r.symbol}`, sql("SELECT * FROM news_risks WHERE id=? AND tier=? AND story_id IS ?", r.id, r.tier, r.story_id), "news risk -> news_risks");
   }
 
-  // 3. Decisions workspace: table rows (decision-centre/list -> decisions; gate column -> investor_gate_verdicts)
+  // 3. Activity workspace (legacy #decisions): table rows (decision-centre/list -> decisions; gate column -> investor_gate_verdicts)
   const list = page.waitForResponse((r) => r.url().endsWith("/api/decision-centre/list") && r.ok());
-  await page.goto(url + "/#decisions");
+  await page.goto(url + "/#activity");
   const dc = await (await list).json();
-  await page.locator("#dc-results tbody tr").first().waitFor({ timeout: 30000 });
-  const dcRows = await page.locator("#dc-results tbody tr").allInnerTexts();
+  await page.locator("#ws-activity table.ws-table tbody tr").first().waitFor({ timeout: 30000 });
+  const dcRows = await page.locator("#ws-activity table.ws-table tbody tr").allInnerTexts();
   for (const d of dc.slice(0, 3)) {
     assert.ok(dcRows.some((x) => x.includes(d.symbol) && x.includes(d.action)), `decision row ${d.symbol} ${d.action} rendered`);
     trace(`decision #${d.id} ${d.symbol} ${d.action}`, sql("SELECT id,symbol,action FROM decisions WHERE id=? AND symbol=? AND action=?", d.id, d.symbol, d.action),

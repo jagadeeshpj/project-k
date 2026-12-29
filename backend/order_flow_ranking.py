@@ -11,7 +11,6 @@ Never labels any preliminary ranking BUY ELIGIBLE.
 from __future__ import annotations
 
 from datetime import datetime
-from math import isfinite
 from typing import Literal
 
 from backend.lifecycle import IST

@@ -2,6 +2,7 @@
 
 from datetime import date
 import json
+import logging
 import re
 from time import time
 from urllib.parse import quote
@@ -12,7 +13,9 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from typing import Literal
 
-from backend.upstox import INDEX_KEYS, MarketError, MarketSettings, jwt_expiry_claims, load_settings, market_day, store_settings
+from backend.upstox import INDEX_KEYS, MarketSettings, jwt_expiry_claims, load_settings, market_day, store_settings
+
+log = logging.getLogger(__name__)
 
 KEY = re.compile(r"[A-Z0-9_]{2,20}\|[a-zA-Z0-9 ._&-]{1,60}\Z")
 FUNDAMENTALS = {"profile", "balance-sheet", "cash-flow", "income-statement",
@@ -109,8 +112,8 @@ def upstox_router(market, current_store, *, on_reconnected=None):
             return
         try:
             on_reconnected()
-        except Exception:  # noqa: BLE001 - reconnect notification is advisory
-            pass
+        except Exception as exc:  # noqa: BLE001 - reconnect notification is advisory
+            log.warning("on_reconnected callback failed: %s", exc)
 
     def settings():
         return load_settings(current_store())
@@ -161,7 +164,28 @@ def upstox_router(market, current_store, *, on_reconnected=None):
         try:
             if secret:
                 await run_in_threadpool(market.secrets.save, secret)
-            await run_in_threadpool(store_settings, current_store(), value, credential_replaced=bool(secret))
+            store = current_store()
+            await run_in_threadpool(store_settings, store, value, credential_replaced=bool(secret))
+            from backend.discovery_policy import set_active_exchange
+
+            await run_in_threadpool(set_active_exchange, store, value.exchange, actor="user", source="upstox_settings")
+            audit_detail = {
+                "auth_type": value.auth_type,
+                "exchange": value.exchange,
+                "enabled": value.enabled,
+                "static_ip_registered": value.static_ip_registered,
+                "universe_limit": value.universe_limit,
+                "full_depth_limit": value.full_depth_limit,
+                "scan_batch_size": value.scan_batch_size,
+                "scan_parallel_batches": value.scan_parallel_batches,
+                "tier_one_size": value.tier_one_size,
+                "scan_interval_seconds": value.scan_interval_seconds,
+                "rotate_subscriptions": value.rotate_subscriptions,
+                "created": value.created.isoformat() if value.created else None,
+                "expires": value.expires.isoformat() if value.expires else None,
+                "credential_replaced": bool(secret),
+            }
+            await run_in_threadpool(store.audit, "upstox_settings_updated", audit_detail, actor="user")
         except OSError:
             raise HTTPException(503, "Windows could not save the credential securely") from None
         await market.change_connection(value)

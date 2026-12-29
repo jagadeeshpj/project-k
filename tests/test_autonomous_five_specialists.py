@@ -29,6 +29,8 @@ def reply(role, decision="APPROVE", flag_reviews=None):
     body = {"decision": decision, "evidence": [KEY.get(role, "market")], "rationale": "ok", "limitations": "none", "objections": []}
     if role == "Critical Review":
         body["flag_reviews"] = flag_reviews or []
+        body["objections_checked"] = ["fixture risk check"]
+        body["unresolved_risks"] = []
     return json.dumps(body)
 
 
@@ -38,7 +40,7 @@ def run(tmp_path, monkeypatch, *, replies=None, analysis=CLEAN, authorized=True,
     store = Store(str(tmp_path / f"{uuid4().hex}.db"))
     if authorized:
         authorize_strategy(store, "intraday")
-    config = EngineConfig(running=True, entries_paused=False, mode="paper")
+    config = EngineConfig(running=True, entries_paused=False, mode="paper", provider="ollama")
     save_engine(store, config)
     feed = UpstoxMarket()
     feed.connection = "CONNECTED"
@@ -190,7 +192,7 @@ def test_no_session_id_places_no_order(tmp_path, monkeypatch):
     # an engine call without any session cannot place an autonomous order
     store = Store(str(tmp_path / "nosession.db"))
     authorize_strategy(store, "intraday")
-    config = EngineConfig(running=True, entries_paused=False, mode="paper")
+    config = EngineConfig(running=True, entries_paused=False, mode="paper", provider="ollama")
     feed = UpstoxMarket()
     feed.connection = "CONNECTED"
     feed.accept_frame(packet(price=100), {EQUITY_KEY: "INFY"})

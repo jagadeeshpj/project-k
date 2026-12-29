@@ -68,3 +68,31 @@ def test_index_handles_5000_listings_under_1s():
         match(idx, "Company77 and Company4999 report results today", {})
     assert time.perf_counter() - t < 1
     assert sorted(s for s, _ in match(idx, "Company77 and Company4999 report", {})) == ["SYM4999", "SYM77"]
+
+
+def test_short_ticker_matches_in_multi_company_headline_without_name_prefix_fp():
+    idx = build_index({
+        **L,
+        "INFY": {"name": "Infosys Limited", "isin": "INE009A01021", "exchange": "NSE"},
+        "WIPRO": {"name": "Wipro Limited", "isin": "INE075A01022", "exchange": "NSE"},
+        "M&M": {"name": "Mahindra & Mahindra Limited", "isin": "INE101A01026", "exchange": "NSE"},
+        "EICHERMOT": {"name": "Eicher Motors Limited", "isin": "INE066A01021", "exchange": "NSE"},
+        "TCI": {"name": "Transport Corporation of India Limited", "isin": "INE688A01022", "exchange": "NSE"},
+        "TCIEXP": {"name": "TCI Express Limited", "isin": "INE586V01016", "exchange": "NSE"},
+        "ITCHOTELS": {"name": "ITC Hotels Limited", "isin": "INE379A01028", "exchange": "NSE"},
+        "BSE": {"name": "Bombay Stock Exchange Limited", "isin": "INE118H01025", "exchange": "NSE"},
+    })
+
+    def matched(title):
+        return sorted(s for s, _ in match(idx, title, {}))
+
+    # Real multi-company headlines from live DB (#1150, #560, #1238, #14)
+    assert matched("TCS and Infosys among 5 stocks with highest dividend yield. Check these income generators") == ["INFY", "TCS"]
+    assert matched("IT stocks crash again! Wipro, Infosys, TCS fall as Nifty IT sheds 7.5% in 9 sessions") == ["INFY", "TCS", "WIPRO"]
+    assert matched("D-street's dividend darlings - TCS, ITC, and Infosys") == ["INFY", "ITC", "TCS"]
+    assert matched("Auto stocks outperform; Eicher Motors hits new high; TaMo PV, M&M gain 2%") == ["EICHERMOT", "M&M"]
+    # False-positive guards: prefix of longer name, exchange acronym, standalone 3-char ticker
+    assert matched("TCI Express MD on growth momentum and Infosys tie-up") == ["INFY", "TCIEXP"]
+    assert matched("Best stocks to buy: ITC Hotels, Infosys") == ["INFY", "ITCHOTELS"]
+    assert matched("Infosys shares rise on BSE today") == ["INFY"]
+    assert matched("BEL shares jump on order win") == []

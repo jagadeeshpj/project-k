@@ -637,3 +637,110 @@ def test_gap_recovery_progress_is_not_a_stall(tmp_path, template):
     p.market.candles = slow
     out = cycle(p, store)
     assert out["ran"] is True and len(calls) >= 3
+
+
+def test_data_summary_merges_db_features_when_ctx_partial(tmp_path, template):
+    u, store = make(tmp_path, template)
+    p, _, _ = pipeline(u)
+    k_fresh, k_stale1, k_stale2, k_empty = list(u.instruments)[:4]
+    p._by_key = {k: u.instruments[k] for k in (k_fresh, k_stale1, k_stale2, k_empty)}
+    with store.connect() as conn:
+        sf.init(conn)
+        sf.save_features(conn, [
+            sf.FeatureRow(k_fresh, "FRESH", "2026-12-21", 50, "TEST", {}, None, "h1"),
+            sf.FeatureRow(k_stale1, "STALE1", "2026-12-21", 50, "TEST", {}, None, "h2"),
+            sf.FeatureRow(k_stale2, "STALE2", "2026-12-18", 50, "TEST", {}, None, "h3"),
+            sf.FeatureRow(k_empty, "EMPTY", "", 0, "", {}, "No bars available", "h4"),
+        ])
+        conn.commit()
+    ctx = sp._Cycle("c", "overnight", frozenset(), False, ShortlistSettings(), NOW, {}, pool=None)
+    ctx.features = {k_fresh: sf.FeatureRow(k_fresh, "FRESH", "2026-12-24", 51, "TEST", {}, None, "h1-new")}
+    summary = p._build_data_summary(store, ctx)
+    bars = summary["bars"]
+    assert bars["reference_imported"] is False
+    assert bars["latest_session"] == "2026-12-24"
+    assert (bars["total"], bars["processed"], bars["fresh"], bars["stale"], bars["missing"], bars["unavailable"]) == (4, 4, 1, 2, 1, 1)
+    assert list(ctx.features.keys()) == [k_fresh]
+
+
+def test_consolidate_ranks_from_pool_candidate_score(tmp_path, template):
+    from backend.shortlist_rank import Pool
+    u, store = make(tmp_path, template)
+    p, _, _ = pipeline(u)
+    pool = Pool({"intraday": {"pool": 5, "detail": 5, "ai": 2}}, warmup=0)
+    k1, k2 = "NSE_EQ|INE000000080", "NSE_EQ|INE000000081"
+    c1 = Candidate("intraday", k1, "ONE", "INE000000080", 99.0, {}, None)
+    c2 = Candidate("intraday", k2, "TWO", "INE000000081", 95.0, {}, None)
+    pool.offer(c1)
+    pool.offer(c2)
+    ctx = sp._Cycle("c", "market", frozenset(), False, ShortlistSettings(), NOW, {"NSE": "2026-12-04"}, pool=pool)
+    # Even if dossier.score is inflated to 100.0 (e.g. stale pool generation), ranks stay unique (1 and 2).
+    d1 = _stub_dossier("ONE"); d1.score = 100.0
+    d2 = _stub_dossier("TWO"); d2.score = 100.0
+    p._consolidate(store, ctx, c1, d1, None, 100.0, 0)
+    p._consolidate(store, ctx, c2, d2, None, 100.0, 0)
+    with store.connect() as c:
+        rows = ss.published(c, "intraday")["rows"]
+    assert [(r["symbol"], r["rank"]) for r in rows] == [("ONE", 1), ("TWO", 2)]
+
+
+def test_gap_recovery_marks_deferred_when_no_broad_fetch_but_respects_estop(tmp_path, template):
+    u, store = make(tmp_path, template)
+    p, _, _ = pipeline(u)
+    with store.connect() as c:
+        ensure_schema(c)
+        ss.record_gap(c, from_at=NOW - 60, to_at=NOW - 10, kind="UNEXPECTED_STOP")
+    # Under Emergency Stop: gap remains unrecovered.
+    ctx_stop = sp._Cycle("c1", "overnight", frozenset({"positions"}), True, ShortlistSettings(), NOW, {}, pool=None)
+    asyncio.run(p._gap_recovery(store, ctx_stop, "startup"))
+    with store.connect() as c:
+        assert c.execute("SELECT recovered_at FROM shortlist_gaps").fetchone()[0] is None
+    # Clean overnight startup (no broad_fetch, no estop): gap recorded as recovered with deferred_network metadata.
+    ctx_ok = sp._Cycle("c2", "overnight", frozenset({"positions", "stage1", "stage3", "stage4"}), False,
+                       ShortlistSettings(), NOW, {}, pool=None)
+    asyncio.run(p._gap_recovery(store, ctx_ok, "startup"))
+    with store.connect() as c:
+        rec_at, rec_json = c.execute("SELECT recovered_at, recovery FROM shortlist_gaps").fetchone()
+    assert rec_at == NOW
+    rec = json.loads(rec_json)
+    assert rec["deferred_network"] is True and rec["reason"] == "no_broad_fetch_in_window"
+
+
+def test_consolidate_labels_stage3_vs_stage4_without_weakening_incomplete(tmp_path, template):
+    from backend.shortlist_rank import Pool
+    u, store = make(tmp_path, template)
+    p, _, _ = pipeline(u)
+    pool = Pool({"intraday": {"pool": 5, "detail": 2, "ai": 1}}, warmup=0)
+    c_ai = Candidate("intraday", "NSE_EQ|INE000000090", "AIQ", "INE000000090", 95.0, {}, None)
+    c_d3 = Candidate("intraday", "NSE_EQ|INE000000091", "D3O", "INE000000091", 90.0, {}, None)
+    pool.offer(c_ai)
+    pool.offer(c_d3)
+    pool.members["intraday"]["detail"].update({"INE000000090", "INE000000091"})
+    pool.members["intraday"]["ai"].add("INE000000090")
+    ctx = sp._Cycle("c", "market", frozenset(), False, ShortlistSettings(), NOW, {"NSE": "2026-12-04"}, pool=pool)
+    out_ai = p._consolidate(store, ctx, c_ai, _stub_dossier("AIQ"), None, 100.0, 0)
+    out_d3 = p._consolidate(store, ctx, c_d3, _stub_dossier("D3O"), None, 100.0, 0)
+    # Fail-closed outcome stays INCOMPLETE with exact brain reason.
+    assert out_ai.status == out_d3.status == "INCOMPLETE"
+    assert out_ai.reasons == out_d3.reasons == ["no investor gate verdict on record"]
+    with store.connect() as c:
+        by_sym = {r["symbol"]: r["reasons"] for r in ss.published(c, "intraday")["rows"]}
+    assert "awaiting AI research dispatch" in by_sym["AIQ"]
+    assert "stage 3 detail only: not selected for AI research yet" in by_sym["D3O"]
+
+
+def test_open_drops_ineligible_and_zero_quota_pool_rows(tmp_path, template):
+    from backend.shortlist_rank import Pool, persist_pool
+    u, store = make(tmp_path, template)
+    p, _, _ = pipeline(u)
+    with store.connect() as c:
+        ensure_schema(c)
+        pool = Pool({"swing": {"pool": 5, "detail": 5, "ai": 2}, "short_term": {"pool": 5, "detail": 5, "ai": 2}}, warmup=0)
+        pool.offer(Candidate("swing", "NSE_EQ|INE000000001", "SWG", "INE000000001", 80.0, {}, None))
+        pool.offer(Candidate("short_term", "NSE_EQ|INE_INELIG", "AERONEU", "INE_INELIG", 85.0, {}, None))
+        pool.offer(Candidate("short_term", "NSE_EQ|INE000000002", "KEEP", "INE000000002", 75.0, {}, None))
+        persist_pool(c, pool, now=NOW)
+    # Weekend window has swing quota == 0.0; INE_INELIG is not in universe.
+    ctx = p._open(store, ShortlistSettings(), "weekend_holiday", frozenset({"positions", "stage1", "stage3", "stage4"}), False, "startup", NOW)
+    assert ctx.pool.items["swing"] == {}
+    assert set(ctx.pool.items["short_term"].keys()) == {"INE000000002"}

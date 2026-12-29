@@ -294,11 +294,22 @@ $("intel-settings").addEventListener("submit", async (event) => {
   finally { $("intel-save").disabled = false; }
 });
 
+let settingsLoading = null;
+function isSettingsActive() {
+  if (window.NexusStore?.getPage?.() === "intelligence-settings") return true;
+  const sec = document.querySelector('section[data-views="intelligence-settings"]');
+  return !!(sec && !sec.hidden);
+}
 function navigate() {
   if (window.NexusStore.getPage() === "intelligence") refreshRadar().catch((error) => text("intel-message", error.message));
-  if (window.NexusStore.getPage() === "intelligence-settings") fillSettings().catch((error) => text("intel-settings-message", error.message));
+  if (isSettingsActive() && !settingsLoading && !document.activeElement?.closest?.("#intel-settings")) {
+    settingsLoading = fillSettings()
+      .catch((error) => text("intel-settings-message", error.message))
+      .finally(() => { settingsLoading = null; });
+  }
 }
 window.addEventListener("hashchange", navigate);
+window.addEventListener("nexus:view", navigate);
 if (window.NexusStore) {
   window.NexusStore.registerPoller("intelligence", () => refreshRadar().catch((error) => text("intel-message", error.message)), 15000, ["intelligence"]);
 } else {

@@ -278,7 +278,16 @@ def activity_router(current_store, engine, market, research=None):
         localhost_settings(request)
         if not config.muted <= CATEGORIES:
             raise HTTPException(422, "Unknown notification category")
-        current_store().set_setting("notification_settings", config.model_dump_json())
+        store = current_store()
+        with store.connect() as conn:
+            conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES (?,?)",
+                         ("notification_settings", config.model_dump_json()))
+            store.audit("notification_settings_updated", {
+                "desktop": config.desktop,
+                "sound": config.sound,
+                "do_not_disturb": config.do_not_disturb,
+                "muted": sorted(config.muted),
+            }, conn, actor="user")
         return config
 
     @routes.post("/notifications/test")

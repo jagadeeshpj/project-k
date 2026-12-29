@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from backend import shortlist_store
 from backend.shortlist_config import ShortlistSettings, load_settings, save_settings
-from backend.shortlist_research import ResearchDispatcher
+from backend.shortlist_research import ResearchDispatcher, oldest_queued_age_s, queue_health
 from backend.shortlist_triggers import freshness_label
 from backend.shortlist_types import HORIZONS, Horizon
 from backend.upstox import load_settings as load_market_settings
@@ -165,8 +165,16 @@ def shortlist_router(pipeline, current_store, market, research_service) -> APIRo
             due = [{"symbol": t["symbol"], "kind": t["kind"]} for t in _rows(
                 conn, "SELECT symbol,kind FROM shortlist_triggers WHERE state='NEW' ORDER BY materiality DESC, detected_at LIMIT 20")]
             ai = ResearchDispatcher.usage_today(None, conn, now=int(now)) if _rows(conn, "SELECT 1 FROM sqlite_master WHERE name='research_ai_requests'") else {}
+            has_sr = bool(_rows(conn, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='shortlist_research'"))
+            oldest_age = oldest_queued_age_s(conn, int(now)) if has_sr else None
+            expired_row = _rows(conn, "SELECT COUNT(*) AS n FROM shortlist_research WHERE state='EXPIRED_UNRUN'") if has_sr else []
+            expired_unrun = int(expired_row[0]["n"]) if expired_row else 0
             mon = monitoring(store, conn, settings, now)
             current_ai = None if mon["state"] == "EMERGENCY_STOP" else ai_current(conn, research_service)
+            q_health = (
+                queue_health(conn, settings=settings, now=int(now), active_workers=1 if current_ai else 0)
+                if has_sr else {}
+            )
         sp = st.get("speed") or {}
         enough = (sp.get("samples") or 0) >= 3  # measured speed only once there are 3 samples
         speed = {k: sp.get(k) if enough else None for k in ("instruments_per_s", "reviews_per_h", "eta_s")}
@@ -195,7 +203,17 @@ def shortlist_router(pipeline, current_store, market, research_service) -> APIRo
             "pipeline": pipe, "stage1": st.get("stage1") or {}, "data": st.get("data") or {},
             "shortlist": by_h,
             "tracked": {"count": len(reasons), "items": [{"symbol": s, "reasons": r} for s, r in sorted(reasons.items())]},
-            "ai": {"current": current_ai},
+            "ai": {
+                "current": current_ai,
+                "oldest_queued_age_s": oldest_age,
+                "expired_unrun": expired_unrun,
+                **{k: q_health[k] for k in (
+                    "queued", "dispatched", "done_today", "failed_today", "dropped_today",
+                    "completion_rate", "failure_rate", "active_workers", "ai_daily_cap",
+                    "ai_used_today", "ai_reserves", "budget_free_for_ordinary",
+                    "dispatch_blocked_reason",
+                ) if k in q_health},
+            },
             "decisions": decisions,
             "next": {"reassessment_at": nxt.get("reassessment_at"), "window_at": nxt.get("window_at"), "due": due},
             "last_ok": st.get("last_ok") or {}, "speed": speed,
@@ -210,7 +228,9 @@ def shortlist_router(pipeline, current_store, market, research_service) -> APIRo
     @router.put("/settings")
     def put_settings(body: ShortlistSettings, request: Request):  # pydantic rejects bad sizes with 422
         localhost_settings(request)
-        save_settings(current_store(), body)
+        store = current_store()
+        save_settings(store, body)
+        store.audit("shortlist_settings_updated", body.model_dump())
         return body.model_dump()
 
     @router.post("/wake")

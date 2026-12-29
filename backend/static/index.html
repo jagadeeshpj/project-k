@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark light">
   <title>NEXUS PRO | Trading Workstation</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/assets/terminal.css">
@@ -81,6 +82,7 @@
       <span class="chip amber paper-chip"><i></i>PAPER MODE</span>
       <span class="chip lock-chip" data-testid="real-broker-locked" aria-label="Real broker orders locked" title="Real broker order placement, modification and cancellation are permanently disabled"><span class="lock-full">REAL BROKER ORDERS LOCKED</span><span class="lock-short" aria-hidden="true">LIVE LOCKED</span></span>
       <button id="emergency" class="danger" disabled>Emergency stop</button>
+      <button id="theme-toggle" class="icon-button header-theme" type="button" aria-label="Toggle color theme" title="Toggle dark / light theme">◐</button>
       <a id="header-settings" class="icon-button header-settings" href="#settings" data-nav-for="settings" aria-label="Settings" title="Settings (G then S)">⚙</a>
     </div>
   </header>
@@ -901,6 +903,18 @@
         </form>
         <div class="settings-actions"><button id="provider-test">Test and discover models</button><button id="provider-remove">Remove key</button><span id="provider-message" role="status"></span></div>
         <div id="provider-status" class="definition-list"></div>
+        <h3>Additional API Keys (Failover &amp; Parallel Pool)</h3>
+        <p class="hint">Add extra keys for this provider (e.g. multiple Google Gemini, Groq, or OpenRouter keys). Free keys rotate round-robin across healthy keys and automatically fail over on 429/401/403/402. Paid keys are strictly isolated to the Main Agent only and enforce their monthly ₹ cap. Keys are encrypted with Windows DPAPI.</p>
+        <form id="provider-extra-key-form" class="backtest-form" autocomplete="off">
+          <label>Key label<input id="provider-extra-label" type="text" maxlength="48" placeholder="e.g. Gemini Key 2"></label>
+          <label>Billing tier<select id="provider-extra-tier"><option value="free">Free tier (specialists pool)</option><option value="paid">Paid (Main Agent only)</option></select></label>
+          <label id="provider-extra-cap-wrap" hidden>Monthly cap (₹)<input id="provider-extra-cap" type="number" min="1" max="100000" step="1" value="950"></label>
+          <label id="provider-extra-endpoint-wrap" class="backtest-file" hidden>Custom HTTPS endpoint<input id="provider-extra-endpoint" type="text" spellcheck="false" placeholder="https://api.example.com/v1"></label>
+          <label class="backtest-file">Additional API key<input id="provider-extra-token" type="password" autocomplete="off" spellcheck="false" placeholder="Paste extra API key"></label>
+          <button type="submit">Add API key</button>
+          <span id="provider-extra-message" role="status"></span>
+        </form>
+        <div id="provider-extra-keys"></div>
       </section>
       <section class="panel router-workspace" data-views="ai-router" hidden>
         <div class="panel-head"><h2>Routing policy</h2><div class="cluster"><a href="#providers">Provider connections</a><span id="router-mode-pill" class="chip">—</span></div></div>

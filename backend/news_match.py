@@ -3,10 +3,21 @@ import re
 from dataclasses import dataclass, field
 
 _SUFFIX = {"limited", "ltd", "private", "pvt", "inc", "corp", "corporation", "company", "co"}
+_DESCRIPTIVE_SUFFIX = {
+    "industries", "industry", "services", "technologies", "technology", "systems",
+    "solutions", "enterprises", "holdings", "ventures", "products", "chemicals",
+    "chemical", "pharma", "pharmaceuticals", "steel", "power", "finance", "capital",
+    "motors", "infra", "infrastructure", "projects", "india", "ocean", "global",
+}
+_BSE_TITLE_CODE = re.compile(r"\((\d{6})\)")
 # Single-word names/tickers that are ordinary English; never match on these alone.
 STOPLIST = frozenset("""india indian bank banks power global national united first new star life general gold steel energy
-industries finance capital motors eternal apollo bharat world group sun page man time select max""".split())
+industries finance capital motors eternal apollo bharat world group sun page man time select max key take
+value core care best safe next fast open real plus more""".split())
 _TICKER_TOKENS = re.compile(r"[A-Z0-9](?:[A-Z0-9&\-]*[A-Z0-9])?")
+_NEXT_CAP_WORD = re.compile(r"[ \t]+[A-Z][a-z]")
+# 3-letter symbols that collide with exchange/market/common acronyms even alongside other issuers.
+_SHORT_TICKER_SKIP = frozenset({"BSE", "NSE", "ESG", "ADD", "OIL", "IPO", "ETF", "FII", "DII", "GDP", "GST", "RBI", "CPI"})
 
 
 def _norm(text: str) -> list[str]:
@@ -18,6 +29,21 @@ def _stem(name: str) -> tuple[str, ...]:
     while len(tokens) > 1 and tokens[-1] in _SUFFIX:
         tokens.pop()
     return tuple(tokens)
+
+
+def _stem_variants(name: str) -> list[tuple[str, ...]]:
+    full = _stem(name)
+    if not full:
+        return []
+    variants = [full]
+    trimmed = list(full)
+    while len(trimmed) > 2 and trimmed[-1] in _DESCRIPTIVE_SUFFIX:
+        trimmed.pop()
+        if len(trimmed) >= 2:
+            v = tuple(trimmed)
+            if v not in variants:
+                variants.append(v)
+    return variants
 
 
 @dataclass
@@ -47,12 +73,12 @@ def build_index(listings: dict) -> MatchIndex:
         ticker = str(row.get("trading_symbol") or symbol.removeprefix("BSE:")).upper()
         if ticker.lower() not in STOPLIST:
             idx.tickers.setdefault(ticker, set()).add(isin)
-        stem = _stem(str(row.get("name") or ""))
-        if stem and not (len(stem) == 1 and (stem[0] in STOPLIST or len(stem[0]) < 3)):
-            entry = (stem, isin)
-            bucket = idx.stems.setdefault(stem[0], [])
-            if entry not in bucket:
-                bucket.append(entry)
+        for stem in _stem_variants(str(row.get("name") or "")):
+            if stem and not (len(stem) == 1 and (stem[0] in STOPLIST or len(stem[0]) < 3)):
+                entry = (stem, isin)
+                bucket = idx.stems.setdefault(stem[0], [])
+                if entry not in bucket:
+                    bucket.append(entry)
     return idx
 
 
@@ -67,11 +93,32 @@ def match(index: MatchIndex, title: str, extra: dict) -> list[tuple[str, str]]:
     spans = [s for s in spans if not any(o[2] != s[2] and o[0] <= s[0] and s[1] <= o[1] and (o[1] - o[0]) > (s[1] - s[0])
                                          for o in spans)]
     found = {s[2] for s in spans}
-    for ticker in _TICKER_TOKENS.findall(title):
-        for isin in index.tickers.get(ticker, ()):
+    short_hits = []
+    for m in _TICKER_TOKENS.finditer(title):
+        ticker = m.group(0)
+        isins = index.tickers.get(ticker, ())
+        for isin in isins:
             if len(ticker) >= 4 or isin in found:
                 found.add(isin)
+        if len(ticker) == 3 and len(isins) == 1 and ticker not in _SHORT_TICKER_SKIP:
+            short_hits.append((m, next(iter(isins))))
     code = (extra or {}).get("scrip_code")
     if code is not None and str(code) in index.bse:
         found.add(index.bse[str(code)])
+    else:
+        for m in _BSE_TITLE_CODE.findall(title):
+            if m in index.bse:
+                found.add(index.bse[m])
+    # Allow an unambiguous 3-letter ticker (e.g. TCS, HAL, M&M, PNB) only when another issuer
+    # is already matched and it is neither inside a longer name span nor prefixing a capitalized name.
+    if found and short_hits:
+        for m, isin in short_hits:
+            if isin in found or _NEXT_CAP_WORD.match(title, m.end()):
+                continue
+            if not any(other != isin for other in found):
+                continue
+            tok_idx = len(_norm(title[:m.start()]))
+            if any(o[2] != isin and o[0] <= tok_idx < o[1] for o in spans):
+                continue
+            found.add(isin)
     return [(index.issuers[i][0], i) for i in sorted(found, key=lambda i: index.issuers[i][0])]

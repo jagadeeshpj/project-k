@@ -33,7 +33,18 @@ def test_quotas_respect_totals():
     for w in ("pre_market", "market", "after_market", "overnight", "weekend_holiday"):
         q = quotas(s, w)
         assert sum(v["pool"] for v in q.values()) <= 200 and sum(v["ai"] for v in q.values()) <= 20
-        assert all(q[h][k] >= 1 for h in HORIZONS for k in ("pool", "detail", "ai") if not (h == "intraday" and w == "weekend_holiday"))
+        for h in HORIZONS:
+            if w == "weekend_holiday" and s.weekend_quota[h] <= 0:
+                assert q[h] == {"pool": 0, "detail": 0, "ai": 0}
+            else:
+                assert all(q[h][k] >= 1 for k in ("pool", "detail", "ai"))
+
+
+def test_overnight_workload_runs_stage1_without_broad_fetch():
+    from backend.shortlist_config import _WORKLOAD
+    assert {"positions", "stage1", "stage3"}.issubset(_WORKLOAD["overnight"])
+    assert "stage4" not in _WORKLOAD["overnight"]
+    assert "broad_fetch" not in _WORKLOAD["overnight"]
 
 
 def test_window_ist_boundaries_and_fallback():

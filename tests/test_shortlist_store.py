@@ -97,3 +97,15 @@ def test_concurrent_publishes_get_distinct_revisions(tmp_path):
     [t.start() for t in ts]
     [t.join() for t in ts]
     assert len(revs) == 50 and len(set(revs)) == 50
+
+
+def test_published_orders_deterministically_by_rank_score_symbol():
+    c = db()
+    publish(c, [
+        {**row("ZED", rank=1), "score": 80.0},
+        {**row("ALP", rank=1), "score": 95.0},
+        {**row("BET", rank=1), "score": 95.0},
+        {**row("NON", rank=None), "score": 99.0},
+        {**row("MID", rank=2), "score": 70.0},
+    ], now=10)
+    assert [r["symbol"] for r in published(c, "swing")["rows"]] == ["ALP", "BET", "ZED", "MID", "NON"]

@@ -106,26 +106,30 @@ def cancel_pending(store, conn, now, reason, *, session_id=None, symbol=None, ex
         update(store, conn, row, "CANCELLED", now, reason=reason)
 
 
-def guard_book(store, conn, symbol, side, quantity, total, now, *, protective=False, rotation=None):
+def guard_book(store, conn, symbol, side, quantity, total, now, *, protective=False, rotation=None,
+               exempt_pending_id: str | None = None):
     if protective:
         cancel_pending(store, conn, now, "Superseded by protective execution", symbol=symbol)
         return
+    from backend.paper_execution import pending_reserved_paise, pending_sell_reserved_qty
+
     exempt = rotation["id"] if rotation else None
     if side == "BUY":
         if conn.execute("""SELECT 1 FROM paper_rotations WHERE (source_symbol=? OR replacement_symbol=?) AND id IS NOT ?
                            AND status IN ('EXIT_RESERVED','PROCEEDS_RESERVED')""", (symbol, symbol, exempt)).fetchone():
             raise ValueError("This instrument participates in an active paper rotation")
         cash = paise(conn.execute("SELECT value FROM settings WHERE key='cash'").fetchone()[0])
-        if total > cash - cash_reserved(conn, exempt):
-            raise ValueError("Paper cash is reserved for an authorized rotation")
+        if total > cash - cash_reserved(conn, exempt) - pending_reserved_paise(conn, except_id=exempt_pending_id):
+            raise ValueError("Paper cash is reserved for an authorized rotation or pending BUY order")
         if rotation:  # the rotation's capital sleeve is its strategy horizon; its own reservation is exempt
             strategy_book.guard(conn, rotation["capital_sleeve"], total, except_rotation=exempt)
     elif side == "SELL":
         held = conn.execute("SELECT quantity FROM positions WHERE symbol=?", (symbol,)).fetchone()
         reserved = conn.execute("""SELECT COALESCE(SUM(quantity),0) FROM paper_rotations
             WHERE source_symbol=? AND status='EXIT_RESERVED' AND id IS NOT ?""", (symbol, exempt)).fetchone()[0]
+        reserved += pending_sell_reserved_qty(conn, symbol, except_id=exempt_pending_id)
         if held and quantity > held[0] - reserved:
-            raise ValueError("Shares are reserved for an authorized paper rotation")
+            raise ValueError("Shares are reserved for an authorized paper rotation or pending SELL order")
 
 
 def authorized(conn, rotation, now):
@@ -276,9 +280,6 @@ def specialists_approved(reports):
 
 
 def approval(conn, identifier, rotation, now, issuer=None):
-    # Import locally because the engine also calls this service.
-    from backend.engine import ROLES
-
     row = conn.execute("""SELECT o.*,d.id AS decision_id,d.reports,t.state AS task_state,t.lease_until
         FROM opportunity_records o JOIN research_decisions x ON x.candidate=o.id JOIN decisions d ON d.id=x.decision_id
         JOIN research_tasks t ON t.id=o.id WHERE o.id=? AND d.action='BUY'""", (identifier,)).fetchone()

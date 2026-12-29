@@ -7,7 +7,8 @@ from collections import deque
 from concurrent.futures import Future
 from contextlib import nullcontext
 import ctypes
-from datetime import UTC, date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from email.utils import parsedate_to_datetime
 from functools import partial
 import gzip
@@ -20,7 +21,7 @@ import os
 import re
 from threading import RLock
 from random import uniform
-from time import monotonic, time
+from time import monotonic, perf_counter_ns, time
 from urllib.parse import quote, urlsplit
 from uuid import uuid4
 
@@ -34,6 +35,8 @@ from websockets.asyncio.client import connect
 from backend.core import utcnow
 from backend.upstox_secret import WindowsTokenStore
 from backend.upstox_wire import FeedResponse
+
+_FEED_FROM_STRING = FeedResponse.FromString
 
 API = "https://api.upstox.com"
 ASSET_ROOT = "https://assets.upstox.com/market-quote/instruments/exchange/"
@@ -49,10 +52,113 @@ CHART_PERIODS = {"5D": (12, None), "1M": (31, "1d"), "3M": (92, "1d"), "6M": (18
 EQUITY_SERIES = {"NSE": {"EQ", "BE", "BZ", "SM", "ST"},
                  "BSE": {"EQ", "A", "B", "X", "XT", "T", "M", "MT", "MS", "Z", "ZP", "P", "TS"}}
 REGULAR_SERIES = {"NSE": {"EQ"}, "BSE": {"EQ", "A", "B", "X"}}
+DEFAULT_TICK_SIZE = 0.05
+DEFAULT_TICK_PAISE = 5
+_MAX_TICK_PAISE = 10_000  # ₹100.00 upper sanity bound for cash-equity ticks
+
+
+def _tick_to_paise(tick_size: float | int | Decimal = DEFAULT_TICK_SIZE) -> int:
+    """Convert a rupee tick size (e.g. 0.05, 0.01, 0.10, 1.0) to exact integer paise."""
+    if isinstance(tick_size, bool):
+        raise ValueError("tick_size must be a positive number")
+    try:
+        dec = Decimal(str(tick_size))
+    except (InvalidOperation, ValueError, TypeError):
+        raise ValueError(f"Invalid tick_size: {tick_size!r}") from None
+    if not dec.is_finite() or dec <= 0:
+        raise ValueError(f"tick_size must be positive and finite, got {tick_size!r}")
+    paise_dec = dec * 100
+    if paise_dec != paise_dec.to_integral_value():
+        raise ValueError(f"tick_size must align to whole paise, got {tick_size!r}")
+    paise_val = int(paise_dec)
+    if paise_val <= 0:
+        raise ValueError(f"tick_size must be at least 0.01, got {tick_size!r}")
+    return paise_val
+
+
+def _format_paise(price_paise: int) -> str:
+    return f"{price_paise // 100}.{price_paise % 100:02d}"
+
+
+def normalize_tick_size(raw) -> tuple[float, bool]:
+    """Normalize an instrument master tick_size value to rupees.
+
+    Upstox BOD JSON masters encode tick_size in paise (e.g. 5.0 for ₹0.05, 1.0 for ₹0.01),
+    while pre-normalized rows may pass rupees directly (e.g. 0.05, 0.01).
+    Returns ``(tick_size_rupees, tick_size_defaulted)``.
+    """
+    if raw is None or isinstance(raw, bool):
+        return DEFAULT_TICK_SIZE, True
+    try:
+        dec = Decimal(str(raw).strip()) if isinstance(raw, str) else Decimal(str(raw))
+    except (InvalidOperation, ValueError, TypeError):
+        return DEFAULT_TICK_SIZE, True
+    if not dec.is_finite() or dec <= 0:
+        return DEFAULT_TICK_SIZE, True
+    if dec < 1:
+        paise_dec = dec * 100
+        if paise_dec != paise_dec.to_integral_value():
+            return DEFAULT_TICK_SIZE, True
+        tick_paise = int(paise_dec)
+    else:
+        if dec != dec.to_integral_value():
+            return DEFAULT_TICK_SIZE, True
+        tick_paise = int(dec)
+    if not (1 <= tick_paise <= _MAX_TICK_PAISE):
+        return DEFAULT_TICK_SIZE, True
+    return float(Decimal(tick_paise) / Decimal(100)), False
+
+
+def validate_price_tick(price_paise: int, tick_size: float = DEFAULT_TICK_SIZE) -> tuple[bool, str | None]:
+    """Validate that an integer-paise price is a positive multiple of ``tick_size`` (rupees)."""
+    if isinstance(price_paise, bool) or not isinstance(price_paise, int):
+        return False, "Price must be an integer amount in paise"
+    if price_paise <= 0:
+        return False, "Price must be positive"
+    try:
+        tick_paise = _tick_to_paise(tick_size)
+    except ValueError as exc:
+        return False, str(exc)
+    rem = price_paise % tick_paise
+    if rem != 0:
+        down = price_paise - rem
+        up = down + tick_paise
+        return (
+            False,
+            f"Price ₹{_format_paise(price_paise)} is not a multiple of tick size "
+            f"₹{_format_paise(tick_paise)} (nearest valid: ₹{_format_paise(down)} or ₹{_format_paise(up)})",
+        )
+    return True, None
+
+
+def round_to_tick(price_paise: int, tick_size: float = DEFAULT_TICK_SIZE, direction: str = "nearest") -> int:
+    """Round an integer-paise price to the tick grid using pure integer arithmetic.
+
+    ``direction``: ``"down"`` (floor, e.g. long stop), ``"up"`` (ceil, e.g. target),
+    or ``"nearest"`` (half-up). Always returns ``int`` paise.
+    """
+    if isinstance(price_paise, bool) or not isinstance(price_paise, int):
+        raise ValueError("price_paise must be an integer")
+    if price_paise < 0:
+        raise ValueError("price_paise must be non-negative")
+    tick_paise = _tick_to_paise(tick_size)
+    if direction not in ("down", "up", "nearest"):
+        raise ValueError(f"Unsupported rounding direction: {direction!r}")
+    rem = price_paise % tick_paise
+    if rem == 0:
+        return price_paise
+    if direction == "down":
+        return price_paise - rem
+    if direction == "up":
+        return price_paise + (tick_paise - rem)
+    return price_paise + (tick_paise - rem) if rem * 2 >= tick_paise else price_paise - rem
+
+
 READ_LIMITS = ((1, 50, 40), (60, 500, 400), (1800, 2000, 1600))
 # Published free Standard limits. Local configuration may only reduce these ceilings.
 FULL_QUOTES_PATH = "/v3/market-quote/quotes"
 QUOTE_BATCH_LIMIT = 500
+SCANNER_RATE_LIMIT_COOLDOWN_SECONDS = 60
 LTPC_ONLY_LIMIT = 5_000
 LTPC_MIXED_LIMIT = 2_000
 FULL_MIXED_LIMIT = 1_500
@@ -229,8 +335,9 @@ def request_bytes(url, params=None, token=None, limit=16_000_000, *, transport=N
 
 
 class UpstoxMarket:
-    def __init__(self, token_store=None, fetch=request_bytes, socket=connect):
+    def __init__(self, token_store=None, fetch=request_bytes, socket=connect, *, scanner_rate_limit_cooldown_s: float | None = None):
         self.secrets = token_store or WindowsTokenStore()
+        self._scanner_cooldown_s = scanner_rate_limit_cooldown_s
         self.transport = (httpx2.Client(timeout=8, follow_redirects=False, trust_env=False,
                                         limits=httpx2.Limits(max_connections=16, max_keepalive_connections=8))
                           if fetch is request_bytes else None)
@@ -242,6 +349,9 @@ class UpstoxMarket:
         self.enabled = False
         self.connection = "DISCONNECTED"
         self.quotes = {}
+        self.rest_quotes = {}
+        self._segment_cache = {}
+        self.last_frame_ns = 0
         self.segments = {}
         self.tick_count = 0
         self.subscription_count = 0
@@ -275,21 +385,25 @@ class UpstoxMarket:
         self.catalog_days = {}
         self.subscription_updates = asyncio.Event()
         self.limited_until = 0
+        self.scan_backoff_until = 0
         self.rate_limit_count = 0
         self.read_requests = deque()
         self.cash_calendar = None
         self.algo = None  # optional read-only second data route, attached lazily by the data layer
+        self.store = None  # optional Store for best-effort completed 5m/1d bar persistence
         self.next_calendar_refresh = 0
         self.tick_listeners = []
+        self.raw_tick_listeners = []
 
     def reserve_read(self, priority=False):
         now = monotonic()
         with self.lock:
             while self.read_requests and self.read_requests[0] <= now - READ_LIMITS[-1][0]:
                 self.read_requests.popleft()
-            remote = self.limited_until - time()
-            if remote > 0:
-                raise MarketError("Upstox rate-limit cooldown is active", 429, math.ceil(remote))
+            if not priority:
+                remote = max(self.limited_until, self.scan_backoff_until) - time()
+                if remote > 0:
+                    raise MarketError("Upstox rate-limit cooldown is active", 429, math.ceil(remote))
             cooldown = 0
             for window, maximum, ordinary in READ_LIMITS:
                 limit = maximum if priority else ordinary
@@ -308,11 +422,17 @@ class UpstoxMarket:
         claims = self.token_metadata() if not settings.created or not settings.expires else {}
         expires_at = claims.get("exp") if not settings.expires else None
         seconds = max(0, int(expires_at - time())) if expires_at else None
+        soon_seconds = 2 * 3600 if settings.auth_type == "oauth" else 7 * 86400
         token_status = ("EXPIRED" if seconds == 0 or remaining is not None and remaining < 0 else
-                        "EXPIRING_SOON" if (seconds is not None and seconds <= 7 * 86400 or remaining is not None and remaining <= 7) else
+                        "EXPIRING_SOON" if (seconds is not None and seconds <= soon_seconds or remaining is not None and remaining <= 7) else
                         "VALID" if seconds is not None or remaining is not None else "UNKNOWN")
         with self.lock:
             latency = sorted(self.api_latency_samples)
+            catalog_by_exchange = {}
+            for row in self.catalog.values():
+                segment = row.get("segment") if isinstance(row, dict) else None
+                exchange = segment.split("_", 1)[0] if isinstance(segment, str) and segment else "UNKNOWN"
+                catalog_by_exchange[exchange] = catalog_by_exchange.get(exchange, 0) + 1
             return {
                 **settings.model_dump(mode="json"),
                 "credential_saved": self.secrets.path.is_file(),
@@ -325,12 +445,16 @@ class UpstoxMarket:
                 "subscriptions": self.subscription_count,
                 "full_depth_subscriptions": self.full_depth_count, "invalid_frames": self.invalid_frames,
                 "reconnect_count": self.reconnect_count, "last_rest_quote_at": self.last_rest_quote_at,
-                "catalog_size": len(self.catalog), "rate_limit_count": self.rate_limit_count,
+                "catalog_size": len(self.catalog),
+                "catalog_exchanges": sorted(self.catalog_days),
+                "catalog_by_exchange": dict(sorted(catalog_by_exchange.items())),
+                "rate_limit_count": self.rate_limit_count,
                 "effective_parallel_batches": effective_parallel_batches(settings),
                 "resource_bounds": resource_bounds(),
                 "read_budget": [{"window_seconds": window, "used": sum(stamp > monotonic() - window for stamp in self.read_requests),
                                  "limit": maximum, "ordinary_limit": ordinary} for window, maximum, ordinary in READ_LIMITS],
-                "retry_after_seconds": max(0, round(self.limited_until - time())),
+                "retry_after_seconds": max(0, round(max(self.limited_until, self.scan_backoff_until) - time())),
+                "scan_backoff_seconds": max(0, round(self.scan_backoff_until - time())),
                 "api_latency_ms": self.api_latency_ms,
                 "api_p50_ms": latency[(len(latency) * 50 - 1) // 100] if latency else None,
                 "api_p95_ms": latency[(len(latency) * 95 - 1) // 100] if latency else None,
@@ -383,9 +507,11 @@ class UpstoxMarket:
         try:
             content = self.fetch(API + path, params, token)
             payload = json.loads(content)
-            if isinstance(payload, dict) and any(isinstance(item, dict) and item.get("errorCode") == "UDAPI10005"
-                                                for item in (payload.get("errors") or [])):
-                raise MarketError("Upstox rate limit reached", 429)
+            if isinstance(payload, dict) and any(
+                isinstance(item, dict) and str(item.get("errorCode") or "").strip().upper() == "UDAPI10005"
+                for item in (payload.get("errors") or [])
+            ):
+                raise MarketError("Upstox rate limit reached (UDAPI10005)", 429)
             if not isinstance(payload, dict) or payload.get("status") != "success" or "data" not in payload:
                 raise MarketError("Unexpected Upstox response", 502)
             if "/market-quote/" in path and payload["data"]:
@@ -397,11 +523,21 @@ class UpstoxMarket:
             self.record(path, error)
             raise error from None
         except MarketError as error:
-            if error.status == 429:
+            if error.status == 429 or "UDAPI10005" in str(error).upper():
                 with self.lock:
                     self.rate_limit_count += 1
                     delay = error.retry_after or min(300, 5 * 2 ** min(self.rate_limit_count, 6))
-                    self.limited_until = max(self.limited_until, time() + max(1, delay))
+                    now_ts = time()
+                    self.limited_until = max(self.limited_until, now_ts + max(1, delay))
+                    cooldown_s = (
+                        SCANNER_RATE_LIMIT_COOLDOWN_SECONDS
+                        if self._scanner_cooldown_s is None
+                        else self._scanner_cooldown_s
+                    )
+                    self.scan_backoff_until = max(
+                        self.scan_backoff_until,
+                        now_ts + max(cooldown_s, delay),
+                    )
             self.record(path, error)
             raise
         finally:
@@ -507,7 +643,13 @@ class UpstoxMarket:
                         and identity(row) not in suspended_keys
                         and str(row.get("security_status", row.get("status", ""))).upper() not in {"SUSPENDED", "DELISTED", "INACTIVE"}):
                     local = symbol if exchange == "NSE" else "BSE:" + symbol
-                    normalized = {**row, "autonomous_eligible": series in REGULAR_SERIES[exchange] and row.get("lot_size", 1) == 1}
+                    tick_size, tick_size_defaulted = normalize_tick_size(row.get("tick_size"))
+                    normalized = {
+                        **row,
+                        "tick_size": tick_size,
+                        "tick_size_defaulted": tick_size_defaulted,
+                        "autonomous_eligible": series in REGULAR_SERIES[exchange] and row.get("lot_size", 1) == 1,
+                    }
                     older = seen_keys.get(key)
                     if older and candidates[older]["autonomous_eligible"]:
                         continue
@@ -541,8 +683,10 @@ class UpstoxMarket:
         for symbol in focused:
             reasons.setdefault(symbol, "Selected workstation instrument")
         reasons.update({symbol: reason for symbol, reason in discoveries.items() if symbol not in reasons})
-        critical = [symbol for symbol in priority if symbol in candidates and discoveries.get(symbol) in
-                    {"Open paper position", "Current opportunity review"}]
+        protected_set = set(protected)
+        critical = [symbol for symbol in priority if symbol in candidates and (
+            symbol in protected_set or discoveries.get(symbol) in {"Open paper position", "Current opportunity review"}
+        )]
         limit, _ = effective_stream_limits(settings)
         scout_capacity = max(1, limit // 4) if settings.rotate_subscriptions and exploration else 0
         ranked = list(dict.fromkeys([*critical, *priority]))
@@ -754,47 +898,103 @@ class UpstoxMarket:
                 self.full_depth_count = sum(mode == "full" for mode in next_modes.values())
 
     def accept_frame(self, frame, reverse):
-        message = FeedResponse.FromString(frame)
+        t_frame = perf_counter_ns()
+        message = _FEED_FROM_STRING(frame)
         received = time()
         emitted = []
+        raw_emitted = []
+        isfinite = math.isfinite
+        seg_cache = self._segment_cache
+        max_ts = received + 5
         with self.lock:
             self.last_frame_at = received
             for segment, status in message.market_info.segment_status.items():
                 self.segments[segment] = MARKET_STATUS.get(status, "UNKNOWN")
+            provider_raw = message.current_ts / 1000
+            provider_at = provider_raw if 0 < provider_raw <= max_ts else None
+            quotes = self.quotes
+            has_listeners = bool(self.tick_listeners)
+            has_raw = bool(self.raw_tick_listeners)
+            recv_wall_ns = int(received * 1_000_000_000) if has_raw else 0
+            recv_mono_ns = t_frame if has_raw else 0
             for key, tick in message.feeds.items():
                 symbol = reverse.get(key)
-                full = tick.full_feed.market if tick.HasField("full_feed") and tick.full_feed.HasField("market") else None
+                if not symbol:
+                    continue
+                if tick.HasField("full_feed"):
+                    ff = tick.full_feed
+                    full = ff.market if ff.HasField("market") else None
+                else:
+                    full = None
                 data = full.ltpc if full is not None else tick.ltpc
-                if not symbol or not math.isfinite(data.ltp) or data.ltp <= 0:
+                ltp = data.ltp
+                if has_raw:
+                    seg = seg_cache.get(key)
+                    if seg is None:
+                        seg = key.partition("|")[0]
+                        seg_cache[key] = seg
+                    raw_levels = full.market_level.levels if full is not None else ()
+                    raw_depth = (tuple((lv.bid_p, lv.bid_q, lv.ask_p, lv.ask_q) for lv in raw_levels[:5])
+                                 if raw_levels else ())
+                    raw_vol = full.volume if full is not None else None
+                if not isfinite(ltp) or ltp <= 0:
+                    if has_raw:
+                        raw_emitted.append((key, symbol, seg, ltp, data.cp, data.ltt, raw_vol, raw_depth,
+                                            recv_wall_ns, recv_mono_ns, "R1_INVALID_PRICE"))
                     continue
                 last_trade = data.ltt / 1000
-                if not 0 < last_trade <= received + 5:
+                if not 0 < last_trade <= max_ts:
+                    if has_raw:
+                        raw_emitted.append((key, symbol, seg, ltp, data.cp, data.ltt, raw_vol, raw_depth,
+                                            recv_wall_ns, recv_mono_ns, "R8_BAD_TIMESTAMP"))
                     continue
-                old = self.quotes.get(symbol)
-                provider_at = message.current_ts / 1000 if 0 < message.current_ts / 1000 <= received + 5 else None
-                if old and (last_trade < old["trade_time"] or last_trade == old["trade_time"] and provider_at is not None
-                            and old.get("provider_at") is not None and provider_at < old["provider_at"]):
-                    self.out_of_order += 1
-                    continue
-                change = (data.ltp / data.cp - 1) * 100 if math.isfinite(data.cp) and data.cp > 0 else None
-                depth = tuple((level.bid_p, level.bid_q, level.ask_p, level.ask_q) for level in full.market_level.levels[:5]
-                              if math.isfinite(level.bid_p) and math.isfinite(level.ask_p)) if full is not None else ()
-                volume = full.volume if full is not None else None
-                if old and (last_trade, data.ltp, change, depth, volume) == (old["trade_time"], old["price"], old["change_pct"],
-                                                                          old["depth"], old["volume"]):
+                old = quotes.get(symbol)
+                if old is not None:
+                    old_trade = old["trade_time"]
+                    if last_trade < old_trade or (last_trade == old_trade and provider_at is not None
+                                                  and old.get("provider_at") is not None and provider_at < old["provider_at"]):
+                        self.out_of_order += 1
+                        if has_raw:
+                            raw_emitted.append((key, symbol, seg, ltp, data.cp, data.ltt, raw_vol, raw_depth,
+                                                recv_wall_ns, recv_mono_ns, "R3_OUT_OF_ORDER"))
+                        continue
+                cp = data.cp
+                change = (ltp / cp - 1) * 100 if isfinite(cp) and cp > 0 else None
+                if full is not None:
+                    levels = full.market_level.levels
+                    depth = tuple((lv.bid_p, lv.bid_q, lv.ask_p, lv.ask_q) for lv in levels[:5]
+                                  if isfinite(lv.bid_p) and isfinite(lv.ask_p)) if levels else ()
+                    volume = full.volume
+                else:
+                    depth = ()
+                    volume = None
+                if old is not None and (last_trade == old["trade_time"] and ltp == old["price"]
+                                        and change == old["change_pct"] and depth == old["depth"] and volume == old["volume"]):
                     self.duplicates += 1
-                    old.update(received_at=received, fetched_at=received, provider_at=provider_at or old.get("provider_at"))
+                    old["received_at"] = received
+                    old["fetched_at"] = received
+                    if provider_at is not None:
+                        old["provider_at"] = provider_at
+                    if has_raw:
+                        raw_emitted.append((key, symbol, seg, ltp, cp, data.ltt, volume, raw_depth,
+                                            recv_wall_ns, recv_mono_ns, "R4_DUPLICATE"))
                     continue
-                snap = {"price": data.ltp, "change_pct": change, "volume_ratio": None,
+                seg = seg_cache.get(key)
+                if seg is None:
+                    seg = key.partition("|")[0]
+                    seg_cache[key] = seg
+                snap = {"price": ltp, "change_pct": change, "volume_ratio": None,
                         "trade_time": last_trade, "exchange_ltt": last_trade, "received_at": received,
                         "fetched_at": received, "provider_at": provider_at, "depth": depth, "volume": volume,
-                        "segment": key.split("|")[0],
-                        "instrument_key": key}
-                self.quotes[symbol] = snap
+                        "segment": seg, "instrument_key": key}
+                quotes[symbol] = snap
                 self.tick_count += 1
                 self.last_tick = received
-                if self.tick_listeners:
+                if has_listeners:
                     emitted.append((symbol, snap))
+                if has_raw:
+                    raw_emitted.append((key, symbol, seg, ltp, cp, data.ltt, volume, raw_depth,
+                                        recv_wall_ns, recv_mono_ns, None))
         if emitted:
             for listener in tuple(self.tick_listeners):
                 for symbol, snap in emitted:
@@ -802,6 +1002,187 @@ class UpstoxMarket:
                         listener(symbol, snap)
                     except Exception:  # noqa: BLE001
                         pass
+        if raw_emitted:
+            for raw_listener in tuple(self.raw_tick_listeners):
+                for item in raw_emitted:
+                    try:
+                        raw_listener(item)
+                    except Exception:  # noqa: BLE001
+                        pass
+        self.last_frame_ns = perf_counter_ns() - t_frame
+
+    def record_rest_quotes(
+        self,
+        rows: dict,
+        *,
+        now: float | None = None,
+        max_trade_age_s: float = 300.0,
+        max_fetch_age_s: float = 90.0,
+    ) -> dict[str, dict]:
+        """Validate and cache read-only REST fallback quotes for held position valuation.
+
+        Rejects non-finite/non-positive prices, missing/future/stale trade times, and stale fetch times.
+        Does NOT mutate `self.quotes` or weaken WS `LIVE` freshness checks in `quote_snapshot()`.
+        """
+        ts = time() if now is None else float(now)
+        outcomes: dict[str, dict] = {}
+        with self.lock:
+            for symbol, entry in (rows or {}).items():
+                if isinstance(entry, tuple) and len(entry) == 2:
+                    quote, reason = entry
+                else:
+                    quote, reason = entry, None
+                if not isinstance(quote, dict):
+                    outcomes[symbol] = {"stored": False, "reject_reason": reason or "missing_quote"}
+                    continue
+                price = quote.get("price")
+                trade_time = quote.get("trade_time")
+                fetched_at = quote.get("fetched_at")
+                volume = quote.get("volume")
+                try:
+                    price_f = float(price) if price is not None else float("nan")
+                    trade_f = float(trade_time) if trade_time is not None else float("nan")
+                    fetch_f = float(fetched_at) if fetched_at is not None else float("nan")
+                except (TypeError, ValueError):
+                    outcomes[symbol] = {"stored": False, "reject_reason": "invalid_numeric_fields"}
+                    continue
+                if not math.isfinite(price_f) or price_f <= 0:
+                    outcomes[symbol] = {"stored": False, "reject_reason": "invalid_price"}
+                    continue
+                if not math.isfinite(trade_f) or not (0 < trade_f <= ts + 5):
+                    outcomes[symbol] = {"stored": False, "reject_reason": "invalid_trade_time"}
+                    continue
+                if not math.isfinite(fetch_f) or not (-5 <= ts - fetch_f <= max_fetch_age_s):
+                    outcomes[symbol] = {"stored": False, "reject_reason": "stale_fetch_time"}
+                    continue
+                if volume is not None and volume == 0:
+                    outcomes[symbol] = {"stored": False, "reject_reason": "zero_volume"}
+                    continue
+                if ts - trade_f > max_trade_age_s:
+                    outcomes[symbol] = {"stored": False, "reject_reason": "stale_trade_time"}
+                    continue
+                self.rest_quotes[symbol] = {
+                    "price": price_f,
+                    "trade_time": trade_f,
+                    "fetched_at": fetch_f,
+                    "change_pct": quote.get("change_pct"),
+                    "bid": quote.get("bid"),
+                    "ask": quote.get("ask"),
+                    "bid_levels": quote.get("bid_levels"),
+                    "volume": volume,
+                    "instrument_key": quote.get("instrument_key"),
+                    "source": "REST_FALLBACK",
+                }
+                outcomes[symbol] = {"stored": True, "reject_reason": None}
+        return outcomes
+
+    def position_marks(
+        self,
+        symbols,
+        *,
+        now: float | None = None,
+        ws_stale_s: float = STALE_SECONDS,
+        rest_max_trade_age_s: float = 300.0,
+        rest_max_fetch_age_s: float = 90.0,
+    ) -> dict[str, dict]:
+        """Return validated mark metadata per held symbol: fresh WS `LIVE`, else validated `REST_FALLBACK`, else fail-closed."""
+        ts = time() if now is None else float(now)
+        out: dict[str, dict] = {}
+        with self.lock:
+            connected = self.connection == "CONNECTED"
+            for symbol in symbols:
+                ws = self.quotes.get(symbol)
+                ws_reason = None
+                if connected and isinstance(ws, dict):
+                    price = ws.get("price")
+                    trade_time = ws.get("trade_time")
+                    recv_at = ws.get("received_at")
+                    seg = ws.get("segment", "")
+                    vol = ws.get("volume")
+                    try:
+                        price_f = float(price) if price is not None else float("nan")
+                        trade_f = float(trade_time) if trade_time is not None else float("nan")
+                        recv_f = float(recv_at) if recv_at is not None else float("nan")
+                    except (TypeError, ValueError):
+                        ws_reason = "invalid_ws_quote"
+                    else:
+                        if not math.isfinite(price_f) or price_f <= 0:
+                            ws_reason = "invalid_price"
+                        elif self.segments.get(seg) != "NORMAL_OPEN":
+                            ws_reason = "market_closed"
+                        elif seg.endswith("_EQ") and vol == 0:
+                            ws_reason = "zero_volume"
+                        elif not (-5 <= ts - trade_f <= ws_stale_s and -5 <= ts - recv_f <= ws_stale_s):
+                            ws_reason = "stale_quote"
+                        else:
+                            out[symbol] = {
+                                "price": price_f,
+                                "source": "LIVE",
+                                "quote_source": "WS_LIVE",
+                                "timestamp": trade_f,
+                                "fetched_at": recv_f,
+                                "freshness_s": round(max(0.0, ts - trade_f), 2),
+                                "fallback": False,
+                                "valid": True,
+                                "reject_reason": None,
+                                "change_pct": ws.get("change_pct"),
+                            }
+                            continue
+                elif not connected:
+                    ws_reason = "ws_disconnected"
+                rq = self.rest_quotes.get(symbol)
+                rq_reason = None
+                if isinstance(rq, dict):
+                    price = rq.get("price")
+                    trade_time = rq.get("trade_time")
+                    fetched_at = rq.get("fetched_at")
+                    vol = rq.get("volume")
+                    try:
+                        price_f = float(price) if price is not None else float("nan")
+                        trade_f = float(trade_time) if trade_time is not None else float("nan")
+                        fetch_f = float(fetched_at) if fetched_at is not None else float("nan")
+                    except (TypeError, ValueError):
+                        rq_reason = "invalid_rest_quote"
+                    else:
+                        if not math.isfinite(price_f) or price_f <= 0:
+                            rq_reason = "invalid_price"
+                        elif vol is not None and vol == 0:
+                            rq_reason = "zero_volume"
+                        elif not (-5 <= ts - fetch_f <= rest_max_fetch_age_s):
+                            rq_reason = "stale_fetch_time"
+                        elif not (-5 <= ts - trade_f <= rest_max_trade_age_s):
+                            rq_reason = "stale_quote"
+                        else:
+                            out[symbol] = {
+                                "price": price_f,
+                                "source": "REST_FALLBACK",
+                                "quote_source": "REST_FALLBACK",
+                                "timestamp": trade_f,
+                                "fetched_at": fetch_f,
+                                "freshness_s": round(max(0.0, ts - trade_f), 2),
+                                "fallback": True,
+                                "valid": True,
+                                "reject_reason": None,
+                                "change_pct": rq.get("change_pct"),
+                            }
+                            continue
+                ref = rq if isinstance(rq, dict) else (ws if isinstance(ws, dict) else None)
+                ref_ts = ref.get("trade_time") if ref else None
+                ref_fetch = (ref.get("fetched_at") or ref.get("received_at")) if ref else None
+                freshness = round(max(0.0, ts - float(ref_ts)), 2) if isinstance(ref_ts, (int, float)) and math.isfinite(ref_ts) else None
+                out[symbol] = {
+                    "price": None,
+                    "source": "STALE" if (ws or rq) else "MISSING",
+                    "quote_source": "NONE",
+                    "timestamp": ref_ts,
+                    "fetched_at": ref_fetch,
+                    "freshness_s": freshness,
+                    "fallback": bool(rq and not ws),
+                    "valid": False,
+                    "reject_reason": rq_reason or ws_reason or "missing_quote",
+                    "change_pct": None,
+                }
+        return out
 
     def quote_snapshot(self, symbols=None):
         now = time()
@@ -841,7 +1222,35 @@ class UpstoxMarket:
         except ValueError:
             raise MarketError("Verified cash-equity identity is required for transaction costs", 422) from None
 
+    @staticmethod
+    def _persist_completed_bars(store, key, interval, rows, today):
+        """Best-effort idempotent INSERT OR IGNORE for completed 5m/1d bars only."""
+        if store is None or interval not in {"5m", "1d"} or not rows:
+            return 0
+        try:
+            from backend.lifecycle import day_key
+            completed = [
+                (key, interval, int(bar["time"]), day_key(bar["time"]),
+                 float(bar["open"]), float(bar["high"]), float(bar["low"]), float(bar["close"]), int(bar["volume"]))
+                for bar in rows
+                if datetime.fromtimestamp(bar["time"], IST).date() < today
+            ]
+            if not completed:
+                return 0
+            with store.connect() as conn:
+                cur = conn.executemany(
+                    """INSERT OR IGNORE INTO candle_cache_bars(
+                           instrument_key, interval, time, trade_date, open, high, low, close, volume
+                       ) VALUES (?,?,?,?,?,?,?,?,?)""",
+                    completed,
+                )
+                return max(0, cur.rowcount or 0)
+        except Exception:  # noqa: BLE001
+            return 0
+
     def candles(self, settings, symbol, interval, start=None, end=None, *, store=None):
+        if store is None:
+            store = getattr(self, "store", None)
         provider_interval = re.fullmatch(r"(minutes|hours)/([1-9][0-9]{0,2})", interval)
         if provider_interval:
             interval = provider_interval[2] + ("m" if provider_interval[1] == "minutes" else "h")
@@ -930,6 +1339,7 @@ class UpstoxMarket:
                     collected.update((bar["time"], bar) for bar in bars)
                 if until == today and intraday and self.trading_dates(key, today, today) != []:
                     live_rows = self.normalize_candles(self.get(settings, f"/v3/historical-candle/intraday/{tail}"))
+                    self._persist_completed_bars(store, key, interval, live_rows, today)
                     collected.update((bar["time"], bar) for bar in live_rows
                                      if datetime.fromtimestamp(bar["time"], IST).date() == today)
                 continue
@@ -949,6 +1359,8 @@ class UpstoxMarket:
                         conn.execute("INSERT OR REPLACE INTO historical_candle_cache VALUES(?,unixepoch(),?)",
                                      (path, json.dumps(result, separators=(",", ":"))))
                         conn.execute("DELETE FROM historical_candle_cache WHERE key IN (SELECT key FROM historical_candle_cache ORDER BY retrieved DESC,rowid DESC LIMIT -1 OFFSET 120)")
+            if store is not None and interval in {"5m", "1d"}:
+                self._persist_completed_bars(store, key, interval, result, today)
             collected.update((bar["time"], bar) for bar in result)
         if persistent:
             completed_cache.usage(store, today, hits, checked)
@@ -988,7 +1400,7 @@ class UpstoxMarket:
                 return "UPSTOX_INTRADAY", interval, bars
         if period == "1D":
             bars = self.candles(settings, symbol, interval, today - timedelta(days=21), today - timedelta(days=1), store=store)
-            if bars:
+            if bars and not interval.endswith(("d", "w", "mo")):
                 last_day = datetime.fromtimestamp(bars[-1]["time"], IST).date()
                 bars = [bar for bar in bars if datetime.fromtimestamp(bar["time"], IST).date() == last_day]
             return "HISTORICAL", interval, bars

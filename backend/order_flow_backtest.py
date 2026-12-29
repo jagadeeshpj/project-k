@@ -88,8 +88,19 @@ def _bar_flow_confluence(bars: list[dict], idx: int, vwap: float | None) -> tupl
     return "NEUTRAL", 0, round(clv * 100.0, 1)
 
 
-def _round_trip_cost_pct(price: float, *, day, product: str, slippage_bps: float) -> float:
-    notional_paise = max(100, paise(price * 10))  # reference 10-share trade
+DEFAULT_NOTIONAL_RUPEES = 2500.0  # matches PAPER_BUY_CAP = 2500
+
+
+def _round_trip_cost_pct(
+    price: float,
+    *,
+    day,
+    product: str,
+    slippage_bps: float,
+    notional_rupees: float = DEFAULT_NOTIONAL_RUPEES,
+) -> float:
+    qty = max(1, int(notional_rupees // price)) if price > 0 else 1
+    notional_paise = max(100, paise(price * qty))  # actual whole-share notional
     buy_c = equity_charges(notional_paise, day=day, product=product, side="BUY", exchange="NSE").total
     sell_c = equity_charges(notional_paise, day=day, product=product, side="SELL", exchange="NSE", dp_due=(product == "delivery")).total
     stat_pct = 100.0 * (buy_c + sell_c) / notional_paise
@@ -108,6 +119,7 @@ def _simulate_trade(
     day,
     product: str,
     slippage_bps: float,
+    notional_rupees: float = DEFAULT_NOTIONAL_RUPEES,
     max_hold_bars: int = 40,
 ) -> dict | None:
     risk = abs(entry_price - stop_price)
@@ -154,7 +166,13 @@ def _simulate_trade(
 
     gross_pct = ((exit_price - entry_price) / entry_price * 100.0) if side == "BULL" else ((entry_price - exit_price) / entry_price * 100.0)
     gross_r = ((exit_price - entry_price) / risk) if side == "BULL" else ((entry_price - exit_price) / risk)
-    cost_pct = _round_trip_cost_pct(entry_price, day=day, product=product, slippage_bps=slippage_bps)
+    cost_pct = _round_trip_cost_pct(
+        entry_price,
+        day=day,
+        product=product,
+        slippage_bps=slippage_bps,
+        notional_rupees=notional_rupees,
+    )
     net_pct = gross_pct - cost_pct
     cost_r = cost_pct / (risk / entry_price * 100.0)
     net_r = gross_r - cost_r
@@ -233,6 +251,7 @@ def run_order_flow_backtest(
     target_r: float = 1.5,
     slippage_bps: float = 5.0,
     product: Literal["intraday", "delivery"] = "intraday",
+    notional_rupees: float = DEFAULT_NOTIONAL_RUPEES,
     seed: int = 42,
 ) -> dict:
     """Run deterministic cost-aware backtest with chronological IS/OOS split & random control."""
@@ -282,7 +301,8 @@ def run_order_flow_backtest(
                 stop_px = entry_px - risk_dist if side == "BULL" else entry_px + risk_dist
                 tgt_px = entry_px + target_r * risk_dist if side == "BULL" else entry_px - target_r * risk_dist
                 tr = _simulate_trade(bars, entry_idx, side, entry_px, stop_px, tgt_px,
-                                     day=dt.date(), product=product, slippage_bps=slippage_bps)
+                                     day=dt.date(), product=product, slippage_bps=slippage_bps,
+                                     notional_rupees=notional_rupees)
                 if tr:
                     tr["symbol"] = sym
                     trades.append(tr)
@@ -293,7 +313,8 @@ def run_order_flow_backtest(
                     c_sp = c_ep - risk_dist if side == "BULL" else c_ep + risk_dist
                     c_tp = c_ep + target_r * risk_dist if side == "BULL" else c_ep - target_r * risk_dist
                     ct = _simulate_trade(bars, c_idx, side, c_ep, c_sp, c_tp,
-                                         day=dt.date(), product=product, slippage_bps=slippage_bps)
+                                         day=dt.date(), product=product, slippage_bps=slippage_bps,
+                                         notional_rupees=notional_rupees)
                     if ct:
                         controls.append(ct)
                 continue
@@ -358,7 +379,8 @@ def run_order_flow_backtest(
             tgt_px = entry_px + target_r * risk_dist if side == "BULL" else entry_px - target_r * risk_dist
             f_dt = datetime.fromtimestamp(float(bars[fill_idx]["time"]), IST)
             tr = _simulate_trade(bars, fill_idx, side, entry_px, stop_px, tgt_px,
-                                 day=f_dt.date(), product=product, slippage_bps=slippage_bps)
+                                 day=f_dt.date(), product=product, slippage_bps=slippage_bps,
+                                 notional_rupees=notional_rupees)
             if tr:
                 tr["symbol"] = sym
                 trades.append(tr)
@@ -368,7 +390,8 @@ def run_order_flow_backtest(
                 c_sp = c_ep - risk_dist if side == "BULL" else c_ep + risk_dist
                 c_tp = c_ep + target_r * risk_dist if side == "BULL" else c_ep - target_r * risk_dist
                 ct = _simulate_trade(bars, c_idx, side, c_ep, c_sp, c_tp,
-                                     day=f_dt.date(), product=product, slippage_bps=slippage_bps)
+                                     day=f_dt.date(), product=product, slippage_bps=slippage_bps,
+                                     notional_rupees=notional_rupees)
                 if ct:
                     controls.append(ct)
 
@@ -406,6 +429,7 @@ def run_order_flow_backtest(
             "target_r": target_r,
             "slippage_bps": slippage_bps,
             "product": product,
+            "cost_notional_rupees": float(notional_rupees),
         },
         "overall": overall_s,
         "in_sample": is_s,

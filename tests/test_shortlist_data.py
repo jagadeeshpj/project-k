@@ -3,7 +3,6 @@ import dataclasses
 import json
 import socket
 import sqlite3
-import time
 from datetime import date, datetime
 
 import pytest
@@ -167,8 +166,8 @@ def test_429_retries_without_duplicate_batches(tmp_path):
         ok.append(params["instrument_key"])
         return out
     keys, store = list(u.instruments), new_store(tmp_path)
-    out = run(lambda s: sd.bulk_quotes(market(flaky), SETTINGS, s, keys, priority=Priority.P3_PROMOTION, now=NOW,
-                                       max_age_s=0, store=store))
+    out = run(lambda s: sd.bulk_quotes(UpstoxMarket(fetch=flaky, token_store=fx.FixtureTokenStore(), scanner_rate_limit_cooldown_s=1),
+                                       SETTINGS, s, keys, priority=Priority.P3_PROMOTION, now=NOW, max_age_s=0, store=store))
     assert len(out) == 2000 and len(ok) == 4 and len(set(ok)) == 4
     assert len(inner.calls) == 5  # 4 batches + the single 429
 

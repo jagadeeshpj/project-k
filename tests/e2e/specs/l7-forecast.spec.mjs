@@ -35,12 +35,15 @@ try {
     const bars = route.request().url().includes("/SYNTH") && cache.short ? 100 : 700;
     route.fulfill({ json: payload(h, bars) });
   });
+  // #research-terminal redirects to #ai-research in the consolidated workspace shell.
   await page.goto(url + "/#research-terminal");
   await page.locator("#connection").filter({ hasText: "Backend stream connected" }).waitFor();
-  await page.waitForFunction(() => document.documentElement.dataset.nexusWorkspace === "research-terminal");
+  await page.waitForFunction(() => document.documentElement.dataset.nexusWorkspace === "ai-research");
+  await page.locator("#ws-ai-research .rt-legend").waitFor();
   const mount = (sym) => page.evaluate(async (s) => {
     let host = document.getElementById("l7-host");
-    if (!host) { host = document.createElement("div"); host.id = "l7-host"; document.getElementById("ws-research-terminal").append(host); }
+    // Mount as a sibling of #ws-ai-research so ai-research.js's async root.replaceChildren() cannot wipe the test host.
+    if (!host) { host = document.createElement("div"); host.id = "l7-host"; document.getElementById("ws-ai-research").after(host); }
     (await import("/assets/ws/forecast.js")).mountScenarios(host, s);
   }, sym);
 

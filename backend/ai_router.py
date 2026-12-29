@@ -5,18 +5,22 @@ from collections import defaultdict
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from json import dumps
+import logging
 from random import uniform
 from time import monotonic, time
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from backend.ai_providers import ENDPOINTS, ProviderError, config_for, local_inference
+from backend.ai_providers import ENDPOINTS, ProviderError, config_for, load_rate_limits, local_inference
 from backend.activity import SECRET, label, publish
 from backend.lifecycle import active_session, day_key, entry_cutoff, settings_of
 from backend.research_state import activity_key
 
+# Default code order preserved for contract compatibility; runtime deployments demote Gemini via RouterSettings.priority
+# (groq first, gemini behind local/compatible). Reduced cross-provider diversity is documented as a limitation.
 PRIORITY = ("gemini", "groq", "openrouter", "ollama", "openai", "anthropic", "compatible")
+log = logging.getLogger(__name__)
 FREE_CLOUD = {"gemini", "groq", "openrouter"}
 COMPLEX = {"Fundamental Research", "Critical Review"}
 AGENTS = {"Momentum", "News", "Fundamental Research", "Quantitative", "Critical Review"}
@@ -51,6 +55,20 @@ class ModelProfile(BaseModel):
         if self.tier == "free" and self.provider == "openrouter" and not self.model.endswith(":free"):
             raise ValueError("Select an explicit OpenRouter model with the :free suffix")
         return self
+
+
+DEFAULT_PROFILES: tuple[ModelProfile, ...] = (
+    ModelProfile(
+        provider="openrouter",
+        model="particle-ai/particle-1:free",
+        enabled=False,
+        tier="free",
+        complex=True,
+        json_mode=True,
+        context_tokens=8192,
+        daily_requests=50,
+    ),
+)
 
 
 class RouterSettings(BaseModel):
@@ -96,15 +114,93 @@ class Route:
     retry_ready: bool
 
 
+DEFAULT_PROVIDER_CONCURRENCY = {"gemini": 2, "groq": 2, "openrouter": 2}
+DEFAULT_PROVIDER_PACING = {"gemini": 0.25, "groq": 0.3, "openrouter": 0.4}
+
+
+def _cooldown_seconds(kind, status, count, retry_after=None, *, provider=None, model=None):
+    """Return cooldown duration in seconds for a classified provider failure."""
+    if retry_after is not None:
+        return min(86400, max(1, int(retry_after)))
+    if kind == "auth" or status in (401, 403):
+        return None  # sentinel handled as permanent block
+    if kind == "billing" or status == 402:
+        return 900
+    if kind == "rate_limit" or status == 429:
+        if provider == "groq" and model == "qwen/qwen3.8-27b":
+            return round(min(180, 10 * 2 ** min(max(count - 1, 0), 4)) + uniform(0, 2))
+        return round(min(600, 15 * 2 ** min(max(count - 1, 0), 6)) + uniform(0, 3))
+    if kind == "reasoning_truncated":
+        # Deterministic budget mismatch on this model: short probe once, then quarantine.
+        return 300 if count == 1 else 86400
+    if kind == "not_found" or status == 404:
+        return 300 if count == 1 else 86400
+    if kind == "invalid_request" or status == 400:
+        if count == 1:
+            return 120
+        if count == 2:
+            return 900
+        return 86400
+    if kind == "invalid_schema" or status == 422:
+        if count == 1:
+            return 60
+        if count == 2:
+            return 300
+        return 3600
+    if kind == "invalid_response":
+        if count == 1:
+            return 120
+        if count == 2:
+            return 600
+        return 86400
+    # transient / 5xx / network timeout
+    return round(min(300, 5 * 2 ** min(max(count - 1, 0), 6)) + uniform(0, 2))
+
+
 class AIRouter:
-    def __init__(self, providers):
+    def __init__(self, providers, *, provider_concurrency=None, pacing_seconds=None):
         self.providers = providers
         self.assignments = {}
         self.inflight = {}
-        self.provider_slots = defaultdict(lambda: asyncio.Semaphore(2))
+        self._concurrency = {**DEFAULT_PROVIDER_CONCURRENCY, **(provider_concurrency or {})}
+        self._pacing = {**DEFAULT_PROVIDER_PACING, **(pacing_seconds or {})}
+        self.provider_slots = {}
+        self._pace_locks = defaultdict(asyncio.Lock)
+        self._next_dispatch = {}
+        self._active_by_provider = defaultdict(int)
         self.local_slot = asyncio.Condition()
         self.local_model = None
         self.local_active = 0
+
+    def _slot_for(self, provider, key_count=1):
+        target = min(6, max(1, int(self._concurrency.get(provider, 2))) * max(1, int(key_count)))
+        slot = self.provider_slots.get(provider)
+        if slot is None or getattr(self, "_slot_limits", {}).get(provider) != target:
+            slot = asyncio.Semaphore(target)
+            self.provider_slots[provider] = slot
+            if not hasattr(self, "_slot_limits"):
+                self._slot_limits = {}
+            self._slot_limits[provider] = target
+        return slot
+
+    async def _pace(self, provider, model=None):
+        interval = float(self._pacing.get(provider, 0.0))
+        extra_wait = 0.0
+        if model:
+            rl = getattr(self.providers, "rate_limits", {}).get((provider, model))
+            if rl and rl.get("remaining_tokens") is not None and rl["remaining_tokens"] < 1500:
+                rst = (rl.get("reset_tokens_at") or 0.0) - time()
+                if rst > 0:
+                    extra_wait = min(5.0, rst)
+        if interval <= 0 and extra_wait <= 0:
+            return
+        async with self._pace_locks[provider]:
+            now = monotonic()
+            scheduled = max(now, self._next_dispatch.get(provider, 0.0))
+            self._next_dispatch[provider] = scheduled + max(interval, 0.0)
+            wait = max(scheduled - now, extra_wait)
+        if wait > 0:
+            await asyncio.sleep(wait)
 
     @asynccontextmanager
     async def local_gate(self, model, limit):
@@ -136,6 +232,13 @@ class AIRouter:
         preferred = config.preferences.get(agent) or preferred
         routes = []
         provider_configs = {name: config_for(store, name) for name in PRIORITY}
+        persisted_rl = load_rate_limits(store, now)
+        live_rl = getattr(self.providers, "rate_limits", {})
+        effective_rl = {**persisted_rl}
+        for key, snap in live_rl.items():
+            prev = effective_rl.get(key)
+            if prev is None or (snap.get("observed_at") or 0) >= (prev.get("observed_at") or 0):
+                effective_rl[key] = snap
         for profile in config.profiles:
             provider, model = profile.provider, profile.model
             identifier = provider + "/" + model
@@ -177,6 +280,13 @@ class AIRouter:
                 if rejections is not None:
                     rejections.append((identifier, "provider or model is in cooldown"))
                 continue
+            rl = effective_rl.get((provider, model))
+            if rl and rl.get("remaining_requests") == 0:
+                reset_at = rl.get("reset_requests_at")
+                if reset_at is None or reset_at > now:
+                    if rejections is not None:
+                        rejections.append((identifier, "provider rate-limit quota exhausted"))
+                    continue
             metrics = stats.get((provider, model), {})
             issued, latency, ratio = (metrics[key] for key in ("issued", "latency", "reliability")) if metrics else (0, None, None)
             total = sum(item["issued"] for (name, _), item in stats.items() if name == provider)
@@ -205,8 +315,9 @@ class AIRouter:
             # A verified, fast local routine model can conserve cloud quota while complex requests keep provider ordering.
             fast_local = not complex_task and profile.provider == "ollama" and route.latency is not None and latency < 1500 and ratio >= .9
             ordering = -1 if fast_local else config.priority.index(profile.provider)
+            busy = self._active_by_provider.get(profile.provider, 0) if (config.automatic and not preferred) else 0
             per_model = quality if complex_task else (profile.complex, latency, -ratio, not profile.json_mode)
-            return (tier, identifier != preferred, ordering, not route.retry_ready, *per_model,
+            return (tier, identifier != preferred, busy, ordering, not route.retry_ready, *per_model,
                     route.issued / profile.daily_requests, profile.model)
 
         return sorted(routes, key=rank)
@@ -240,27 +351,59 @@ class AIRouter:
             if not error or result == "BUDGET_BLOCKED":
                 return
             status = error.status
-            scoped = error.scope or ("provider" if status in (401, 402, 403) or status and status >= 500
-                                     or status == 429 and profile.provider == "openrouter" else "model")
+            kind = getattr(error, "kind", None)
+            if not kind:
+                if status in (401, 403):
+                    kind = "auth"
+                elif status == 402:
+                    kind = "billing"
+                elif status == 404:
+                    kind = "not_found"
+                elif status == 429:
+                    kind = "rate_limit"
+                elif status == 422:
+                    kind = "invalid_schema"
+                elif status == 400:
+                    kind = "invalid_request"
+                elif status is not None and status >= 500:
+                    kind = "transient"
+                else:
+                    kind = "unknown"
+            scoped = error.scope or ("provider" if status in (401, 402, 403)
+                                     or (status == 429 and profile.provider == "openrouter") else "model")
             model = "" if scoped == "provider" else profile.model
             prior = conn.execute("SELECT failures FROM ai_router_circuits WHERE provider=? AND model=?",
                                  (profile.provider, model)).fetchone()
             count = 1 + (prior[0] if prior else 0)
-            until = 2147483647 if status in (401, 403) else now + min(86400, error.retry_after or round(min(600, 5 * 2 ** min(count, 7)) + uniform(0, 3)))
-            if status in (400, 404, 422, 402) and not error.retry_after:
-                until = now + 900
+            cooldown = _cooldown_seconds(kind, status, count, error.retry_after, provider=profile.provider, model=profile.model)
+            until = 2147483647 if cooldown is None else now + cooldown
             conn.execute("INSERT OR REPLACE INTO ai_router_circuits VALUES(?,?,?,?,?)",
                          (profile.provider, model, count, until, str(error)))
+            if status == 429 or kind == "rate_limit":
+                day = day_key(now)
+                issued = conn.execute(
+                    "SELECT COUNT(*) FROM ai_router_attempts WHERE day=? AND provider=? AND model=?",
+                    (day, profile.provider, profile.model),
+                ).fetchone()[0]
+                if issued < profile.daily_requests:
+                    log.warning(
+                        "Upstream HTTP 429 before local daily quota exhausted: provider=%s model=%s issued=%d daily_requests=%d cooldown_s=%s",
+                        profile.provider, profile.model, issued, profile.daily_requests, cooldown,
+                    )
 
     async def complete(self, store, agent, prompt, evidence, validator, *, session_id=None, timeout=25,
                        preferred=None, work=None, diagnostic=False, exclude=None, only=None, max_tokens=400,
                        local_only=False, external=None, external_validator=None, prefer_local=False,
-                       research_id=None, local_reason=None, output_schema=None, external_output_schema=None):
+                       research_id=None, local_reason=None, output_schema=None, external_output_schema=None,
+                       expect_json=True):
         session = active_session(store) if session_id else None
         policy = None
         key = activity_key(research_id, agent)
+        scoped_key = (work, agent) if work else key
         if not diagnostic:
             self.assignments.pop(key, None)
+            if work:
+                self.assignments.pop(scoped_key, None)
         if research_id:
             from backend.research_state import configuration, research_window
             with store.connect() as conn:
@@ -299,21 +442,31 @@ class AIRouter:
             model = route.profile
             model_name = model.model.removeprefix("models/") if model.provider == "gemini" else model.model
             local = local_inference(model.provider, route.config)
-            gate = self.local_gate(f"{model.provider}/{model.model}", route.config.concurrency) if local else self.provider_slots[model.provider]
+            if not local and hasattr(self.providers, "key_count"):
+                try:
+                    kc = self.providers.key_count(store, model.provider, tier="free") if model.tier == "free" else self.providers.key_count(store, model.provider)
+                except TypeError:
+                    kc = self.providers.key_count(store, model.provider)
+            else:
+                kc = 1
+            gate = self.local_gate(f"{model.provider}/{model.model}", route.config.concurrency) if local else self._slot_for(model.provider, key_count=kc)
             before = monotonic()
             request = None
             queue_ms = None
             projected = external is not None and not local
-            allowance = window / 2 if index + 1 < len(routes) and attempted + 1 < limit else window
+            allowance = min(window, max(window / 2, min(max(1.0, window - 3.0), 14.0))) if index + 1 < len(routes) and attempted + 1 < limit else window
+            self._active_by_provider[model.provider] += 1
             try:
                 async with asyncio.timeout(min(route.config.timeout, max(1, allowance))), gate:
                     queue_ms = round((monotonic() - before) * 1000)
+                    if not local:
+                        await self._pace(model.provider, model_name)
                     request = self.begin(store, route, agent, work)
                     if request is None:
                         continue
                     attempted += 1
                     if not diagnostic:
-                        self.inflight[key] = {"provider": model.provider, "model": label(model.model), "started": time()}
+                        self.inflight[scoped_key] = {"provider": model.provider, "model": label(model.model), "started": time()}
                     if last_route and (session_id or research_id):
                         with store.connect() as conn:
                             publish(conn, "PROVIDER_SWITCHED", "providers", 1,
@@ -326,15 +479,23 @@ class AIRouter:
                         scope["work"] = work
                     provider_started = monotonic()
                     raw = await self.providers.complete(store, model.provider, prompt, body, max_tokens, model_name,
-                                                        agent=agent, model_config=route.config, json_mode=model.json_mode,
+                                                        agent=agent, model_config=route.config, json_mode=(model.json_mode and expect_json),
                                                         output_schema=external_output_schema if projected else output_schema, **scope)
                     try:
                         parse_started = monotonic()
                         check = external_validator if projected and external_validator else validator
                         result = check(raw)
                         parse_ms = round((monotonic() - parse_started) * 1000)
-                    except (ValidationError, ValueError, ProviderError):
-                        raise ProviderError("Model output failed the required evidence or JSON schema", 422) from None
+                    except (ValidationError, ValueError, ProviderError) as val_err:
+                        detail = type(val_err).__name__
+                        if isinstance(val_err, ValidationError):
+                            locs = [f"{'.'.join(str(p) for p in e.get('loc', ()))}:{e.get('type', '')}" for e in val_err.errors(include_url=False)[:4]]
+                            detail += "(" + ", ".join(locs) + ")"
+                        elif isinstance(val_err, ProviderError):
+                            detail += "(" + str(val_err)[:120] + ")"
+                        log.warning("AI output schema rejected: agent=%s provider=%s model=%s err=%s", agent, model.provider, model.model, detail)
+                        raise ProviderError("Model output failed the required evidence or JSON schema", 422,
+                                            scope="model", kind="invalid_schema") from None
             except (ProviderError, TimeoutError) as error:
                 retry_ms += round((monotonic() - before) * 1000)
                 last_problem = error if isinstance(error, ProviderError) else ProviderError(
@@ -355,8 +516,9 @@ class AIRouter:
                         conn.execute("UPDATE ai_router_attempts SET status='INTERRUPTED' WHERE id=?", (request,))
                 raise
             finally:
+                self._active_by_provider[model.provider] = max(0, self._active_by_provider[model.provider] - 1)
                 if not diagnostic:
-                    self.inflight.pop(key, None)
+                    self.inflight.pop(scoped_key, None)
             elapsed = round((monotonic() - before) * 1000)
             reason = "Switched after: " + str(last_problem) if last_problem else "Highest-ranked eligible model"
             self.finish(store, request, model, "VALID", elapsed, reason=reason)
@@ -364,10 +526,13 @@ class AIRouter:
                          "reason": reason, "profile": model.tier, "queue_ms": queue_ms, "parse_ms": parse_ms,
                          "provider_roundtrip_ms": round((parse_started - provider_started) * 1000), "retry_ms": retry_ms}
             if not diagnostic:
+                self.assignments[scoped_key] = selection
                 self.assignments[key] = selection
             return result, selection
         if not diagnostic:
-            self.assignments.pop(key, None)
+            self.assignments.pop(scoped_key, None)
+            if not work:
+                self.assignments.pop(key, None)
         if session_id:
             with store.connect() as conn:
                 publish(conn, "AI_UNAVAILABLE", "providers", 2, "An analyst had no eligible provider. Entry approval stayed incomplete.",
@@ -401,4 +566,5 @@ class AIRouter:
             readiness.append("Restricted specialist reviews require an enabled, complex-capable local model through Ollama or a loopback-compatible endpoint.")
         return {"settings": config, "history": history, "circuits": cooldown, "usage": usage, "readiness": readiness,
                 "health": dict(self.providers.health), "assignments": dict(self.assignments),
+                "rate_limits": {f"{p}/{m}": v for (p, m), v in getattr(self.providers, "rate_limits", {}).items()},
                 "providers": {name: self.providers.usage(store, name) for name in ENDPOINTS}}

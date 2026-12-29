@@ -1,5 +1,6 @@
 """Research authorization and storage, independent of the paper ledger."""
 
+import os
 from decimal import Decimal
 from time import time
 from typing import Literal
@@ -50,11 +51,13 @@ CREATE TABLE IF NOT EXISTS historical_features (
 CREATE INDEX IF NOT EXISTS historical_features_age ON historical_features(calculated_at);
 """
 
-# Keep one screening slot and one focused slot in the same durable scheduler.
+# Keep one screening slot and up to MAX_CONCURRENT_INDIVIDUAL focused stock slots in the same durable scheduler.
+MAX_CONCURRENT_INDIVIDUAL = max(1, min(4, int(os.environ.get("NEXUS_MAX_CONCURRENT_RESEARCH", "3"))))
 JOB_SCHEMA = """
 DROP INDEX IF EXISTS one_research_run;
+DROP INDEX IF EXISTS one_running_research_per_lane;
 CREATE INDEX IF NOT EXISTS research_jobs_state ON research_runs(state,created);
-CREATE UNIQUE INDEX IF NOT EXISTS one_running_research_per_lane ON research_runs((settings->>'mode'='individual')) WHERE state='RUNNING';
+CREATE UNIQUE INDEX IF NOT EXISTS one_running_screening_research ON research_runs((1)) WHERE state='RUNNING' AND (settings->>'mode'!='individual');
 """
 JOB_LIMIT = 12
 OPEN_JOBS = ('QUEUED', 'RUNNING', 'PAUSED')
@@ -65,7 +68,7 @@ class ResearchSettings(BaseModel):
     mode: Literal["auto", "live", "after_market", "weekend_holiday", "pre_market", "long_term", "individual", "historical_screen"] = "auto"
     minutes: int = Field(120, ge=5, le=720)
     symbols: list[str] = Field(default_factory=list, max_length=50)
-    ai_calls: int = Field(30, ge=0, le=500)
+    ai_calls: int = Field(30, ge=0, le=2000)
     ai_paid_usd: Decimal = Field(Decimal("0"), ge=0, le=50, decimal_places=4)
     ai_daily_usd: Decimal = Field(Decimal("0"), ge=0, le=100, decimal_places=4)
     ai_monthly_usd: Decimal = Field(Decimal("0"), ge=0, le=500, decimal_places=4)
@@ -102,12 +105,20 @@ def current_research(conn):
 def promote(conn, now):
     for row in conn.execute("SELECT id FROM research_runs WHERE state IN ('QUEUED','RUNNING','PAUSED') AND expires<=?", (now,)).fetchall():
         finish(conn, row["id"], "EXPIRED", now, "Research duration ended. Completed findings were retained.")
-    for focused in (True, False):
-        if conn.execute("SELECT 1 FROM research_runs WHERE state='RUNNING' AND (settings->>'mode'='individual')=?", (focused,)).fetchone():
+    for focused, limit in ((True, MAX_CONCURRENT_INDIVIDUAL), (False, 1)):
+        running = conn.execute(
+            "SELECT COUNT(*) FROM research_runs WHERE state='RUNNING' AND (settings->>'mode'='individual')=?",
+            (focused,),
+        ).fetchone()[0]
+        slots = limit - running
+        if slots <= 0:
             continue
-        row = conn.execute("""SELECT id FROM research_runs WHERE state='QUEUED' AND (settings->>'mode'='individual')=?
-                            ORDER BY created,rowid LIMIT 1""", (focused,)).fetchone()
-        if row:
+        rows = conn.execute(
+            """SELECT id FROM research_runs WHERE state='QUEUED' AND (settings->>'mode'='individual')=?
+               ORDER BY created,rowid LIMIT ?""",
+            (focused, slots),
+        ).fetchall()
+        for row in rows:
             conn.execute("UPDATE research_runs SET state='RUNNING' WHERE id=? AND state='QUEUED'", (row["id"],))
             event(conn, row["id"], "RESEARCH_STARTED", "Independent market research started.", 1)
 

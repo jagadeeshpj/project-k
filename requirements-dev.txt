@@ -1,0 +1,2 @@
+# Development / linting tools (not required at runtime)
+ruff>=0.11.0

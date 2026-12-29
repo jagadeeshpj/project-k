@@ -13,7 +13,6 @@ from statistics import fmean, median
 from time import monotonic, time
 from types import SimpleNamespace
 from typing import Literal
-from urllib.parse import quote
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -21,14 +20,14 @@ from fastapi.concurrency import run_in_threadpool
 
 from backend.activity import label, redacted
 from backend.ai_router import settings_for as router_settings
-from backend.engine import (EVIDENCE_LABELS, REQUIRED_EVIDENCE, ROLES, VOTES, engine_config, evidence_snapshot, evidence_sources, gate_check,
+from backend.engine import (EVIDENCE_LABELS, REQUIRED_EVIDENCE, ROLES, VOTES, Review, apply_news_policy, engine_config, evidence_snapshot, evidence_sources, gate_check,
                             gate_record, seal, sealed_votes)
 from backend.intelligence import public_url
 from backend.investment import financial_evidence
 from backend.lifecycle import IST, active_session, cached
 from backend.market_intelligence import collect, historical_rating, rank_history
 from backend.research_pressure import ResearchPressure
-from backend.research_state import (JOB_LIMIT, ResearchSettings, activity_key, begin, configuration, control, current_research,
+from backend.research_state import (JOB_LIMIT, MAX_CONCURRENT_INDIVIDUAL, ResearchSettings, activity_key, begin, configuration, control, current_research,
                                     event, finish, promote, research_window)
 from backend import candle_cache
 from backend.upstox import FULL_QUOTES_PATH, QUOTE_BATCH_LIMIT, MarketError, load_settings
@@ -900,7 +899,12 @@ class ResearchService:
                 if role == "Critical Review":
                     visible = getattr(self.engine, "visible", {}).pop(activity_key(identifier, role), None)
                     if result:  # what the investor gate needs travels inside the sealed report
-                        report.update(flag_reviews=result.model_dump().get("flag_reviews", []), visible=sorted(visible or ()))
+                        report.update(
+                            flag_reviews=result.model_dump().get("flag_reviews", []),
+                            visible=sorted(visible or ()),
+                            objections_checked=list(getattr(result, "objections_checked", ()) or ()),
+                            unresolved_risks=list(getattr(result, "unresolved_risks", ()) or ()),
+                        )
                 return report
 
             async def review(role):
@@ -923,6 +927,22 @@ class ResearchService:
                 reports = [await review(role) for role in selected]
             else:
                 reports = await asyncio.gather(*(review(role) for role in selected))
+            # Apply news policy consistently with Engine.evaluate_candidate before verifying sealed votes.
+            news_idx = next((idx for idx, r in enumerate(reports) if r.get("agent") == "News" and r.get("state") == "APPROVE" and not r.get("cached")), None)
+            if news_idx is not None:
+                nr = reports[news_idx]
+                news_review = Review(
+                    decision="APPROVE",
+                    evidence=nr.get("evidence") or ["news"],
+                    rationale=nr.get("rationale") or "ok",
+                    limitations=nr.get("limitations") or "none",
+                    objections=nr.get("objections") or [],
+                )
+                adjusted, downgraded = apply_news_policy({"News": news_review}, refs)
+                if downgraded:
+                    adj = adjusted["News"]
+                    updated_news = {**nr, "state": adj.decision, "rationale": adj.rationale, "objections": list(adj.objections)}
+                    reports[news_idx] = seal(updated_news, owner=identifier, symbol=symbol, snapshot=snapshot, attempt=f"{identifier}:news-policy")
             # MR-50: only intact sealed reports on this candidate's current evidence count; anything else is not a vote.
             valid = sealed_votes(reports, symbol, evidence_snapshot(symbol, refs, *context))
             reports = [report if report["state"] not in VOTES or valid.get(report["agent"]) is report else
@@ -980,7 +1000,8 @@ class ResearchService:
                             WHERE run_id=? AND symbol=? AND state='ANALYSING'""",
                          (int(time()), stage, summary, json.dumps(sources if stage != "HELD" else {}), json.dumps(reports),
                           "PENDING" if stage != "HELD" and item["score"] is not None else None, identifier, symbol))
-            event(conn, identifier, "RESEARCH_ANALYSIS_DONE", summary, 1, {"symbol": symbol, "status": stage})
+            event(conn, identifier, "RESEARCH_ANALYSIS_DONE", summary, 1,
+                  {"symbol": symbol, "status": stage, "completed": completed, "supported": supported, "planned": len(selected)})
 
     async def step(self, store, row):
         if emergency_stopped(store):  # Emergency Stop halts all AI research dispatch; the run resumes when it is released
@@ -1121,9 +1142,12 @@ class ResearchService:
                         "SELECT 1 FROM research_runs WHERE state IN ('RUNNING','PAUSED','QUEUED') LIMIT 1").fetchone()
                     transition_due = conn.execute("""SELECT 1 FROM research_runs AS candidate
                         WHERE (candidate.state IN ('RUNNING','PAUSED','QUEUED') AND candidate.expires<=?)
-                        OR (candidate.state='QUEUED' AND NOT EXISTS (SELECT 1 FROM research_runs AS active
+                        OR (candidate.state='QUEUED' AND (
+                            SELECT COUNT(*) FROM research_runs AS active
                             WHERE active.state='RUNNING' AND (active.settings->>'mode'='individual')
-                            =(candidate.settings->>'mode'='individual'))) LIMIT 1""", (now,)).fetchone()
+                            =(candidate.settings->>'mode'='individual'))
+                            < CASE WHEN candidate.settings->>'mode'='individual' THEN ? ELSE 1 END) LIMIT 1""",
+                        (now, MAX_CONCURRENT_INDIVIDUAL)).fetchone()
                     if transition_due:
                         conn.execute("BEGIN IMMEDIATE")
                         promote(conn, now)
@@ -1144,7 +1168,7 @@ class ResearchService:
                         self.screen_timings.pop(identifier, None)
                 # Cancellation may take one loop iteration. Keep the task count bounded during handover.
                 for identifier, row in running.items():
-                    if (len(self.tasks) < 2 and identifier not in self.tasks and identifier not in self.awaiting_review
+                    if (len(self.tasks) < MAX_CONCURRENT_INDIVIDUAL + 1 and identifier not in self.tasks and identifier not in self.awaiting_review
                             and monotonic() >= retry.get(identifier, 0)):
                         self.tasks[identifier] = asyncio.create_task(self.step(store, row))
                         self.tasks[identifier].add_done_callback(lambda _: self.wake.set())
@@ -1233,14 +1257,28 @@ def instrument_search(universe, query, offset=0):
     return {"total": len(rows), "eligible": len(universe), "rows": [row[1] for row in rows[offset:offset+30]]}
 
 
-def research_router(service, current_store):
+def research_router(service, current_store, *, on_exchange_change=None):
     router = APIRouter(prefix="/api/research")
+
+    @router.get("/exchange")
+    def get_exchange(request: Request):
+        from backend.discovery_policy import active_exchange
+        localhost_settings(request)
+        with current_store().connect() as conn:
+            return {"exchange": active_exchange(conn)}
 
     @router.put("/exchange")
     def set_exchange(request: Request, exchange: Literal["BOTH", "NSE", "BSE"] = "BOTH"):
+        from backend.discovery_policy import set_active_exchange
         localhost_settings(request)
-        current_store().set_setting("exchange_focus", exchange)
-        return {"exchange": exchange}
+        store = current_store()
+        normalized = set_active_exchange(store, exchange, actor="user", source="research_exchange")
+        if on_exchange_change is not None:
+            try:
+                on_exchange_change(normalized)
+            except Exception as exc:  # noqa: BLE001 - exchange-change notification is advisory
+                log.warning("on_exchange_change callback failed for %s: %s", normalized, exc)
+        return {"exchange": normalized}
 
     @router.get("/sessions")
     def status(request: Request, id: str | None = Query(None, max_length=36), exchange: Literal["BOTH", "NSE", "BSE"] = "BOTH"):

@@ -188,13 +188,18 @@ class EvidenceParts:
     max_story_id: int | None
     max_intel_id: int | None
     fundamentals_hash: str | None
-    gate_verdict_id: int | None
-    risk_hash: str | None
-    policy_digest: str
+    gate_verdict_id: int | None = None
+    risk_hash: str | None = None
+    policy_digest: str = ""
+    gate_status: str | None = None
 
 
 def fingerprint(parts: EvidenceParts) -> str:
-    body = json.dumps(asdict(parts), sort_keys=True, default=str)
+    data = asdict(parts)
+    # Exclude autoincrement verdict id so a Stage-4 PASS->PASS re-record does not invalidate its own research.
+    # gate_status remains in the hash so PASS->HOLD / INSUFFICIENT_DATA changes still invalidate immediately.
+    data.pop("gate_verdict_id", None)
+    body = json.dumps(data, sort_keys=True, default=str)
     return "shortlist-evidence:v1:" + hashlib.sha256(body.encode()).hexdigest()
 
 

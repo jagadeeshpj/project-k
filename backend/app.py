@@ -14,7 +14,7 @@ from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocket
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from backend import perf_log
@@ -32,13 +32,13 @@ from backend.core import (FEE_RATE, INSTRUMENTS, PAPER_BUY_CAP, STARTING_CAPITAL
 from backend.terminal import INTERVALS, Preferences, candles, disk_status, preference_history, preferences, save_preferences, scanner_rows
 from backend.upstox import INDEX_KEYS, MarketError, MarketSettings, UpstoxMarket, load_settings
 from backend.upstox_routes import algo_data_router, localhost_settings, upstox_router
-from backend.engine import Engine
+from backend.engine import Engine, engine_config
 from backend.engine_routes import engine_router
 from backend.guardian_routes import guardian_router
 from backend.holdings import holdings_router
 from backend.intelligence_routes import intelligence_router
 from backend.intelligence_sources import IntelligenceWorker
-from backend.lifecycle import active, active_session, day_key, entry_cutoff, guard_order_window, paise, recover
+from backend.lifecycle import active, active_session, day_key, entry_cutoff, guard_order_window, paise, recover, settings_of
 from backend.recovery import DatabaseLock
 from backend.research import ResearchService, research_router
 from backend.investment import investment_router, ipo_worker
@@ -67,14 +67,80 @@ from backend.trading_mode import trading_mode_router
 from backend.real_risk import real_risk_router
 from backend.real_broker import real_orders_router
 from backend.daily_loss import use_market
+from backend.fast_path import FastPathEngine
+from backend.hybrid_v3 import OutcomeAttributionLedger, revalidate_manual_proposal
+from backend.nse_mcp import NseMcpClient, NseMcpError
+from backend.dq_gate import DQGate
+from backend.hop_timing import EventLoopLagMonitor, HopTimer
+from backend.recorder import MarketRecorder, available_codecs
+from backend.continuous_scheduler import PriorityReviewQueue, SchedulerSettings, load_scheduler_settings, save_scheduler_settings
+from backend.budget_pacing import SessionPacer
+from backend.rate_limit_buckets import RateLimitBucketStore
+from backend.review_dedupe import ReviewDedupeGate
+from backend.pre_ai_checks import PreAICheckTracker
+from backend.graceful_lifecycle import DrainController, StartupStateMachine, handle_open_session_on_startup
+from backend.logging_setup import configure_logging
 
+
+def _env_flag(name: str, default: bool = False) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+_RECORDER_ENABLED = _env_flag("NEXUS_RECORDER", False)
+_DQ_GATE_ENABLED = _env_flag("NEXUS_DQ_GATE", False)
+_HOP_TIMING_ENABLED = _env_flag("NEXUS_HOP_TIMING", False)
+
+log = logging.getLogger(__name__)
 store = Store()
 market = UpstoxMarket()
+fast_path = FastPathEngine()
+nse_mcp = NseMcpClient()
+outcome_ledger = OutcomeAttributionLedger()
+hop_timer = HopTimer(sample_kind="LIVE", forward_perf_log=False) if _HOP_TIMING_ENABLED else None
+dq_gate = DQGate() if _DQ_GATE_ENABLED else None
+recorder = (
+    MarketRecorder(
+        os.environ.get("NEXUS_RECORDER_DIR") or (Path(store.path).parent / "market"),
+        format_name=os.environ.get("NEXUS_RECORDER_FORMAT", "auto"),
+        queue_size=int(os.environ.get("NEXUS_RECORDER_QUEUE_SIZE", "16384")),
+        min_free_mb=int(os.environ.get("NEXUS_RECORDER_MIN_FREE_MB", "512")),
+        dq_gate=dq_gate,
+        hop_timer=hop_timer,
+    )
+    if _RECORDER_ENABLED
+    else None
+)
+fast_path.attach(market)
+try:
+    fast_path.sync_protected_positions(store)
+except Exception as exc:  # noqa: BLE001
+    log.warning("startup sync_protected_positions failed: %s", exc)
 use_market(market)  # daily loss marks every held symbol from fresh LIVE quotes
 providers = Providers()
 ai_router = AIRouter(providers)
 discovery = MarketDiscovery(market)
 engine = Engine(market, providers, ai_router, discovery)
+engine.fast_path = fast_path
+drain_controller = DrainController()
+startup_machine = StartupStateMachine(cooloff_s=0 if os.environ.get("NEXUS_MARKET_MODE") == "fixture" else 180)
+priority_queue = PriorityReviewQueue(store)
+session_pacer = SessionPacer(store)
+rate_buckets = RateLimitBucketStore(store)
+dedupe_gate = ReviewDedupeGate()
+pre_ai_checker = PreAICheckTracker()
+engine.drain_controller = drain_controller
+engine.startup_machine = startup_machine
+engine.priority_queue = priority_queue
+engine.pacer = session_pacer
+engine.rate_buckets = rate_buckets
+engine.dedupe_gate = dedupe_gate
+engine.pre_ai_checker = pre_ai_checker
+if os.environ.get("NEXUS_MARKET_MODE") == "fixture":
+    startup_machine.advance(reconcile_ok=True, feeds_ok=True)
+fast_path.on_protection_trigger(lambda _sym, _alerts: engine.wake_protection())
 intelligence = IntelligenceWorker(market)
 sessions = SessionService(market, providers, ai_router)
 research = ResearchService(market, engine)
@@ -168,12 +234,59 @@ async def supervise(name, worker, shutdown):
                 pass
 
 
+def nse_mcp_catalog() -> dict[str, str]:
+    try:
+        with store.connect() as conn:
+            return {
+                str(sym).strip().upper(): str(key)
+                for key, sym in conn.execute(
+                    "SELECT instrument_key, symbol FROM discovery_catalog WHERE exchange='NSE' AND active=1"
+                )
+                if sym
+            }
+    except Exception:
+        return {}
+
+
+async def nse_mcp_keepalive(_database, shutdown: asyncio.Event) -> None:
+    """Keep NSE MCP delayed snapshots warm whenever Upstox WebSocket is not CONNECTED."""
+    try:
+        await asyncio.wait_for(shutdown.wait(), timeout=5)
+        return
+    except TimeoutError:
+        pass
+    while not shutdown.is_set():
+        try:
+            if market.connection != "CONNECTED":
+                cat = await run_in_threadpool(nse_mcp_catalog)
+                await run_in_threadpool(nse_mcp.ingest_into_fast_path, fast_path, limit=500, catalog=cat)
+        except Exception:
+            pass
+        try:
+            await asyncio.wait_for(shutdown.wait(), timeout=300)
+        except TimeoutError:
+            pass
+
+
+def _optimize_store(db) -> None:
+    try:
+        with db.connect() as conn:
+            conn.execute("PRAGMA optimize")
+    except Exception as exc:  # noqa: BLE001
+        log.warning("shutdown PRAGMA optimize failed: %s", exc)
+
+
 @asynccontextmanager
 async def lifespan(_app):
     shutdown = asyncio.Event()
+    configure_logging(Path(store.path).parent / "app-logs")
     with DatabaseLock(store.path):
         perf_log.start(Path(store.path).parent / "perf-logs", perf_enabled())
-        await run_in_threadpool(recover, store)
+        if recorder is not None:
+            recorder.start()
+            market.raw_tick_listeners.append(recorder.enqueue_raw)
+        startup_info = await run_in_threadpool(handle_open_session_on_startup, store)
+        await run_in_threadpool(recover, store, graceful_marker=startup_info.get("marker"))
         await run_in_threadpool(recover_research, store)
         await run_in_threadpool(buddy.recover, store)
         await run_in_threadpool(shortlist_recovery.recover, store)
@@ -197,16 +310,24 @@ async def lifespan(_app):
             tasks.append(asyncio.create_task(research.worker(store, shutdown)))
             tasks.append(asyncio.create_task(research.reopen_worker(store, shutdown)))
             tasks.append(asyncio.create_task(ipo_worker(store, market, shutdown)))
+            tasks.append(asyncio.create_task(supervise("nse_mcp_keepalive", nse_mcp_keepalive, shutdown)))
         if shortlist_worker_allowed():
             tasks.append(asyncio.create_task(supervise("shortlist", shortlist.worker, shutdown)))
+        if hop_timer is not None:
+            tasks.append(asyncio.create_task(EventLoopLagMonitor(hop_timer).run(shutdown)))
         try:
             yield
         finally:
             shutdown.set()
+            if recorder is not None and recorder.enqueue_raw in market.raw_tick_listeners:
+                market.raw_tick_listeners.remove(recorder.enqueue_raw)
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            if recorder is not None:
+                recorder.stop()
             perf_log.stop()
+            await run_in_threadpool(_optimize_store, store)
             await run_in_threadpool(store.checkpoint_audit)  # S7: clean shutdown pins the chain head off-DB
             if not fixture_mode():
                 config = await run_in_threadpool(load_settings, store)
@@ -303,7 +424,17 @@ app.include_router(intelligence_router(intelligence, lambda: store))
 app.include_router(session_router(sessions, lambda: store, fixture_mode))
 app.include_router(activity_router(lambda: store, engine, market, research))
 app.include_router(strategy_router(lambda: store, market))
-app.include_router(research_router(research, lambda: store))
+def _on_exchange_change(_ex):
+    discovery.next_catalog = 0
+    discovery.next_batch = 0
+    market.subscription_updates.set()
+    try:
+        shortlist.wake("exchange_focus_changed", force=True)
+    except Exception:
+        pass
+
+
+app.include_router(research_router(research, lambda: store, on_exchange_change=_on_exchange_change))
 app.include_router(archive_router(lambda: store, on_imported=lambda _res: shortlist.wake("archive_imported", force=True)))
 app.include_router(discovery_router(lambda: store, market))
 app.include_router(buddy_router(buddy, lambda: store))
@@ -329,6 +460,12 @@ from backend.order_flow_routes import order_flow_router
 order_flow_service = OrderFlowService(lambda: store, market, fixture_mode)
 engine.order_flow = order_flow_service
 app.include_router(order_flow_router(order_flow_service))
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon(request: Request):
+    localhost_settings(request)
+    return Response(status_code=204)
 app.include_router(guardian_router(lambda: store, market))
 app.include_router(tracking_router(lambda: store))
 app.include_router(trading_mode_router(lambda: store))
@@ -341,6 +478,8 @@ from backend.demo_routes import demo_router
 app.include_router(demo_router)
 from backend.strategy_book import strategy_router
 app.include_router(strategy_router(lambda: store, localhost_settings))
+from backend.learning.routes import learning_router
+app.include_router(learning_router(lambda: store, localhost_settings, sessions=sessions, rate_buckets=engine.rate_buckets))
 
 
 @app.exception_handler(MarketError)
@@ -387,6 +526,105 @@ def chart_library():
 @app.get("/api/health")
 def health(): return {"status": "ok", "mode": "PAPER", "live_execution_enabled": False}
 
+@app.get("/api/fast-path")
+def fast_path_status(request: Request):
+    localhost_settings(request)
+    return {"last_frame_ns": market.last_frame_ns, **fast_path.snapshot()}
+
+
+@app.get("/api/fast-path/screen")
+def fast_path_screen(request: Request, limit: int = Query(25, ge=1, le=200),
+                     exchange: Literal["BOTH", "NSE", "BSE"] | None = Query(None)):
+    from backend.discovery_policy import active_exchange
+    localhost_settings(request)
+    if exchange is None:
+        with store.connect() as conn:
+            exchange = active_exchange(conn)
+    return fast_path.screen_universe(limit=limit, exchange=exchange)
+
+
+@app.get("/api/nse-mcp/status")
+def nse_mcp_status(request: Request):
+    localhost_settings(request)
+    return nse_mcp.status()
+
+
+@app.get("/api/nse-mcp/indices")
+def nse_mcp_indices(request: Request, name_filter: str = "", group: str = ""):
+    localhost_settings(request)
+    try:
+        return nse_mcp.live_indices(name_filter=name_filter, group=group)
+    except NseMcpError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
+
+
+@app.get("/api/nse-mcp/quote/{symbol}")
+def nse_mcp_quote(symbol: str, request: Request):
+    localhost_settings(request)
+    try:
+        return nse_mcp.stock_quote(symbol)
+    except NseMcpError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
+
+
+@app.get("/api/nse-mcp/history/{symbol}")
+def nse_mcp_history(symbol: str, request: Request, months: int = Query(6, ge=1, le=60)):
+    localhost_settings(request)
+    try:
+        return nse_mcp.stock_history(symbol, months=months)
+    except NseMcpError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
+
+
+@app.get("/api/nse-mcp/research/{symbol}")
+def nse_mcp_research(symbol: str, request: Request, months: int = Query(6, ge=1, le=60)):
+    localhost_settings(request)
+    return nse_mcp.fast_research_bundle(symbol, months=months)
+
+
+@app.post("/api/nse-mcp/sync-fast-path")
+def nse_mcp_sync_fast_path(request: Request, limit: int = Query(500, ge=1, le=2500)):
+    localhost_settings(request)
+    try:
+        return nse_mcp.ingest_into_fast_path(fast_path, limit=limit, catalog=nse_mcp_catalog())
+    except NseMcpError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
+
+
+@app.post("/api/nse-mcp/sync-bars")
+def nse_mcp_sync_bars(request: Request, limit: int = Query(250, ge=1, le=500)):
+    localhost_settings(request)
+    try:
+        result = nse_mcp.sync_eod_bars(store, limit=limit)
+    except NseMcpError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
+    if result.get("updated_bars", 0) > 0:
+        shortlist.wake("nse_mcp_eod_sync", force=True)
+    return result
+
+
+@app.get("/api/hybrid/status")
+def hybrid_status(request: Request):
+    localhost_settings(request)
+    from backend.hybrid_v3 import AIExecutionMode, MAX_FULL_COMBINED, MAX_LTPC_COMBINED
+    from backend.split_key_router import SplitKeyRoleRouter
+    env_flag = os.environ.get("NEXUS_LLM_ENABLED")
+    mode = AIExecutionMode.DETERMINISTIC.value if (env_flag or "").strip().lower() in {"0", "false", "no"} else AIExecutionMode.HYBRID.value
+    split_status = SplitKeyRoleRouter().status(store, providers=providers)
+    return {
+        "ai_execution_mode": mode,
+        "read_only_upstox": True,
+        "real_orders_permitted": False,
+        "combined_limits": {"ltpc": MAX_LTPC_COMBINED, "full": MAX_FULL_COMBINED},
+        "fast_path": {"instruments": len(fast_path.states), "indicator_series": len(fast_path.indicators),
+                      "protected_positions": len(fast_path.protection.positions)},
+        "outcomes": outcome_ledger.summary(),
+        "nse_mcp": nse_mcp.metrics_snapshot(),
+        "paid_budget_locked": split_status["paid_budget_locked"],
+        "shared_key_warning": split_status["shared_key_warning"],
+        "split_key_routing": split_status,
+    }
+
 @app.get("/api/dashboard")
 def dashboard_data():
     quotes, source = (None, "SIMULATED") if fixture_mode() else market.quote_snapshot()
@@ -394,7 +632,13 @@ def dashboard_data():
     changes = [row["change_pct"] for symbol, row in ticks if symbol not in INDEX_KEYS
                and row["source"] == "LIVE" and row["change_pct"] is not None]
     status = market.status(load_settings(store))
-    account = snapshot(store, quotes)
+    pos_marks = None
+    if not fixture_mode() and hasattr(market, "position_marks"):
+        with store.connect() as conn:
+            held_syms = [r[0] for r in conn.execute("SELECT symbol FROM positions WHERE quantity>0 ORDER BY symbol")]
+        if held_syms:
+            pos_marks = market.position_marks(held_syms)
+    account = snapshot(store, quotes, position_marks=pos_marks)
     manual = None
     if not fixture_mode():
         row = active_session(store)
@@ -438,7 +682,10 @@ def perf_summary(request: Request, minutes: int = Query(15, ge=1, le=1440)):
 @app.put("/api/perf/settings")
 def perf_settings(request: Request, body: PerfSettings):
     localhost_settings(request)
-    store.set_setting("perf_logging", "true" if body.enabled else "false")
+    with store.connect() as conn:
+        conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES (?,?)",
+                     ("perf_logging", "true" if body.enabled else "false"))
+        store.audit("perf_settings_updated", {"enabled": body.enabled}, conn, actor="user")
     perf_log.set_enabled(body.enabled)
     return {"enabled": perf_log.enabled()}
 
@@ -515,14 +762,48 @@ def get_preferences():
     return {"version": 1, "values": values, "schema": Preferences.model_json_schema()}
 
 @app.put("/api/preferences")
-def put_preferences(value: Preferences):
+def put_preferences(value: Preferences, request: Request):
+    localhost_settings(request)
     if value.symbol and not fixture_mode():
         market.symbol_key(load_settings(store), value.symbol)
-    return save_preferences(store, value)
+    saved = save_preferences(store, value)
+    store.audit("preferences_updated", {"symbol": value.symbol, "auto_scan": value.auto_scan}, actor="user")
+    return saved
 
 @app.get("/api/preferences/history")
 def get_preference_history():
     return preference_history(store)
+
+@app.get("/api/system/recorder")
+def system_recorder_status(request: Request):
+    localhost_settings(request)
+    flags = {
+        "NEXUS_RECORDER": _RECORDER_ENABLED,
+        "NEXUS_DQ_GATE": _DQ_GATE_ENABLED,
+        "NEXUS_HOP_TIMING": _HOP_TIMING_ENABLED,
+    }
+    if recorder is not None:
+        return {"flags": flags, **recorder.metrics()}
+    return {
+        "flags": flags,
+        "running": False,
+        "codec": None,
+        "available_codecs": available_codecs(),
+        "queue_depth": 0,
+        "queue_capacity": 0,
+        "peak_queue_depth": 0,
+        "enqueued": 0,
+        "written": 0,
+        "dropped_queue_full": 0,
+        "drop_rate": 0.0,
+        "write_errors": 0,
+        "partitions_written": 0,
+        "low_disk_stopped": False,
+        "integrity_errors": [],
+        "dq_gate": dq_gate.stats() if dq_gate is not None else None,
+        "hop_timing": hop_timer.snapshot() if hop_timer is not None else None,
+    }
+
 
 @app.get("/api/system")
 def system_status():
@@ -539,25 +820,27 @@ def system_status():
             "review_cache_hits": cache.get("review_hit", 0)}
 
 @app.post("/api/backtests")
-def backtest(request: BacktestRequest):
+def backtest(body: BacktestRequest, request: Request):
+    localhost_settings(request)
+    req_obj = body
     try:
-        if "brokerage_plan" not in request.model_fields_set:
+        if "brokerage_plan" not in req_obj.model_fields_set:
             with store.connect() as conn:
-                request = request.model_copy(update={"brokerage_plan": brokerage_for(conn)})
-        if request.start or request.end:
-            if not request.start or not request.end or request.bars:
+                req_obj = req_obj.model_copy(update={"brokerage_plan": brokerage_for(conn)})
+        if req_obj.start or req_obj.end:
+            if not req_obj.start or not req_obj.end or req_obj.bars:
                 raise ValueError("Provide both Upstox historical dates or a CSV")
-            if "symbol" not in request.model_fields_set:
+            if "symbol" not in req_obj.model_fields_set:
                 raise ValueError("Select the instrument to request from Upstox")
-            bars = market.candles(load_settings(store).model_copy(update={"enabled": True}), request.symbol,
-                                  request.interval, request.start, request.end)
-            validated = BacktestRequest.model_validate({**request.model_dump(exclude={"bars"}), "bars": [
+            bars = market.candles(load_settings(store).model_copy(update={"enabled": True}), req_obj.symbol,
+                                  req_obj.interval, req_obj.start, req_obj.end)
+            validated = BacktestRequest.model_validate({**req_obj.model_dump(exclude={"bars"}), "bars": [
                 {key: value for key, value in item.items() if key != "volume"} for item in bars
             ]})
             return {**run_backtest(validated), "source": "UPSTOX HISTORICAL"}
-        if not request.bars and not fixture_mode():
+        if not req_obj.bars and not fixture_mode():
             raise ValueError("Enter Upstox historical dates or upload an OHLC CSV")
-        return run_backtest(request)
+        return run_backtest(req_obj)
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
 
@@ -643,11 +926,55 @@ def paper_order(order: OrderRequest, request: Request):
         raise HTTPException(422, "request_id is required so a retry cannot double-fill")
     symbol, price, instrument, observed = confirmed_order_quote(order, request)
     request_id = str(order.request_id) if order.request_id else None
-    try: return execute(store, symbol, order.side.upper(), order.quantity, price, request_id,
-                        require_manual_authorization=not fixture_mode(), instrument=instrument,
-                        issuer=instrument.isin if instrument else None, quote_observed_at=observed,
-                        trade_plan_id=str(order.plan_id) if order.plan_id else None, require_trade_plan=not fixture_mode(),
-                        emergency_exit=order.emergency_exit_confirmed)
+    try:
+        if not fixture_mode() and order.side.upper() == "BUY" and not order.emergency_exit_confirmed:
+            from backend.paper_execution import pending_reserved_paise
+            from backend.rotation import cash_reserved
+
+            with store.connect() as conn:
+                rows = dict(conn.execute("SELECT key,value FROM settings WHERE key IN ('emergency_stop','cash')").fetchall())
+                reserved_p = cash_reserved(conn) + pending_reserved_paise(conn)
+                now_s = float(conn.execute("SELECT unixepoch()").fetchone()[0])
+                plan_expires = now_s + 30.0
+                if order.plan_id:
+                    pr = conn.execute("SELECT expires FROM paper_trade_plans WHERE id=?", (str(order.plan_id),)).fetchone()
+                    if pr is not None:
+                        plan_expires = float(pr[0])
+            stop_on = rows.get("emergency_stop") == "true"
+            available_cash = max(0.0, float(rows.get("cash") or 0.0) - reserved_p / 100.0)
+            quote_age = max(0.0, now_s - float(observed)) if isinstance(observed, (int, float)) else 0.0
+            ok_prop, prop_reasons = revalidate_manual_proposal(
+                {"side": "BUY", "qty": order.quantity, "expires_at": plan_expires},
+                live_price=float(price), quote_age_s=quote_age,
+                available_cash=available_cash, emergency_stop=stop_on,
+                now=now_s,
+            )
+            if not ok_prop:
+                raise HTTPException(422, "; ".join(prop_reasons))
+        prior_pos = None
+        if order.side.upper() == "SELL":
+            prior_pos = next((p for p in store.positions() if p["symbol"] == symbol and p["quantity"] > 0), None)
+        res = execute(store, symbol, order.side.upper(), order.quantity, price, request_id,
+                      require_manual_authorization=not fixture_mode(), instrument=instrument,
+                      issuer=instrument.isin if instrument else None, quote_observed_at=observed,
+                      trade_plan_id=str(order.plan_id) if order.plan_id else None, require_trade_plan=not fixture_mode(),
+                      emergency_exit=order.emergency_exit_confirmed)
+        if prior_pos is not None:
+            try:
+                now_ts = time()
+                outcome_ledger.record(
+                    symbol=symbol, strategy="SWING",
+                    entry_ts=now_ts - 1.0, exit_ts=now_ts,
+                    entry_price=float(prior_pos["average_price"]), exit_price=float(price),
+                    qty=int(order.quantity), cost_rupees=float(res.get("fee") or 0.0) if isinstance(res, dict) else 0.0,
+                )
+            except Exception as exc:  # noqa: BLE001
+                log.warning("outcome_ledger.record failed for %s: %s", symbol, exc)
+        try:
+            fast_path.sync_protected_positions(store)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("sync_protected_positions failed after order for %s: %s", symbol, exc)
+        return res
     except EmergencyStopConfirmRequired as exc: raise HTTPException(409, exc.detail)
     except ValueError as exc: raise HTTPException(422, str(exc))
 
@@ -683,3 +1010,91 @@ def emergency_stop(body: StopRequest):
             cancel_rotations(store, conn, now, "Emergency stop activated")
         store.audit("emergency_stop", {"active": body.active}, conn, actor="user")
     return {"emergency_stop": body.active}
+
+
+@app.post("/api/system/drain")
+async def system_drain(request: Request, deadline_s: int = Query(90, ge=0, le=300), expected_return_s: int = Query(120, ge=10, le=3600)):
+    localhost_settings(request)
+    drain_controller.deadline_s = deadline_s
+    drain_controller.begin_drain(store, expected_return_s=expected_return_s)
+    # Wait up to deadline_s for in-flight reviews to finish cleanly before checkpointing remainder
+    in_flight = [j for j in list(engine.review_jobs) if not j.done()]
+    if in_flight and deadline_s > 0:
+        await asyncio.wait(in_flight, timeout=deadline_s)
+    result = drain_controller.finish_drain(
+        store,
+        queue=priority_queue,
+        pacer=session_pacer,
+        buckets=rate_buckets,
+        expected_return_s=expected_return_s,
+    )
+    return result
+
+
+@app.get("/api/system/lifecycle")
+def system_lifecycle(request: Request):
+    localhost_settings(request)
+    policy = active_session(store)
+    ai_cap = 0
+    if policy is not None:
+        try:
+            ai_cap = settings_of(policy).ai_calls
+        except Exception:
+            ai_cap = 0
+    pacing_enabled = engine_config(store).budget_pacing_enabled
+    if not pacing_enabled:
+        pacing = {
+            "allowed": True,
+            "state": "DISABLED",
+            "reason": "Budget pacing disabled",
+            "window": None,
+            "total_budget_calls": ai_cap,
+            "used_calls": 0,
+            "remaining_calls": ai_cap,
+            "held_reserve_calls": 0,
+            "afternoon_reserve_calls": 0,
+            "window_allowance": ai_cap,
+            "next_window_at": None,
+        }
+    elif ai_cap <= 0:
+        pacing = {
+            "allowed": True,
+            "state": "MONITOR",
+            "reason": "Monitor-only or idle session (0 AI calls configured)",
+            "window": None,
+            "total_budget_calls": 0,
+            "used_calls": 0,
+            "remaining_calls": 0,
+            "held_reserve_calls": 0,
+            "afternoon_reserve_calls": 0,
+            "window_allowance": 0,
+            "next_window_at": None,
+        }
+    else:
+        pacing = session_pacer.snapshot(ai_cap)
+    return {
+        "drain": drain_controller.status(),
+        "startup": startup_machine.status(),
+        "queue": priority_queue.stats(),
+        "pacing": pacing,
+        "rate_limits": rate_buckets.all_snapshots(),
+        "dedupe": dedupe_gate.stats(),
+        "pre_ai": pre_ai_checker.stats(),
+        "emergency_stop": store.setting("emergency_stop") == "true",
+    }
+
+
+@app.get("/api/scheduler/settings")
+def get_scheduler_settings(request: Request):
+    localhost_settings(request)
+    return load_scheduler_settings(store).model_dump()
+
+
+@app.put("/api/scheduler/settings")
+def put_scheduler_settings(body: SchedulerSettings, request: Request):
+    localhost_settings(request)
+    saved = save_scheduler_settings(store, body, actor="user")
+    priority_queue.reload_settings()
+    engine.max_concurrent_reviews = saved.max_concurrent_reviews
+    engine._review_sem = asyncio.Semaphore(saved.max_concurrent_reviews)
+    return saved.model_dump()

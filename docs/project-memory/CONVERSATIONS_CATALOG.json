@@ -1,0 +1,1102 @@
+[
+  {
+    "id": "1f38f760-4a0f-4fac-a4f8-862366080ff2",
+    "slice": "slice-1",
+    "date_ist": "2026-12-07 14:58-15:20",
+    "size_kb": 436.5,
+    "role_or_topic": "Stage 1 audit & Stage 2 P0 fixes + UI reset feedback",
+    "outcome_summary": "Completed read-only Stage 1 audit and Stage 2 P0 fixes (illiquid quote isolation, bounded Upstox pipelining, nexus-store.js, SQLite backup). UI reset feedback ended mid-run after E2E title mismatch.",
+    "key_commits_or_files": [
+      "engine.py",
+      "upstox.py",
+      "market_intelligence.py",
+      "discovery_policy.py",
+      "nexus-store.js",
+      "test_p0_fixes.py"
+    ]
+  },
+  {
+    "id": "e460439f-694b-4875-9873-39b536404150",
+    "slice": "slice-1",
+    "date_ist": "2026-12-14 18:00",
+    "size_kb": 3.8,
+    "role_or_topic": "Browser smoke subagent (from e3aa965a)",
+    "outcome_summary": "Attempted clean load check on http://127.0.0.1:8001; blocked because Chrome DevToolsActivePort was not found.",
+    "key_commits_or_files": []
+  },
+  {
+    "id": "e3aa965a-d25f-45f3-8390-fb67ce21a00e",
+    "slice": "slice-1",
+    "date_ist": "2026-12-14 17:50-18:45",
+    "size_kb": 509.1,
+    "role_or_topic": "Merge wt-sl-int, scanner/shortlist speedup, Stage-4 after_market, NSE/BSE/BOTH switch",
+    "outcome_summary": "Merged wt-sl-int, added local candle_cache + bulk-quote fast paths, warmed ResidentShortlist, enabled Stage 4 in after_market, and added global NSE/BSE/BOTH exchange switch + Settings Upstox tab.",
+    "key_commits_or_files": [
+      "40abcd0",
+      "64deb60",
+      "327ba96",
+      "f43e2c5",
+      "ea97e56",
+      "81dbe87",
+      "711c095",
+      "a80ae94",
+      "app.py",
+      "shortlist_pipeline.py"
+    ]
+  },
+  {
+    "id": "63944ac3-9b91-451c-af50-f01f2217ec56",
+    "slice": "slice-1",
+    "date_ist": "2026-12-21 13:20",
+    "size_kb": 5.1,
+    "role_or_topic": "Browser verify subagent (from main)",
+    "outcome_summary": "Attempted #mission load and shortlist panel check on :8001; blocked (Chrome DevToolsActivePort not found).",
+    "key_commits_or_files": []
+  },
+  {
+    "id": "d8b0aff4-aeb8-43d2-b64f-6084c73018e5",
+    "slice": "slice-1",
+    "date_ist": "2026-12-21 16:48-16:49",
+    "size_kb": 128.8,
+    "role_or_topic": "Dashboard IA inventory (read-only)",
+    "outcome_summary": "Mapped global shell/overlays and workspace modules across the dashboard to prepare the five-workspace redesign.",
+    "key_commits_or_files": [
+      "backend/static/index.html",
+      "nexus-store.js",
+      "backend/static/ws/shell.js",
+      "buddy-drawer.js",
+      "demo-banner.js",
+      "global-search.js"
+    ]
+  },
+  {
+    "id": "a68201bf-4cf4-4ab0-81de-88f0cb18ec79",
+    "slice": "slice-1",
+    "date_ist": "2026-12-22 10:30",
+    "size_kb": 4.0,
+    "role_or_topic": "Browser open subagent (from main)",
+    "outcome_summary": "Attempted read-only open of http://127.0.0.1:8001/#home; blocked (Chrome DevToolsActivePort not found).",
+    "key_commits_or_files": []
+  },
+  {
+    "id": "56a1e514-0179-4ba0-80f6-2f16bb9678c7",
+    "slice": "slice-1",
+    "date_ist": "2026-12-27 13:44-14:19",
+    "size_kb": 110.7,
+    "role_or_topic": "Browser UI verification subagent (4 checks on #home)",
+    "outcome_summary": "All 4 checks passed with zero console errors: theme toggle, 5 workspaces, unclipped UPSTOX chip at 1280x800, IST timestamps, and System Details telemetry pills.",
+    "key_commits_or_files": [
+      "home-fast-path-telemetry",
+      "home-split-key-routing"
+    ]
+  },
+  {
+    "id": "ffe87bf1-72bf-45ed-bb2c-ba8a901c4cdb",
+    "slice": "slice-1",
+    "date_ist": "2026-12-27 14:23-14:27",
+    "size_kb": 305.7,
+    "role_or_topic": "Trading Logic Audit subagent (Parts 4, 5 + 17)",
+    "outcome_summary": "Read-only file:line extraction of indicators/features, autonomous paper strategies, setup_score, hybrid_v3, and discrepancies across 53 files.",
+    "key_commits_or_files": [
+      "fast_path.py",
+      "strategy_book.py",
+      "backtest.py",
+      "walkforward.py",
+      "setup_score.py",
+      "engine.py",
+      "hybrid_v3.py"
+    ]
+  },
+  {
+    "id": "7f5a4017-3e67-42a4-a92d-51aa6c5588e5",
+    "slice": "slice-1",
+    "date_ist": "2026-12-27 14:23-14:27",
+    "size_kb": 315.7,
+    "role_or_topic": "Trading Logic Audit subagent (Parts 6, 7 + 17)",
+    "outcome_summary": "Read-only extraction of specialist roles, required evidence, Main Brain consensus, and ordered BUY_ELIGIBLE gates.",
+    "key_commits_or_files": [
+      "backend/engine.py"
+    ]
+  },
+  {
+    "id": "e32b651e-9dd7-4394-bf22-a03911203698",
+    "slice": "slice-1",
+    "date_ist": "2026-12-27 14:23-14:28",
+    "size_kb": 519.7,
+    "role_or_topic": "Trading Logic Audit subagent (Parts 1-3 + 17)",
+    "outcome_summary": "Read-only extraction of trading logic map and market data source/endpoint/polling/storage tables with verification markers.",
+    "key_commits_or_files": [
+      "backend/"
+    ]
+  },
+  {
+    "id": "5b424ad1-f401-4495-a169-5193df0cb162",
+    "slice": "slice-1",
+    "date_ist": "2026-12-27 14:23-14:29",
+    "size_kb": 318.9,
+    "role_or_topic": "Trading Logic Audit subagent (Parts 8-11 + 17)",
+    "outcome_summary": "Read-only extraction of Risk Guardian order, integer-paise ROUND_HALF_UP accounting, and FastAPI lifespan schedulers across 45 files.",
+    "key_commits_or_files": [
+      "core.py",
+      "lifecycle.py",
+      "app.py",
+      "daily_loss.py",
+      "cash_equity_costs.py",
+      "ai_router.py",
+      "guardian_routes.py"
+    ]
+  },
+  {
+    "id": "fd05df9a-aa79-4665-8b92-e6770da084e3",
+    "slice": "slice-1",
+    "date_ist": "2026-12-27 14:23-14:33",
+    "size_kb": 625.8,
+    "role_or_topic": "Trading Logic Audit subagent (Parts 12-14, 16-17 cross-check)",
+    "outcome_summary": "Read-only extraction of news/corp intel (8 candidate sources), config/env/constant inventory, and doc cross-checks across 85 files.",
+    "key_commits_or_files": [
+      "news_sources.py",
+      ".env.example",
+      "app.py",
+      "core.py",
+      "engine.py",
+      "fast_path.py",
+      "hybrid_v3.py"
+    ]
+  },
+  {
+    "id": "995a4959-416a-45e4-bf0f-d3f3115dd1de",
+    "slice": "slice-2",
+    "date_ist": "2026-12-27 14:46-14:47",
+    "size_kb": 44.6,
+    "role_or_topic": "Audit Fix Task D3 — Unadjusted split/corp-action warnings",
+    "outcome_summary": "Added SPLIT_GAP_THRESHOLD=0.35 and detect_unadjusted_actions() warnings to backtest and walk-forward without mutating fills. 49 tests passed.",
+    "key_commits_or_files": [
+      "backend/backtest.py",
+      "backend/walkforward.py",
+      "tests/test_audit_d3_backtest_adj.py"
+    ]
+  },
+  {
+    "id": "878d30b7-1002-498c-b812-5c5b4f44e122",
+    "slice": "slice-2",
+    "date_ist": "2026-12-27 14:46-14:47",
+    "size_kb": 46.0,
+    "role_or_topic": "Audit Fix Task A4 — Shortlist config fail-closed",
+    "outcome_summary": "Distinguished missing settings row (defaults) vs corrupt/invalid JSON (fail-closed + SHORTLIST_SETTINGS_INVALID event). 12 tests passed.",
+    "key_commits_or_files": [
+      "backend/shortlist_config.py",
+      "tests/test_audit_a4_shortlist_fail_closed.py"
+    ]
+  },
+  {
+    "id": "8f03f386-a87f-4e2f-a589-f454d9d70cb1",
+    "slice": "slice-2",
+    "date_ist": "2026-12-27 14:46-14:47",
+    "size_kb": 43.7,
+    "role_or_topic": "Audit Fix Task C3 — Order flow backtest real-ticket costs",
+    "outcome_summary": "Sized order-flow backtest charges at ₹2,500 notional and confirmed order-flow modules stay read-only (buy_eligible=False). 28 tests passed.",
+    "key_commits_or_files": [
+      "backend/order_flow_backtest.py",
+      "tests/test_audit_c3_order_flow.py"
+    ]
+  },
+  {
+    "id": "89ea1bb0-0057-4c2a-8618-e408414ab518",
+    "slice": "slice-2",
+    "date_ist": "2026-12-27 14:46-14:49",
+    "size_kb": 160.8,
+    "role_or_topic": "Audit Fix Task D1 — Canonical indicators & method inventory",
+    "outcome_summary": "Added Wilder RSI/ATR and std reference helpers plus INDICATOR_METHODS.md documenting repo discrepancies (Cutler RSI, ATR falsy-zero). 18 tests passed.",
+    "key_commits_or_files": [
+      "backend/indicators.py",
+      "docs/INDICATOR_METHODS.md",
+      "tests/test_audit_d1_indicators.py"
+    ]
+  },
+  {
+    "id": "3ddb3a1a-82d6-4c10-a325-8d34fd9c36c6",
+    "slice": "slice-2",
+    "date_ist": "2026-12-27 14:46-14:49",
+    "size_kb": 74.3,
+    "role_or_topic": "Audit Fix Task C2 — Deterministic entry RO backtest",
+    "outcome_summary": "Standalone RO DB CLI backtester (6 syms, 4,944 5m bars): 19 trades, net -₹306.03 (WR 31.6%, PF 0.246), trailing random control (-₹158.18) by -₹147.85. 5 tests passed.",
+    "key_commits_or_files": [
+      "scripts/backtest_deterministic_entry.py",
+      "tests/test_audit_c2_deterministic_backtest.py"
+    ]
+  },
+  {
+    "id": "b507a81a-e1c9-4e7b-a388-e4b2581a1b0f",
+    "slice": "slice-2",
+    "date_ist": "2026-12-27 14:49-14:50",
+    "size_kb": 59.3,
+    "role_or_topic": "Audit Fix Task B5 — Cost-feasibility prescreen helper",
+    "outcome_summary": "Added Decimal horizon_cost_feasibility() in cash_equity_costs.py; found intraday 2%/4% 0/20 and swing 5%/10% 0/20 feasible at ₹100 ref. 28 tests passed.",
+    "key_commits_or_files": [
+      "backend/cash_equity_costs.py",
+      "tests/test_audit_b5_cost_feasibility.py"
+    ]
+  },
+  {
+    "id": "f5799dd1-22a1-4a48-9e1e-3132b2da37db",
+    "slice": "slice-2",
+    "date_ist": "2026-12-27 14:49-14:50",
+    "size_kb": 51.7,
+    "role_or_topic": "Audit Fix Task D4 — Feature cache backfill fingerprinting",
+    "outcome_summary": "Replaced latest-only check with CRC32 series fingerprinting across archive/cache/EOD precedence order. 14+2 tests passed.",
+    "key_commits_or_files": [
+      "backend/shortlist_features.py",
+      "tests/test_audit_d4_hash_backfill.py"
+    ]
+  },
+  {
+    "id": "242ef8c7-3dc9-4e14-aecd-d7a72134f95a",
+    "slice": "slice-2",
+    "date_ist": "2026-12-27 14:49-14:51",
+    "size_kb": 81.4,
+    "role_or_topic": "Audit Fix Task D7 — Hybrid dedupe, SWR cap, conditional news HTTP",
+    "outcome_summary": "Deduped cited keys in synthesize_hybrid, capped market_board SWR at 256 entries, added ETag/If-Modified-Since GET handling in news_worker. 45 tests passed.",
+    "key_commits_or_files": [
+      "backend/hybrid_v3.py",
+      "backend/market_board.py",
+      "backend/news_worker.py",
+      "tests/test_audit_d7_misc.py"
+    ]
+  },
+  {
+    "id": "f69ab841-a9b7-481d-8a35-ec2d869b9ba5",
+    "slice": "slice-2",
+    "date_ist": "2026-12-27 14:49-14:53",
+    "size_kb": 159.5,
+    "role_or_topic": "Audit Fix Tasks A3 + A5 — Router bypass fail-closed & Critical Review hardening",
+    "outcome_summary": "Forced cloud calls via AIRouter (fail-closed when router=None), moved apply_news_policy before sealing, enforced stricter-only clarification merge, and added FlagReview id->code alias.",
+    "key_commits_or_files": [
+      "backend/engine.py",
+      "backend/investor_gate.py",
+      "tests/test_audit_a3_router_bypass.py",
+      "tests/test_audit_a5_critical_review.py"
+    ]
+  },
+  {
+    "id": "645f1a07-e25e-4e4b-ad15-922c3a82b6d5",
+    "slice": "slice-2",
+    "date_ist": "2026-12-27 14:52-14:54",
+    "size_kb": 70.8,
+    "role_or_topic": "Audit Fix Tasks D6 + D7 + D1 — Nested deterministic review & bounded cache",
+    "outcome_summary": "Aligned deterministic_five_review() to nested Engine.evidence() layout, bounded VersionedEvidenceCache (LRU 2048), and fixed ATR falsy-zero quirk. 20 targeted tests passed.",
+    "key_commits_or_files": [
+      "backend/fast_path.py",
+      "tests/test_audit_d6_llm_disabled.py"
+    ]
+  },
+  {
+    "id": "21c38b65-f6d7-4be8-8e29-75985ae4b3b7",
+    "slice": "slice-2",
+    "date_ist": "2026-12-27 14:52-14:54",
+    "size_kb": 80.3,
+    "role_or_topic": "Audit Fix Tasks D8 + A6 — Atomic exchange sync & non-secret audit",
+    "outcome_summary": "Added BEGIN IMMEDIATE set_active_exchange() across 3 PUT routes, replaced silent callback excepts with warnings, and added non-secret upstox_settings_updated audit. 21 tests passed.",
+    "key_commits_or_files": [
+      "backend/discovery_policy.py",
+      "backend/research.py",
+      "backend/upstox_routes.py",
+      "tests/test_audit_d8_exchange_sync.py"
+    ]
+  },
+  {
+    "id": "0aaa3aa6-2cea-41ec-bda0-9099081ebaac",
+    "slice": "slice-2",
+    "date_ist": "2026-12-27 14:53-14:54",
+    "size_kb": 83.2,
+    "role_or_topic": "Audit Fix Tasks B4 + A6 — Queue aging/EXPIRED_UNRUN & shortlist settings audit",
+    "outcome_summary": "Added expires_at, EXPIRED_UNRUN state, oldest_queued_age_s metric, and shortlist_settings_updated audit; 81 tests passed before subagent ended without final reply.",
+    "key_commits_or_files": [
+      "backend/shortlist_research.py",
+      "backend/shortlist_routes.py",
+      "tests/test_audit_b4_queue_aging.py"
+    ]
+  },
+  {
+    "id": "3e1f6f8d-8e41-4dbd-ae57-884892716308",
+    "slice": "slice-3",
+    "date_ist": "2026-12-27 14:52-14:54",
+    "size_kb": 89.3,
+    "role_or_topic": "Audit Fix Task D2 subagent — Tick size helpers",
+    "outcome_summary": "Added tick_size extraction, validate_price_tick/round_to_tick helpers, and paper-ticket.js hints; ended mid-flight (2 pytest failures incl. float-drift test & A3 router guard).",
+    "key_commits_or_files": [
+      "backend/upstox.py",
+      "backend/static/ws/paper-ticket.js",
+      "tests/test_audit_d2_tick_size.py"
+    ]
+  },
+  {
+    "id": "84e020e3-df88-4b0d-b151-7f2c60549ab3",
+    "slice": "slice-3",
+    "date_ist": "2026-12-27 14:53-14:55",
+    "size_kb": 86.9,
+    "role_or_topic": "Audit Fix Tasks A7 + A6 subagent — Data hygiene & INR isolation",
+    "outcome_summary": "Isolated paid_ai_usage_inr by IST day, flagged SplitKeyRoleRouter status_only=True, added include_legacy=False filter + archive CLI + investment_settings_updated audit; ended before test run.",
+    "key_commits_or_files": [
+      "backend/split_key_router.py",
+      "backend/decision_routes.py",
+      "backend/investment.py",
+      "scripts/archive_synthetic_decisions.py",
+      "tests/test_audit_a7_data_hygiene.py"
+    ]
+  },
+  {
+    "id": "60186e97-f78c-4ec4-b499-ce5e376ae2a0",
+    "slice": "slice-3",
+    "date_ist": "2026-12-27 14:52-14:55",
+    "size_kb": 172.3,
+    "role_or_topic": "Audit Fix Tasks E1 + A6 subagent — UI field contracts",
+    "outcome_summary": "Aligned WS JS contracts (volume profile, order blocks, portfolio, activity, home, order-flow) and added recovery_settings_updated audit. 19 pytest passed before abrupt end.",
+    "key_commits_or_files": [
+      "backend/static/ws/ai-research.js",
+      "discover.js",
+      "portfolio.js",
+      "activity.js",
+      "home.js",
+      "order-flow.js",
+      "backend/session_routes.py",
+      "tests/test_audit_e1_ui_contracts.py"
+    ]
+  },
+  {
+    "id": "c04b1b76-4ee3-4f21-9718-f5b44184faab",
+    "slice": "slice-3",
+    "date_ist": "2026-12-27 14:52-14:55",
+    "size_kb": 92.5,
+    "role_or_topic": "Audit Fix Task C1 subagent — Outcome labeling schema & CLI",
+    "outcome_summary": "Added candidate_outcomes schema and look-ahead-safe label_outcomes.py CLI; ended before writing/running tests.",
+    "key_commits_or_files": [
+      "backend/core.py",
+      "scripts/label_outcomes.py"
+    ]
+  },
+  {
+    "id": "51c6f48a-5904-4d47-9bb2-caa22427b3ed",
+    "slice": "slice-3",
+    "date_ist": "2026-12-27 14:52-14:55",
+    "size_kb": 111.1,
+    "role_or_topic": "Audit Fix Tasks D5 + B3 subagent — Shortlist factor coverage & gate re-eval",
+    "outcome_summary": "Added 0.50 coverage floor renormalization, INVESTOR_GATE_INSUFFICIENT_DATA short-circuit, and hint-only Stage 3/5 re-eval. Baseline 85 tests passed; ended before new test file.",
+    "key_commits_or_files": [
+      "backend/shortlist_rank.py",
+      "backend/shortlist_detail.py",
+      "backend/shortlist_pipeline.py"
+    ]
+  },
+  {
+    "id": "1a8384c7-0c35-4717-9cd7-ac807cadf21f",
+    "slice": "slice-3",
+    "date_ist": "2026-12-27 22:55-23:10",
+    "size_kb": 161.1,
+    "role_or_topic": "@e2e-16 QA + live :8001 read-only HTTP audit",
+    "outcome_summary": "Flagged stale selectors in a1-5-smoke and l9-lab + missing axe-core; live :8001 audit passed (56/56 static, 68/68 GET APIs 200; market-flow slow under fleet load).",
+    "key_commits_or_files": [
+      "87d6afe",
+      "tests/e2e/specs/a1-5-smoke.spec.mjs",
+      "tests/e2e/specs/l9-lab.spec.mjs"
+    ]
+  },
+  {
+    "id": "58fb4c17-3fdc-46a3-a5d6-ce8b0a7566a5",
+    "slice": "slice-3",
+    "date_ist": "2026-12-27 23:02-23:11",
+    "size_kb": 24.4,
+    "role_or_topic": "@fix-portfolio-paper standby fixer",
+    "outcome_summary": "Standby owner for portfolio/paper-ticket/activity JS; no bugs routed, zero edits.",
+    "key_commits_or_files": [
+      "87d6afe",
+      "a97c431"
+    ]
+  },
+  {
+    "id": "2aed2553-88fd-48ee-84f7-a05bdea86769",
+    "slice": "slice-3",
+    "date_ist": "2026-12-27 23:00-23:11",
+    "size_kb": 28.0,
+    "role_or_topic": "@fix-research-buddy standby fixer",
+    "outcome_summary": "Standby owner for ai-research/buddy/news/forecast JS; no bugs routed, zero edits.",
+    "key_commits_or_files": [
+      "a97c431"
+    ]
+  },
+  {
+    "id": "5123538b-d312-4a74-b6d4-6af58d3dc1e9",
+    "slice": "slice-3",
+    "date_ist": "2026-12-27 22:55-23:12",
+    "size_kb": 82.1,
+    "role_or_topic": "@e2e-6 QA (settings-redesign, strategy-settings, trading-mode)",
+    "outcome_summary": "Passed 3/3 specs in isolation using 180s startup timeout shim to bypass fleet contention.",
+    "key_commits_or_files": [
+      "87d6afe",
+      "a97c431",
+      "tests/e2e/lib/server.mjs"
+    ]
+  },
+  {
+    "id": "82be4bb8-0847-476e-9573-1ac4103995b1",
+    "slice": "slice-3",
+    "date_ist": "2026-12-27 22:55-23:48",
+    "size_kb": 106.4,
+    "role_or_topic": "@e2e-1 QA (home-header, l1-shell, redesign-routes)",
+    "outcome_summary": "Passed 3/3 specs (redesign-routes 133/133, l1-shell 0 warnings).",
+    "key_commits_or_files": [
+      "87d6afe",
+      "a97c431"
+    ]
+  },
+  {
+    "id": "06ba3945-c5f9-4e0b-94f8-0586e1e9305e",
+    "slice": "slice-3",
+    "date_ist": "2026-12-27 22:55-23:48",
+    "size_kb": 114.9,
+    "role_or_topic": "@e2e-4 QA (portfolio, l5-guardian)",
+    "outcome_summary": "Passed 2/2 specs on standalone retry; confirmed portfolio.js selectors valid.",
+    "key_commits_or_files": [
+      "4cf16cd",
+      "87d6afe",
+      "a97c431"
+    ]
+  },
+  {
+    "id": "bb26a5e9-36f5-40c9-b24d-3ada7de79a24",
+    "slice": "slice-3",
+    "date_ist": "2026-12-27 22:55-23:48",
+    "size_kb": 89.9,
+    "role_or_topic": "@e2e-5 QA (activity, l4-decisions)",
+    "outcome_summary": "Passed 2/2 specs with E2E_START_TIMEOUT_MS=180000.",
+    "key_commits_or_files": [
+      "87d6afe",
+      "a97c431"
+    ]
+  },
+  {
+    "id": "5382cb46-19f8-436c-9714-869d6ca34fc1",
+    "slice": "slice-4",
+    "date_ist": "2026-12-27 22:55-23:48",
+    "size_kb": 99.4,
+    "role_or_topic": "@e2e-10 QA (news-buddy, news-mission-decisions, news-policies)",
+    "outcome_summary": "Flagged 47.5s cold import under 15 concurrent python procs; sequential retry passed 3/3 with CLS/idle req/min metrics.",
+    "key_commits_or_files": [
+      "tests/e2e/lib/server.mjs",
+      "scripts/e2e_server.py"
+    ]
+  },
+  {
+    "id": "81578e2a-12ac-4d9b-b481-f3b11aa5e662",
+    "slice": "slice-4",
+    "date_ist": "2026-12-27 22:55-23:48",
+    "size_kb": 100.1,
+    "role_or_topic": "@e2e-3 QA (ai-research, l6-research)",
+    "outcome_summary": "Reported 30s startup timeouts under load; standalone retry passed 2/2.",
+    "key_commits_or_files": [
+      "tests/e2e/specs/ai-research.spec.mjs",
+      "tests/e2e/specs/l6-research.spec.mjs"
+    ]
+  },
+  {
+    "id": "4771a577-d26e-4222-a358-d7ef8fba109a",
+    "slice": "slice-4",
+    "date_ist": "2026-12-27 22:55-23:50",
+    "size_kb": 99.5,
+    "role_or_topic": "@e2e-11 QA (news-radar-guardian-research, news-settings, drawers)",
+    "outcome_summary": "Profiled cold import (57.26s under contention); Wave 2 retry passed 3/3 with 0 console errors.",
+    "key_commits_or_files": [
+      "tests/e2e/specs/news-settings.spec.mjs",
+      "tests/e2e/specs/drawers.spec.mjs"
+    ]
+  },
+  {
+    "id": "4241258c-bb03-465b-9762-b9a76571a61b",
+    "slice": "slice-4",
+    "date_ist": "2026-12-27 22:55-23:50",
+    "size_kb": 91.3,
+    "role_or_topic": "@e2e-12 QA (redesign-safety, banner-503)",
+    "outcome_summary": "Wave 2 passed 2/2: redesign-safety 55/55 (PAPER MODE, Emergency Stop, Host header 403) and banner-503 PASS.",
+    "key_commits_or_files": [
+      "tests/e2e/specs/redesign-safety.spec.mjs",
+      "tests/e2e/specs/banner-503.spec.mjs"
+    ]
+  },
+  {
+    "id": "6a7f5077-544b-45d7-b158-aab1ef33868a",
+    "slice": "slice-4",
+    "date_ist": "2026-12-27 22:55-23:50",
+    "size_kb": 150.7,
+    "role_or_topic": "@e2e-7 QA (paper-trading-workflow, emergency-sell-hold, destructive-actions)",
+    "outcome_summary": "Wave 2 sequential retry passed 3/3 (destructive-actions 13/13).",
+    "key_commits_or_files": [
+      "tests/e2e/specs/paper-trading-workflow.spec.mjs",
+      "emergency-sell-hold.spec.mjs",
+      "destructive-actions.spec.mjs"
+    ]
+  },
+  {
+    "id": "db50239e-186c-4150-b509-00adbfec21c1",
+    "slice": "slice-4",
+    "date_ist": "2026-12-27 22:55-23:53",
+    "size_kb": 117.1,
+    "role_or_topic": "@e2e-13 QA (redesign-perf, perf-panel)",
+    "outcome_summary": "Passed 2/2 (redesign-perf 52/52): LCP 312-828ms, CLS 0.0003-0.0452, JS heap 2.6-3.5MB, idle 0-21 req/min.",
+    "key_commits_or_files": [
+      "tests/e2e/specs/redesign-perf.spec.mjs",
+      "tests/e2e/specs/perf-panel.spec.mjs"
+    ]
+  },
+  {
+    "id": "21ef0f72-a800-4953-a008-87ca09a1877c",
+    "slice": "slice-4",
+    "date_ist": "2026-12-27 22:59-23:54",
+    "size_kb": 158.7,
+    "role_or_topic": "@fix-discover-flow Fixer (discover/radar triple-fetch ERR_ABORTED)",
+    "outcome_summary": "Fixed overlapping #discover/#radar refreshes with boardInFlight dedupe, abort cleanup, and coalescing. Verified 0 ERR_ABORTED.",
+    "key_commits_or_files": [
+      "e0ed4d6",
+      "backend/static/ws/discover.js",
+      "terminal.js",
+      "ui.js"
+    ]
+  },
+  {
+    "id": "93292b4a-d577-40fb-8b45-1408431429f2",
+    "slice": "slice-4",
+    "date_ist": "2026-12-27 22:55-23:54",
+    "size_kb": 125.7,
+    "role_or_topic": "@e2e-14 QA (redesign-quality, ui-defects)",
+    "outcome_summary": "Passed ui-defects; caught 14/105 ERR_ABORTED failures on #discover/#radar (routed to @fix-discover-flow) and missing axe-core (91/105).",
+    "key_commits_or_files": [
+      "tests/e2e/specs/redesign-quality.spec.mjs",
+      "tests/e2e/specs/ui-defects.spec.mjs",
+      "c280de9"
+    ]
+  },
+  {
+    "id": "364f1ac6-73c6-4197-b407-fbb0dbff7e16",
+    "slice": "slice-4",
+    "date_ist": "2026-12-27 22:55-23:56",
+    "size_kb": 182.0,
+    "role_or_topic": "@e2e-8 QA (order-flow, l8-terminal, l7-forecast)",
+    "outcome_summary": "Passed order-flow (35ms isolated vs 19.46s live load), routed stale selectors in l8-terminal/l7-forecast, re-verified 3/3 PASS @ a2d0398.",
+    "key_commits_or_files": [
+      "f6d6ec1",
+      "a2d0398",
+      "tests/e2e/specs/order-flow.spec.mjs",
+      "l8-terminal.spec.mjs",
+      "l7-forecast.spec.mjs"
+    ]
+  },
+  {
+    "id": "c36939c2-20c2-433e-82e9-c04dcb06062c",
+    "slice": "slice-4",
+    "date_ist": "2026-12-27 22:55-23:58",
+    "size_kb": 119.0,
+    "role_or_topic": "@e2e-2 QA (discover, l3-radar)",
+    "outcome_summary": "Passed 2/2 on retry and 2/2 regression check after c280de9.",
+    "key_commits_or_files": [
+      "c280de9",
+      "tests/e2e/specs/discover.spec.mjs",
+      "tests/e2e/specs/l3-radar.spec.mjs"
+    ]
+  },
+  {
+    "id": "4122e542-d523-43e1-a032-0ebcca7c89fb",
+    "slice": "slice-4",
+    "date_ist": "2026-12-27 23:06-23:58",
+    "size_kb": 200.5,
+    "role_or_topic": "@verify-e2e read-only regression verifier",
+    "outcome_summary": "Verified 59d0b9a (13/13 demo_seed), 8f5f772/f3fc35f, and c280de9 (4/4 PASS incl. redesign-quality 728/728 w/ E2E_ALLOW_NO_AXE=1).",
+    "key_commits_or_files": [
+      "59d0b9a",
+      "8f5f772",
+      "f3fc35f",
+      "c280de9",
+      "a2d0398",
+      "scripts/demo_seed.py"
+    ]
+  },
+  {
+    "id": "547c062b-bbf1-4e02-a316-e77d82ee2da2",
+    "slice": "slice-4",
+    "date_ist": "2026-12-27 22:55-23:59",
+    "size_kb": 169.8,
+    "role_or_topic": "@e2e-15 QA (demo-dataset, handover-provenance, l2-mission)",
+    "outcome_summary": "Diagnosed demo_seed.py DailyLossBlocked crash and Sunday weekend_quota intraday=0 fixture bug; passed 3/3 after cf596bf.",
+    "key_commits_or_files": [
+      "59d0b9a",
+      "219c842",
+      "cf596bf",
+      "scripts/demo_seed.py",
+      "scripts/e2e_server.py"
+    ]
+  },
+  {
+    "id": "3f01bfe9-d098-4bac-8a4f-0d5f310dc7b9",
+    "slice": "slice-5",
+    "date_ist": "2026-12-27 22:57-23:59",
+    "size_kb": 254.5,
+    "role_or_topic": "@fix-shell-home E2E fixer",
+    "outcome_summary": "Fixed demo_seed.py temp-DB mark_source (87d6afe, 13/13 passed) and traced shortlist-row timeout to Sunday weekend_quota=0 in e2e_server.py.",
+    "key_commits_or_files": [
+      "87d6afe",
+      "scripts/demo_seed.py",
+      "backend/shortlist_config.py",
+      "scripts/e2e_server.py"
+    ]
+  },
+  {
+    "id": "1d75e7b8-1101-442c-885b-28c74f505166",
+    "slice": "slice-5",
+    "date_ist": "2026-12-27 23:06-2026-12-28 00:00",
+    "size_kb": 204.1,
+    "role_or_topic": "@verify-safety read-only safety auditor",
+    "outcome_summary": "Approved all Wave 1 fixer commits (83fd3e7..cf596bf): 0 protected/dirty/DB edits, all safety invariants intact.",
+    "key_commits_or_files": [
+      "87d6afe",
+      "59d0b9a",
+      "8764813",
+      "8f5f772",
+      "f3fc35f",
+      "c280de9",
+      "219c842",
+      "a2d0398",
+      "cf596bf"
+    ]
+  },
+  {
+    "id": "c662b864-fac6-4792-a704-fe58df2142c3",
+    "slice": "slice-5",
+    "date_ist": "2026-12-27 22:55-2026-12-28 00:02",
+    "size_kb": 246.2,
+    "role_or_topic": "@e2e-9 QA (shortlist-panel, shortlist-workflow, shortlist-benchmark)",
+    "outcome_summary": "Diagnosed Sunday weekend_quota intraday=0 bug and retired #mission selectors; final cf596bf run passed 3/3 (p50=829ms, p95=1643ms).",
+    "key_commits_or_files": [
+      "8764813",
+      "cf596bf",
+      "tests/e2e/specs/shortlist-panel.spec.mjs",
+      "shortlist-workflow.spec.mjs",
+      "shortlist-benchmark.spec.mjs"
+    ]
+  },
+  {
+    "id": "ac6fb4fe-5ad6-47e4-98cd-a8ac51cc4ad8",
+    "slice": "slice-5",
+    "date_ist": "2026-12-27 23:05-2026-12-28 00:02",
+    "size_kb": 98.8,
+    "role_or_topic": "@fix-settings-api fixer (weekend fixture quota)",
+    "outcome_summary": "Added weekend_quota=ShortlistSettings().horizon_quota in e2e_server.py seed_shortlist() (6ace99b); 54 shortlist tests passed.",
+    "key_commits_or_files": [
+      "6ace99b",
+      "scripts/e2e_server.py"
+    ]
+  },
+  {
+    "id": "29b3fd0e-716c-4066-bb4c-df3c018ecfe9",
+    "slice": "slice-5",
+    "date_ist": "2026-12-27 23:06-2026-12-28 00:02",
+    "size_kb": 431.5,
+    "role_or_topic": "@fix-e2e-specs harness & selector fixer",
+    "outcome_summary": "Landed 5 commits updating E2E_START_TIMEOUT_MS and retired selectors without weakening safety assertions.",
+    "key_commits_or_files": [
+      "bcd00ab",
+      "4cf16cd",
+      "855f448",
+      "f69a7fb",
+      "b86908c",
+      "f6d6ec1",
+      "tests/e2e/lib/server.mjs"
+    ]
+  },
+  {
+    "id": "839f9641-7e38-4475-956f-c2f27a5aa14b",
+    "slice": "slice-5",
+    "date_ist": "2026-12-27 23:06-2026-12-28 00:03",
+    "size_kb": 115.1,
+    "role_or_topic": "@monitor stall monitor",
+    "outcome_summary": "Completed 23 read_board checks; 0 stalls required intervention.",
+    "key_commits_or_files": []
+  },
+  {
+    "id": "8104a19d-a1b3-4529-aaa0-3d0a65e7552b",
+    "slice": "slice-5",
+    "date_ist": "2026-12-28 00:08-00:12",
+    "size_kb": 203.2,
+    "role_or_topic": "@audit-shortlist-ai read-only root-cause auditor",
+    "outcome_summary": "Proved 7 root causes incl. weight-inflation duplicate rank:1, gate_verdict_id SHA-256 re-queue loop, if-not-feats DB skip, and unrecovered UNEXPECTED_STOP.",
+    "key_commits_or_files": [
+      "shortlist_rank.py",
+      "shortlist_pipeline.py",
+      "shortlist_detail.py",
+      "shortlist_config.py",
+      "investor_gate.py"
+    ]
+  },
+  {
+    "id": "219ebf0d-1821-4bc9-8a3a-bb59bc47a451",
+    "slice": "slice-5",
+    "date_ist": "2026-12-28 00:08-00:13",
+    "size_kb": 204.0,
+    "role_or_topic": "@ux-portfolio-settings live :8001 UX/API auditor",
+    "outcome_summary": "23/23 GETs 200, reconciliation unresolved=0; routed 7 UI fixes (literal null, blank corp settings, AI rate limits, mobile clipping) and confirmed moneycontrol stale.",
+    "key_commits_or_files": [
+      "activity.js",
+      "settings-x.js",
+      "intelligence.js",
+      "terminal.js",
+      "ai-router.js"
+    ]
+  },
+  {
+    "id": "ffef0653-c4d9-4ad7-ad4b-77620f0fe64b",
+    "slice": "slice-5",
+    "date_ist": "2026-12-28 00:08-00:13",
+    "size_kb": 193.8,
+    "role_or_topic": "@audit-news-data read-only news/bars/NSE-MCP/Upstox auditor",
+    "outcome_summary": "Verified 7/8 news OK, Moneycontrol 403 Akamai + stale 2024-04-23, 2838/2843 NSE bars in DB, live free NSE MCP bhavcopy, and Upstox 8,950 catalog breakdown.",
+    "key_commits_or_files": [
+      "news_sources.py",
+      "shortlist_pipeline.py",
+      "upstox.py"
+    ]
+  },
+  {
+    "id": "a75c58ac-6f27-4c62-b6cf-c0df9e4c26ab",
+    "slice": "slice-5",
+    "date_ist": "2026-12-28 00:08-00:14",
+    "size_kb": 217.4,
+    "role_or_topic": "@ux-home-shortlist live :8001 UX/API auditor (#home)",
+    "outcome_summary": "7/7 GETs 200; routed 9 fixes (stale tab rows, raw Unix tick, ₹ prefix on indices, stuck footer, closed-market labels, mobile clipping) + discovery coverage mismatch.",
+    "key_commits_or_files": [
+      "shortlist-panel.js",
+      "home.js",
+      "home.css",
+      "shell.css"
+    ]
+  },
+  {
+    "id": "3cc5a4d0-8e6a-4611-8a35-a661b10cebd5",
+    "slice": "slice-5",
+    "date_ist": "2026-12-28 00:08-00:15",
+    "size_kb": 223.9,
+    "role_or_topic": "@ux-discover-flow live :8001 UX/API auditor (#discover)",
+    "outcome_summary": "0 ERR_ABORTED across 129 reqs; routed 6 frontend and 5 backend fixes (table overflow, dup exchange fetches, ?exchange= ignored, blank-symbol Fed sorting).",
+    "key_commits_or_files": [
+      "discover.js",
+      "shell.js",
+      "news-ui.js",
+      "discovery_policy.py",
+      "market_board.py"
+    ]
+  },
+  {
+    "id": "6e1f6db2-1699-47a8-9c3a-c21697d8ccc5",
+    "slice": "slice-6",
+    "date_ist": "2026-12-28 00:08-00:15",
+    "size_kb": 232.4,
+    "role_or_topic": "@ux-research-predict live :8001 UX/API auditor (#ai-research)",
+    "outcome_summary": "Verified lightweight-charts 5.3.0 + <252 obs refusal; routed stale verdict display, UTC axis, Buddy lazy chat create, missing 5D forecast, and candles 1d bug.",
+    "key_commits_or_files": [
+      "ai-research.js",
+      "buddy-drawer.js",
+      "forecast.js",
+      "forecast_routes.py",
+      "decision_routes.py"
+    ]
+  },
+  {
+    "id": "ee00c4ef-400c-4f0f-83ca-8238760ac874",
+    "slice": "slice-6",
+    "date_ist": "2026-12-28 00:08-00:18",
+    "size_kb": 171.2,
+    "role_or_topic": "@fix-news-data worktree fixer",
+    "outcome_summary": "Recorded http_status honestly in verify_source() (no UA spoof) and enabled 3-letter ticker matching with FP guards (13/13 TP, 0 FP on 1,333 stories).",
+    "key_commits_or_files": [
+      "4f5d6a4",
+      "f4a7405",
+      "backend/news_sources.py",
+      "backend/news_match.py"
+    ]
+  },
+  {
+    "id": "12efafb4-6901-4b37-9370-39189c39f40f",
+    "slice": "slice-6",
+    "date_ist": "2026-12-28 00:09-00:19",
+    "size_kb": 297.6,
+    "role_or_topic": "@fix-backend-api worktree fixer",
+    "outcome_summary": "Landed 7 commits: catalog breakdown, ?exchange= on /api/discovery, macro event demotion, rejected outcomes, 5D forecast, decision audit passthrough, 1d candles.",
+    "key_commits_or_files": [
+      "707d8c1",
+      "54dadb6",
+      "9e27a86",
+      "78951bb",
+      "b370152",
+      "4f871b2",
+      "c915f24"
+    ]
+  },
+  {
+    "id": "3bde0b6f-7324-4b29-ab35-d685b01adea0",
+    "slice": "slice-6",
+    "date_ist": "2026-12-28 00:08-00:20",
+    "size_kb": 328.6,
+    "role_or_topic": "@fix-shortlist-ai worktree fixer",
+    "outcome_summary": "Landed 6 commits (275 tests passed): DB merge in summary, weekend zeroing + overnight stage1, rank inflation fix, fingerprint fix, deferred gap recovery.",
+    "key_commits_or_files": [
+      "53ab1d7",
+      "02edf13",
+      "ad12e1f",
+      "e570f1d",
+      "af0b031",
+      "b096625"
+    ]
+  },
+  {
+    "id": "3d79e8d3-34a0-49ee-af0a-df35c794eb50",
+    "slice": "slice-6",
+    "date_ist": "2026-12-28 00:09-00:26",
+    "size_kb": 380.4,
+    "role_or_topic": "@fix-frontend-ux worktree fixer",
+    "outcome_summary": "Landed 11 commits fixing activity/settings/home/discover/ai-research/forecast UX plus 1-char syntax fix fadad06 in shortlist-panel.js:91.",
+    "key_commits_or_files": [
+      "6603701",
+      "0fa9d13",
+      "0e9f82e",
+      "b85079a",
+      "a112a50",
+      "77e48bc",
+      "09a600a",
+      "5dcdb75",
+      "0f2443a",
+      "ac15284",
+      "fadad06"
+    ]
+  },
+  {
+    "id": "975329bb-781e-4af9-8faa-186aefbc3102",
+    "slice": "slice-6",
+    "date_ist": "2026-12-28 00:09-00:26",
+    "size_kb": 201.7,
+    "role_or_topic": "@safety-check independent safety reviewer",
+    "outcome_summary": "SAFETY APPROVED all 25 fixer commits (cf596bf..92d5b96); 109/109 safety pytest + 55/55 redesign-safety passed, 50 dirty files untouched.",
+    "key_commits_or_files": [
+      "cf596bf",
+      "92d5b96",
+      "b096625",
+      "fadad06"
+    ]
+  },
+  {
+    "id": "186d9263-7b7c-4ee6-8356-2b8a72299751",
+    "slice": "slice-6",
+    "date_ist": "2026-12-28 00:09-00:37",
+    "size_kb": 207.5,
+    "role_or_topic": "@e2e-check independent E2E/regression verifier",
+    "outcome_summary": "Caught shortlist-panel.js:91 syntax blocker; post-fadad06 verified 426/426 pytest, 11/11 Playwright, live :8001 pass, and M1b .jsonl.zst recorder output.",
+    "key_commits_or_files": [
+      "92d5b96",
+      "ce02b7d",
+      "f7bf52a",
+      "958e143"
+    ]
+  },
+  {
+    "id": "bee8661a-e9ee-4f66-9fdf-cfde140b2b77",
+    "slice": "slice-6",
+    "date_ist": "2026-12-28 09:19-09:20",
+    "size_kb": 29.2,
+    "role_or_topic": "@session-ledger live session audit (8d37a8b6)",
+    "outcome_summary": "Session ACTIVE NORMAL_OPEN, cash/equity ₹10,000, 0 positions, PAPER/live_execution_enabled=false, BROAD_DECLINE breadth 56/126/6.",
+    "key_commits_or_files": []
+  },
+  {
+    "id": "c7dff290-e73f-40c0-9590-aca976b248fe",
+    "slice": "slice-6",
+    "date_ist": "2026-12-28 09:19-09:20",
+    "size_kb": 28.7,
+    "role_or_topic": "@feed-scanner-news live feed/news/log audit",
+    "outcome_summary": "Upstox WS CONNECTED (304 subs, 20,190 ticks, 0 errors), FastPath 10.8/23.5µs, 300 NSE scanner rows, 7/8 news OK, 0 tracebacks.",
+    "key_commits_or_files": []
+  },
+  {
+    "id": "72336014-97c8-49e9-ab7d-9811d928aa44",
+    "slice": "slice-6",
+    "date_ist": "2026-12-28 09:19-09:20",
+    "size_kb": 39.9,
+    "role_or_topic": "@ai-providers-cost live AI/cost audit (8d37a8b6)",
+    "outcome_summary": "129 calls (Groq 110/119 valid, Gemini 0/8 schema fail, OpenRouter 1/2), 5/9 eligible, paid Gemini Slot #1 isolated (₹0.0/₹950).",
+    "key_commits_or_files": []
+  },
+  {
+    "id": "0d18a207-25b1-4551-bd32-22da953cbb25",
+    "slice": "slice-6",
+    "date_ist": "2026-12-28 09:19-09:21",
+    "size_kb": 68.0,
+    "role_or_topic": "@pipeline-decisions live pipeline audit (8d37a8b6)",
+    "outcome_summary": "3 decisions (OLECTRA, RAMKY, SHALPAINTS) all INCOMPLETE/REJECTED; enumerated 7 BUY bottlenecks (entries_paused, 0 5m candles, Fund fail, news gap, score 80, expired gates, BROAD_DECLINE).",
+    "key_commits_or_files": []
+  },
+  {
+    "id": "5bb0f3a7-7b94-48fd-9a51-65462ca32603",
+    "slice": "slice-7",
+    "date_ist": "2026-12-28 09:54",
+    "size_kb": 43.5,
+    "role_or_topic": "@ui-hold-semantics Wave A read-only audit",
+    "outcome_summary": "Clarified action=HOLD is a catch-all entry-gate outcome (not holdings); recommended keeping literal HOLD badge for tests with sublabel.",
+    "key_commits_or_files": [
+      "backend/engine.py",
+      "backend/static/ws/activity.js",
+      "tests/e2e/specs/l4-decisions.spec.mjs"
+    ]
+  },
+  {
+    "id": "ec33626e-d7d7-4072-b6df-90538863e0cf",
+    "slice": "slice-7",
+    "date_ist": "2026-12-28 09:54",
+    "size_kb": 43.4,
+    "role_or_topic": "@providers-and-cost Wave A post-restart audit",
+    "outcome_summary": "Verified 0 INVALID_OUTPUT across 41 post-restart calls after json_schema fix; paid Slot #1 spend ₹0.5005/₹950 (0.05%).",
+    "key_commits_or_files": []
+  },
+  {
+    "id": "c2db4cfe-bdb9-4088-8de8-cda3990ab6a1",
+    "slice": "slice-7",
+    "date_ist": "2026-12-28 09:53-09:55",
+    "size_kb": 55.4,
+    "role_or_topic": "@decisions-audit Wave A session fd99cf10 audit",
+    "outcome_summary": "7 decisions (0 BUY, 4 HOLD, 3 INCOMPLETE), 3/7 hit 5/5 completion (#75 RAMKY); 5m carry-over and no-news skip active; book flat ₹10,000.",
+    "key_commits_or_files": []
+  },
+  {
+    "id": "3c31b6db-c38b-4b3b-b59a-1d483f0e3016",
+    "slice": "slice-7",
+    "date_ist": "2026-12-28 10:17-10:18",
+    "size_kb": 105.8,
+    "role_or_topic": "@code-bottlenecks Wave B read-only audit",
+    "outcome_summary": "Confirmed 4 bugs: missing APPROVE=>objections=[] prompt, provider-scoped 5xx cooldowns, no 503/timeout key failover, and window/2 truncation.",
+    "key_commits_or_files": [
+      "backend/engine.py",
+      "backend/ai_router.py",
+      "backend/ai_providers.py"
+    ]
+  },
+  {
+    "id": "220df7a6-0992-4145-b878-f1e4e171ffc8",
+    "slice": "slice-7",
+    "date_ist": "2026-12-28 10:17-10:19",
+    "size_kb": 80.2,
+    "role_or_topic": "@candidate-audit Wave B session 12007404 audit",
+    "outcome_summary": "1 BUY (#82 HARSHA 85.1) hit Risk Guardian (rejected pre-authorization); documented BROAD_DECLINE floor 85 dropping 1,462 names.",
+    "key_commits_or_files": [
+      "backend/engine.py"
+    ]
+  },
+  {
+    "id": "5f2f8587-a7ac-429d-ba00-8aa6f9631df6",
+    "slice": "slice-7",
+    "date_ist": "2026-12-28 10:17-10:19",
+    "size_kb": 70.8,
+    "role_or_topic": "@failure-forensics Wave B failure trace",
+    "outcome_summary": "Root-caused #84-#93 unavailable errors (Gemini 503/timeout + OpenRouter 429) and #88 HARSHA Momentum objection; Slot #1 ₹1.4777/₹950.",
+    "key_commits_or_files": [
+      "backend/engine.py"
+    ]
+  },
+  {
+    "id": "b8372ddd-8697-48dd-8196-7cd048a043b7",
+    "slice": "slice-7",
+    "date_ist": "2026-12-28 10:19-10:21",
+    "size_kb": 71.4,
+    "role_or_topic": "@engine-fixer Wave B 4-file reliability patch",
+    "outcome_summary": "Applied empty-objections APPROVE prompt, model-scoped 5xx cooldown, 15s key failover, and timeout floor + 4 regression tests (13 passed).",
+    "key_commits_or_files": [
+      "backend/engine.py",
+      "backend/ai_providers.py",
+      "backend/ai_router.py",
+      "tests/test_live_reliability_fixes.py"
+    ]
+  },
+  {
+    "id": "71db5202-21c8-4652-9024-b2d79cbdfd2d",
+    "slice": "slice-7",
+    "date_ist": "2026-12-28 10:21-10:23",
+    "size_kb": 23.8,
+    "role_or_topic": "@verifier Wave B independent verifier",
+    "outcome_summary": "10-file pytest suite passed 157/157; live book flat (₹10,000); safe to restart.",
+    "key_commits_or_files": [
+      "backend/ai_providers.py",
+      "backend/ai_router.py",
+      "backend/engine.py",
+      "tests/test_live_reliability_fixes.py"
+    ]
+  },
+  {
+    "id": "5e7b1ddc-12d6-4974-a8b0-fcd6736bcd23",
+    "slice": "slice-7",
+    "date_ist": "2026-12-28 11:45-11:46",
+    "size_kb": 83.1,
+    "role_or_topic": "@agent-pipeline Wave C backend wiring audit",
+    "outcome_summary": "Mapped full pipeline; flagged unwired SplitKeyRoleRouter/hybrid_v3/PriorityCandidateQueue, hardcoded gemini-3.5-flash, shared-state races, and sync DB routes.",
+    "key_commits_or_files": [
+      "engine.py",
+      "buddy_analysis.py",
+      "hybrid_v3.py",
+      "split_key_router.py",
+      "fast_path.py"
+    ]
+  },
+  {
+    "id": "e55b0330-51c1-477e-8633-bca3a24a6bf3",
+    "slice": "slice-7",
+    "date_ist": "2026-12-28 11:45-11:46",
+    "size_kb": 120.5,
+    "role_or_topic": "@ui-wiring Wave C frontend wiring audit",
+    "outcome_summary": "Confirmed dirty ws/{guardian,mission,radar} are legacy/unmounted; flagged collapsed #home-system-details hiding alerts, swallowed sub-fetch errors, double-paise in unmounted guardian.js.",
+    "key_commits_or_files": [
+      "index.html",
+      "nexus-store.js",
+      "home.js",
+      "guardian.js"
+    ]
+  },
+  {
+    "id": "f7fadf8a-f4b8-4679-bf4f-d8ad6d478c21",
+    "slice": "slice-7",
+    "date_ist": "2026-12-28 11:45-11:47",
+    "size_kb": 83.0,
+    "role_or_topic": "@trader-audit Wave C live AI-trader audit",
+    "outcome_summary": "Book active (ORIENTHOT + QPOWER, net -₹0.19, fees ₹3.06); flagged top 5 disconnects (max_reviews_per_day=100 freeze, stale-as-LIVE labels, cost_feasibility_prescreen:false, slow p95 UI, USD masking INR).",
+    "key_commits_or_files": []
+  },
+  {
+    "id": "923c84d7-ab29-45e9-af4b-547e70c5e6c8",
+    "slice": "slice-8",
+    "date_ist": "2026-12-21 13:01 - 2026-12-28 14:49",
+    "size_kb": 12774.2,
+    "role_or_topic": "Main Project-K / NEXUS PRO development, audit, redesign, M1, AI reliability & RC1 cutover session",
+    "outcome_summary": "154 user requests (7,225 lines, 121 branch commits): PR #1 five-workspace redesign (753b12a), Fast Path v2 / Hybrid v3 / Split-Key (ddc5125), 17-part audit remediation (27b3f84..af2abcf), M1a/M1b recorder (3345d09..a539ff1), 40/40 E2E swarm (cf596bf), live-data audit (f7bf52a), DPAPI key pool + Slot #1 policy (0d26479), continuous parallel/graceful restart (943e387), and live release/rc1 cutover (5981881).",
+    "key_commits_or_files": [
+      "753b12a",
+      "ddc5125",
+      "6c7042a",
+      "af2abcf",
+      "73bc0ae",
+      "3345d09",
+      "1877b0b",
+      "b047c15",
+      "a539ff1",
+      "cf596bf",
+      "f7bf52a",
+      "9019c1b",
+      "0d26479",
+      "379fdc4",
+      "95363df",
+      "3e496a6",
+      "943e387",
+      "2e8e4b0",
+      "774eff8",
+      "5981881"
+    ]
+  }
+]

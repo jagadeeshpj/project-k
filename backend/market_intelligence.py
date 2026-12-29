@@ -8,8 +8,8 @@ from time import time
 
 from fastapi.concurrency import run_in_threadpool
 
-from backend.lifecycle import active_session, cached, day_key, entry_cutoff, paise
-from backend.discovery_policy import filter_quote, next_batch, policy_for, primary_listings, quote_state, roster, synchronize
+from backend.lifecycle import active_session, cached, day_key, entry_cutoff
+from backend.discovery_policy import active_exchange, filter_quote, next_batch, policy_for, primary_listings, quote_state, roster, synchronize
 from backend.upstox import FULL_QUOTES_PATH, READ_LIMITS, MarketError, effective_parallel_batches, load_settings
 
 SCHEMA = """
@@ -248,6 +248,7 @@ class MarketDiscovery:
         self.market = market
         self.day = None
         self.catalog = {}
+        self.catalog_exchange = None
         self.next_batch = 0
         self.next_catalog = 0
         self.next_subscription = 0
@@ -274,17 +275,26 @@ class MarketDiscovery:
 
     async def refresh_catalog(self, store, settings):
         today = day_key()
-        if self.day != today or time() >= self.next_catalog:
-            self.catalog = await run_in_threadpool(self.market.instrument_catalog, settings, all_exchanges=True)
+        with store.connect() as conn:
+            focus = active_exchange(conn)
+        if self.day != today or self.catalog_exchange != focus or time() >= self.next_catalog:
+            if focus in ("NSE", "BSE"):
+                scoped_settings = settings.model_copy(update={"exchange": focus})
+                self.catalog = await run_in_threadpool(self.market.instrument_catalog, scoped_settings, all_exchanges=False)
+                sync_exchanges = (focus,)
+            else:
+                self.catalog = await run_in_threadpool(self.market.instrument_catalog, settings, all_exchanges=True)
+                sync_exchanges = None
             if not self.catalog:
                 raise MarketError("The official equity catalog returned no eligible listings")
             with store.connect() as conn:
                 conn.execute("BEGIN IMMEDIATE")
-                synchronize(conn, self.catalog, today)
+                synchronize(conn, self.catalog, today, exchanges=sync_exchanges)
                 conn.executemany("INSERT OR REPLACE INTO instrument_sectors VALUES(?,?,?,CURRENT_TIMESTAMP)",
                     [(row["instrument_key"], row["sector"], row.get("industry")) for row in self.catalog.values()
                      if isinstance(row.get("sector"), str) and row["sector"].strip()])
             self.day = today
+            self.catalog_exchange = focus
             self.next_catalog = time() + 900
 
     async def perform(self, store, session, settings, opened=None, *, parallel=1):
@@ -294,6 +304,9 @@ class MarketDiscovery:
         identifier = session["id"] if session else None
         with store.connect() as conn:
             policy = policy_for(conn)
+            focus = active_exchange(conn)
+            if focus in ("NSE", "BSE") and policy.exchange != focus:
+                policy = policy.model_copy(update={"exchange": focus})
             selected = roster(conn, self.catalog, policy)
             primary = primary_listings(selected, policy.exchange)
             eligible_now = {symbol: row for symbol, row in selected.items()

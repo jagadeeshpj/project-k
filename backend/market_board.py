@@ -72,7 +72,7 @@ def _row_outcome(row: dict) -> str:
     freshness = row.get("freshness")
     review_state = row.get("review_state")
     reason_low = (row.get("reason") or "").lower()
-    if (freshness in ("UNAVAILABLE", "STALE", "LAST_OBSERVED")
+    if (freshness in ("UNAVAILABLE", "STALE")
             or review_state in ("INCOMPLETE", "UNAVAILABLE")
             or (row.get("technical") is None and any(k in reason_low for k in _MISSING_KEYWORDS))):
         return "INSUFFICIENT_DATA"
@@ -80,6 +80,8 @@ def _row_outcome(row: dict) -> str:
             or review_state in ("REJECTED", "HELD", "FAILED")
             or (not row.get("qualified", True) and row.get("reason"))):
         return "REJECTED"
+    if freshness == "LAST_OBSERVED":
+        return "INSUFFICIENT_DATA"
     return "WATCHLIST"
 
 
@@ -120,6 +122,7 @@ HISTORICAL = """SELECT s.symbol,s.name,s.reason,s.at AS observed_at,CASE WHEN s.
     (SELECT COUNT(*) FROM json_each(f.reports) WHERE value->>'state' IN ('APPROVE','HOLD','REJECT')) AS valid_votes,
     (SELECT COUNT(*) FROM json_each(f.reports) WHERE value->>'state'='APPROVE' AND COALESCE(json_array_length(value->'objections'),0)=0) AS support,
     (SELECT COUNT(*) FROM json_each(f.evidence) WHERE type NOT IN ('null') AND (type<>'array' OR json_array_length(value)>0)) AS evidence_count,
+    (SELECT isec.sector FROM instrument_sectors isec WHERE isec.instrument_key=s.instrument_key) AS sector,
     s.state='RANKED' AS qualified, 'HISTORICAL' AS freshness, NULL AS composite_score
     FROM historical_screen s LEFT JOIN historical_findings f USING(run_id,symbol)
     WHERE s.run_id=? AND s.state<>'QUEUED'"""
@@ -148,7 +151,7 @@ LIVE = """SELECT m.symbol,m.symbol AS name,m.reason, CAST(m.quote->>'trade_time'
     (SELECT COUNT(DISTINCT value->>'agent') FROM json_each(d.reports)
         WHERE value->>'source'<>'Unavailable' AND value->>'verdict'='BUY' AND COALESCE(json_array_length(value->'objections'),0)=0) AS support,
     json_array_length(p.evidence_links) AS evidence_count,
-    (m.reason IS NULL AND m.quote->>'trade_time'>=?) AS qualified,
+    (m.reason IS NULL AND m.quote->>'trade_time'>=?) AS qualified, NULL AS sector,
     CASE WHEN m.quote->>'trade_time'>=? AND (CASE WHEN substr(m.symbol,1,4)='BSE:' THEN ? ELSE ? END) THEN 'LIVE'
          WHEN m.quote IS NOT NULL THEN 'LAST_OBSERVED' ELSE 'UNAVAILABLE' END AS freshness,d.score AS composite_score
     FROM market_observations m LEFT JOIN opportunity_records p ON p.id=(SELECT p2.id FROM opportunity_records p2
@@ -398,15 +401,67 @@ def company_findings(store, symbol):
     return {"historical": historical, "session_review": trade, "active": active}
 
 
+SWR_MAX_ENTRIES = 256
+
+
 def board_router(market, current_store):
+    from threading import Lock, Thread
+    from time import monotonic
+
     router = APIRouter(prefix="/api/opportunities")
+    swr_lock = Lock()
+    swr_cache: dict[tuple, tuple[float, float, dict]] = {}  # key -> (soft_exp, hard_exp, value)
+    in_flight: set[tuple] = set()
+    soft_ttl = 2.0
+    hard_ttl = 60.0
+
+    def _store_swr(key: tuple, value: dict, now: float) -> None:
+        expired = [k for k, (_soft_exp, hard_exp, _val) in swr_cache.items() if now >= hard_exp]
+        for k in expired:
+            swr_cache.pop(k, None)
+        swr_cache.pop(key, None)
+        swr_cache[key] = (now + soft_ttl, now + hard_ttl, value)
+        while len(swr_cache) > SWR_MAX_ENTRIES:
+            swr_cache.pop(next(iter(swr_cache)), None)
+
+    def _refresh(key, store, view, q_s, exchange, offset, limit, sector):
+        try:
+            fresh = board(store, market, view, q_s, exchange, offset, limit, sector)
+            now = monotonic()
+            with swr_lock:
+                _store_swr(key, fresh, now)
+        except Exception:
+            pass
+        finally:
+            with swr_lock:
+                in_flight.discard(key)
 
     @router.get("")
     def results(request: Request, view: BoardView = "preliminary", q: str = Query("", max_length=80),
                 exchange: Literal["BOTH", "NSE", "BSE"] = "BOTH", offset: int = Query(0, ge=0, le=100_000),
                 limit: int = Query(30, ge=1, le=50), sector: str | None = Query(None, max_length=100)):
         localhost_settings(request)
-        return board(current_store(), market, view, q.strip(), exchange, offset, limit, sector)
+        store = current_store()
+        q_s = q.strip()
+        key = (str(store.path), view, q_s.upper(), exchange, offset, limit, sector or "")
+        now = monotonic()
+        spawn = False
+        with swr_lock:
+            entry = swr_cache.get(key)
+            if entry is not None and now < entry[1]:
+                soft_exp, _hard_exp, val = entry
+                if now >= soft_exp and key not in in_flight:
+                    in_flight.add(key)
+                    spawn = True
+                if spawn:
+                    Thread(target=_refresh, args=(key, store, view, q_s, exchange, offset, limit, sector),
+                           daemon=True).start()
+                return val
+        data = board(store, market, view, q_s, exchange, offset, limit, sector)
+        now = monotonic()
+        with swr_lock:
+            _store_swr(key, data, now)
+        return data
 
     @router.get("/company/{symbol}")
     def findings(symbol: str, request: Request):

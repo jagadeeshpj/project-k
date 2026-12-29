@@ -46,7 +46,7 @@ import { h, badge, stateMsg } from "/assets/ws/ui.js";
 
 const newsHost = h("section", { class: "news-sources", "aria-labelledby": "news-sources-h" });
 document.querySelector('section[data-views="settings"]')?.append(newsHost);
-const when = (t) => (t ? new Date(t * 1000).toLocaleString() : "never");
+const when = (t) => (t ? `${new Date(t * 1000).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", hour12: false })} IST` : "never");
 const age = (t) => { if (!t) return "no items seen"; const d = (Date.now() / 1000 - t) / 86400; return d < 1 ? "under 1 day old" : `${Math.floor(d)} day(s) old`; };
 const detail = (j) => (typeof j?.detail === "string" ? j.detail : "Request refused");
 
@@ -80,7 +80,7 @@ function row_(s, url, msg, run) {
   const verify = s.verify_report;
   return h("div", { class: "news-row", dataset: { source: s.key } },
     h("div", { class: "news-head" }, h("strong", {}, s.label), badge(s.source_class), statusBadge(s),
-      s.url_is_candidate ? badge("candidate URL, unchecked") : null),
+      s.url_is_candidate && (!s.status || s.status === "UNVERIFIED") ? badge("candidate URL, unchecked") : null),
     h("div", { class: "news-line" }, url,
       h("button", { type: "button", onclick: run(() => call("PUT", `/${s.key}`, { enabled: s.enabled, url: url.value.trim() })) }, "Save URL"),
       h("label", {}, h("input", { type: "checkbox", checked: s.enabled, onchange: (e) => run(() => call("PUT", `/${s.key}`, { enabled: e.target.checked }))() }), " Enabled"),
@@ -88,7 +88,9 @@ function row_(s, url, msg, run) {
     h("div", { class: "news-meta" },
       h("span", {}, `Last OK fetch: ${when(s.last_ok_at)}`), h("span", {}, `Newest item: ${age(s.newest_item_at)}`),
       s.last_error ? h("span", { class: "news-err" }, `Last error: ${s.last_error}`) : null,
-      verify?.status && verify.status !== "VERIFIED" ? h("span", { class: "news-err" }, `Verification: ${verify.status}`) : null, msg));
+      verify?.status && verify.status !== "VERIFIED"
+        ? h("span", { class: "news-err" }, `Verification: ${verify.status}${verify.http_status != null ? ` (HTTP ${verify.http_status})` : ""}`)
+        : null, msg));
 }
 
 async function load() {
@@ -96,7 +98,7 @@ async function load() {
   try {
     const { sources } = await call("GET", "");
     newsHost.replaceChildren(h("h3", { id: "news-sources-h" }, "Intelligence sources"),
-      h("p", { class: "news-note" }, "Feeds are off and unverified until you check them. Nothing is fetched until you press Check source."), ...sources.map(row));
+      h("p", { class: "news-note" }, "Feeds marked UNVERIFIED stay off until checked. Verified feeds poll automatically when enabled; press Check source to re-verify any URL."), ...sources.map(row));
   } catch (e) { newsHost.replaceChildren(h("h3", { id: "news-sources-h" }, "Intelligence sources"), stateMsg("error", `Sources unavailable: ${e.message}`)); }
 }
 window.addEventListener("nexus:view", load);
@@ -238,3 +240,157 @@ async function loadPerf() {
         [x.count, ms(x.p50), ms(x.p95), ms(x.p99), ms(x.max), x.errors].map((v) => h("td", { class: "perf-num" }, v)))))))
       : stateMsg("empty", r.enabled ? "No timings recorded in this window yet." : "Performance logging is off."));
 }
+
+// Learning Loop v2 settings (predeclared criteria & budgets). Backend validates and audits every change; localhost-guarded.
+const learningHost = h("section", { class: "strat-sources learning-settings", "aria-labelledby": "learning-settings-h" });
+document.querySelector('section[data-views="settings"]')?.append(learningHost);
+
+const LEARNING_NUMERIC_FIELDS = [
+  { key: "min_total_signals", label: "Min total signals", min: 30, max: 50000, step: 1, hint: "30–50000" },
+  { key: "min_holdout_signals", label: "Min holdout signals", min: 10, max: 20000, step: 1, hint: "10–20000 (< total)" },
+  { key: "min_lesson_sample", label: "Min lesson sample", min: 5, max: 5000, step: 1, hint: "5–5000" },
+  { key: "min_calibration_sample", label: "Min calibration sample", min: 30, max: 5000, step: 1, hint: "30–5000" },
+  { key: "lesson_expiry_days", label: "Lesson expiry (days)", min: 1, max: 365, step: 1, hint: "1–365" },
+  { key: "control_expiry_days", label: "Control expiry (days)", min: 1, max: 180, step: 1, hint: "1–180" },
+  { key: "cooldown_hours", label: "Cooldown (hours)", min: 1, max: 720, step: 1, hint: "1–720" },
+  { key: "max_drawdown_pct", label: "Max drawdown %", min: 0.5, max: 70, step: 0.5, hint: "step 0.5, max 70" },
+  { key: "downgrade_lcb_floor_r", label: "Downgrade LCB floor (R)", min: -5, max: 2, step: 0.1, hint: "step 0.1, -5 to 2" },
+  { key: "learning_ai_daily_calls", label: "Learning AI daily calls", min: 0, max: 100, step: 1, hint: "0–100, free-only offline quota" },
+];
+
+const LEARNING_CHECKS = [
+  { key: "paused", label: "Pause learning loop" },
+  { key: "advisory_notes_enabled", label: "Advisory historical notes (untrusted context only)" },
+  { key: "agent_predictions_enabled", label: "Optional specialist falsifiable predictions" },
+];
+
+let learningStatusNote = "";
+
+function learningDetail(j) {
+  if (typeof j?.detail === "string") return j.detail;
+  if (Array.isArray(j?.detail) && j.detail.length) return j.detail.map((d) => d?.msg || "Invalid value").join("; ");
+  return "Request refused";
+}
+
+async function loadLearningSettings() {
+  if (location.hash.split("/")[0] !== "#settings") return;
+  const head = h("h3", { id: "learning-settings-h" }, "Learning Loop v2");
+  let cfg;
+  try {
+    const res = await fetch("/api/learning/settings", { cache: "no-store" });
+    const json = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(res.status === 404 ? "endpoint not available" : learningDetail(json));
+    cfg = json;
+  } catch (e) {
+    learningHost.replaceChildren(head, stateMsg("error", `Learning settings unavailable: ${e.message}`));
+    return;
+  }
+
+  const statusEl = h("span", { class: "news-msg", role: "status", "aria-live": "polite" }, learningStatusNote);
+  const checkInputs = {};
+  const numInputs = {};
+
+  const checkRows = LEARNING_CHECKS.map(({ key, label }) => {
+    const id = `ll-${key}`;
+    const input = h("input", { id, type: "checkbox", name: key, checked: !!cfg[key] });
+    checkInputs[key] = input;
+    return h("div", { class: "strat-line" }, input, h("label", { for: id }, label));
+  });
+
+  const numericRows = LEARNING_NUMERIC_FIELDS.map(({ key, label, min, max, step, hint }) => {
+    const id = `ll-${key}`;
+    const hintId = `ll-${key}-hint`;
+    const input = h("input", {
+      id,
+      type: "number",
+      name: key,
+      value: cfg[key] ?? "",
+      min,
+      max,
+      step,
+      required: true,
+      "aria-describedby": hintId,
+    });
+    numInputs[key] = input;
+    return h("div", { class: "strategy-field" },
+      h("label", { for: id }, label),
+      input,
+      h("small", { id: hintId, class: "news-meta" }, `(${hint})`));
+  });
+
+  const pauseBtn = h("button", {
+    type: "button",
+    class: "learning-pause-btn",
+    onclick: async () => {
+      const nextPaused = !cfg.paused;
+      statusEl.textContent = nextPaused ? "Pausing learning..." : "Resuming learning...";
+      try {
+        const res = await fetch("/api/learning/pause", {
+          method: "POST",
+          cache: "no-store",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ paused: nextPaused, reason: "operator_settings_toggle" }),
+        });
+        const json = await res.json().catch(() => null);
+        if (!res.ok) throw new Error(learningDetail(json));
+        learningStatusNote = nextPaused ? "Learning paused (audited)." : "Learning resumed (audited).";
+        await loadLearningSettings();
+      } catch (e) {
+        statusEl.textContent = `Could not update pause state: ${e.message}`;
+      }
+    },
+  }, cfg.paused ? "Resume learning" : "Pause learning");
+
+  const submitBtn = h("button", { type: "submit", class: "learning-save" }, "Save learning settings");
+
+  const form = h("form", {
+    id: "learning-settings-form",
+    class: "strat-row",
+    onsubmit: async (e) => {
+      e.preventDefault();
+      if (!form.reportValidity()) return;
+      const payload = { ...cfg };
+      for (const { key } of LEARNING_CHECKS) payload[key] = checkInputs[key].checked;
+      for (const { key } of LEARNING_NUMERIC_FIELDS) payload[key] = Number(numInputs[key].value);
+      if (payload.min_holdout_signals >= payload.min_total_signals) {
+        statusEl.textContent = "Min holdout signals must be strictly less than min total signals.";
+        return;
+      }
+      submitBtn.disabled = true;
+      statusEl.textContent = "Saving...";
+      try {
+        const res = await fetch("/api/learning/settings", {
+          method: "PUT",
+          cache: "no-store",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const json = await res.json().catch(() => null);
+        if (!res.ok) throw new Error(learningDetail(json));
+        learningStatusNote = "Learning settings saved (audited).";
+        await loadLearningSettings();
+      } catch (err) {
+        statusEl.textContent = `Save refused: ${err.message}`;
+      } finally {
+        submitBtn.disabled = false;
+      }
+    },
+  },
+    h("fieldset", { class: "strat-row" },
+      h("legend", {}, "Learning Loop v2 (Predeclared Criteria & Budgets)"),
+      h("div", { class: "strat-head" },
+        badge(cfg.paused ? "PAUSED" : "ACTIVE", cfg.paused ? "warn" : "pos"),
+        pauseBtn),
+      ...checkRows,
+      h("div", { class: "strat-line" }, ...numericRows)),
+    h("div", { class: "strat-line" }, submitBtn, statusEl));
+
+  learningHost.replaceChildren(
+    head,
+    h("p", { class: "strat-note" }, "Changes are localhost-guarded, audited, and editable only by the human operator. Evolver cannot modify these criteria. Paid Gemini Slot #1 is never used."),
+    form);
+}
+
+window.addEventListener("nexus:view", loadLearningSettings);
+window.addEventListener("hashchange", loadLearningSettings);
+loadLearningSettings();

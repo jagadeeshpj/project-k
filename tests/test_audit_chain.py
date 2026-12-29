@@ -127,12 +127,12 @@ def test_v16_database_is_backfilled_additively_and_idempotently(tmp_path):
     before = rows(path)
     assert [r["id"] for r in before] == [1, 3]
     store = Store(str(path))
-    assert "pre-schema-17" in [b["label"] for b in index_backups(str(path))]
+    assert "pre-schema-18" in [b["label"] for b in index_backups(str(path))]
     after = rows(path)
     assert [{k: r[k] for k in ("id", "event", "detail", "created_at")} for r in after] == before
     assert [r["actor"] for r in after] == ["legacy", "legacy"] and after[1]["prev_hash"] == after[0]["hash"]
     with closing(sqlite3.connect(path)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 17
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 18
     store.audit("new", {})
     assert rows(path)[2]["prev_hash"] == after[1]["hash"] and verify(store)["ok"]
     Store(str(path))

@@ -7,9 +7,13 @@ real ledger, settings, or append-only audit_log tables.
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
+from math import isfinite
 from time import time
 from uuid import uuid4
+
+logger = logging.getLogger("nexus.order_flow")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS order_flow_snapshots (
@@ -137,6 +141,52 @@ def save_snapshot(conn: sqlite3.Connection, row: dict, ts: int | None = None) ->
     )
 
 
+def _validated_stop_and_target(
+    side: str,
+    entry_price: float | None,
+    stop_reference,
+    *,
+    symbol: str = "",
+) -> tuple[float | None, float | None]:
+    """Validate stop direction against side and entry_price.
+
+    BULL requires 0 < stop_price < entry_price (target > entry_price).
+    BEAR requires stop_price > entry_price (target < entry_price).
+    Returns (None, None) when stop_reference is missing, non-finite, or inverted.
+    """
+    if stop_reference is None:
+        return None, None
+    try:
+        stop_f = float(stop_reference)
+    except (TypeError, ValueError):
+        logger.warning("Order flow invalid non-numeric stop_reference=%r for %s %s", stop_reference, symbol, side)
+        return None, None
+    if not isfinite(stop_f) or stop_f <= 0:
+        logger.warning("Order flow invalid stop_reference=%r for %s %s", stop_reference, symbol, side)
+        return None, None
+    if entry_price is None or not isfinite(entry_price) or entry_price <= 0:
+        return stop_f, None
+    if side == "BULL":
+        if stop_f >= entry_price:
+            logger.warning(
+                "Order flow ignoring inverted BULL stop_reference=%.4f >= entry=%.4f for %s",
+                stop_f, entry_price, symbol,
+            )
+            return None, None
+        risk = entry_price - stop_f
+        return stop_f, round(entry_price + 1.5 * risk, 2)
+    if side == "BEAR":
+        if stop_f <= entry_price:
+            logger.warning(
+                "Order flow ignoring inverted BEAR stop_reference=%.4f <= entry=%.4f for %s",
+                stop_f, entry_price, symbol,
+            )
+            return None, None
+        risk = stop_f - entry_price
+        return stop_f, round(entry_price - 1.5 * risk, 2)
+    return stop_f, None
+
+
 def save_alert(conn: sqlite3.Connection, alert: dict, *, cooldown_seconds: int = 300, now: int | None = None) -> dict | None:
     """Persist alert unless an identical dedup_key fired within cooldown_seconds."""
     init(conn)
@@ -149,6 +199,10 @@ def save_alert(conn: sqlite3.Connection, alert: dict, *, cooldown_seconds: int =
     if recent and now_i - int(recent[0]) < cooldown_seconds:
         return None
     aid = alert.get("id") or str(uuid4())
+    side = alert.get("side", "NEUTRAL")
+    raw_px = alert.get("price")
+    px = float(raw_px) if raw_px is not None and isfinite(float(raw_px)) and float(raw_px) > 0 else None
+    stop_p, target_p = _validated_stop_and_target(side, px, alert.get("stop_reference"), symbol=alert["symbol"])
     conn.execute(
         """INSERT INTO order_flow_alerts(
                id,dedup_key,symbol,exchange,alert_type,side,priority,ts,price,reason,
@@ -156,27 +210,20 @@ def save_alert(conn: sqlite3.Connection, alert: dict, *, cooldown_seconds: int =
            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)""",
         (
             aid, dedup, alert["symbol"], alert.get("exchange", "NSE"), alert["alert_type"],
-            alert.get("side", "NEUTRAL"), int(alert.get("priority", 2)), now_i,
-            alert.get("price"), str(alert["reason"])[:400],
+            side, int(alert.get("priority", 2)), now_i,
+            raw_px, str(alert["reason"])[:400],
             alert.get("data_source", "UNAVAILABLE"), alert.get("data_age_seconds"),
             json.dumps(alert.get("indicators") or {}, default=str),
-            alert.get("stop_reference"),
+            stop_p,
             str(alert.get("invalidation_conditions") or "Flow reversal or candle close beyond invalidation level.")[:400],
         ),
     )
-    if alert.get("price") and float(alert["price"]) > 0 and alert.get("data_source") in ("LIVE", "LIVE_TAPE", "SIMULATED"):
-        px = float(alert["price"])
-        stop_p = alert.get("stop_reference")
-        target_p = None
-        if stop_p and alert.get("side") in ("BULL", "BEAR"):
-            risk = abs(px - float(stop_p))
-            if risk > 0:
-                target_p = round(px + 1.5 * risk, 2) if alert["side"] == "BULL" else round(px - 1.5 * risk, 2)
+    if px is not None and alert.get("data_source") in ("LIVE", "LIVE_TAPE", "SIMULATED"):
         conn.execute(
             """INSERT OR IGNORE INTO order_flow_alert_outcomes(
                    alert_id,symbol,side,entry_price,stop_price,target_price,alert_ts,updated_at
                ) VALUES(?,?,?,?,?,?,?,?)""",
-            (aid, alert["symbol"], alert.get("side", "NEUTRAL"), px, stop_p, target_p, now_i, now_i),
+            (aid, alert["symbol"], side, px, stop_p, target_p, now_i, now_i),
         )
     row = conn.execute("SELECT * FROM order_flow_alerts WHERE id=?", (aid,)).fetchone()
     return _alert_to_dict(row)

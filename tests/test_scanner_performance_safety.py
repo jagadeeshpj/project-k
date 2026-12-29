@@ -29,10 +29,10 @@ from fastapi.testclient import TestClient
 
 from backend import app as server
 from backend import candle_cache, shortlist_brain as brain, shortlist_data as sd, shortlist_features as sf
-from backend import shortlist_fixtures as fx, shortlist_store
+from backend import shortlist_fixtures as fx
 from backend.core import SCHEMA_VERSION, Store, verify_audit_chain
 from backend.engine import ROLES, Engine, EngineConfig, Review, save_engine, unanimous
-from backend.lifecycle import IST, SessionSettings, active_session, authorize, enqueue
+from backend.lifecycle import IST, SessionSettings, authorize
 from backend.market_board import _row_outcome, _scan_status, board
 from backend.research import ResearchService, daily_metrics
 from backend.research_state import ResearchSettings, begin, recover_research
@@ -173,7 +173,7 @@ def test_03_rate_limit_429_retries_without_duplicate_batches(tmp_path):
             ok_batches.append(params["instrument_key"])
         return out
 
-    mkt = UpstoxMarket(fetch=limited, token_store=fx.FixtureTokenStore())
+    mkt = UpstoxMarket(fetch=limited, token_store=fx.FixtureTokenStore(), scanner_rate_limit_cooldown_s=1)
     store = _seed_shortlist_store(tmp_path)
     out = _run_with_scheduler(
         lambda s: sd.bulk_quotes(mkt, SETTINGS, s, list(u.instruments), priority=Priority.P3_PROMOTION, now=NOW, max_age_s=0, store=store)
@@ -261,7 +261,7 @@ def test_10_sqlite_consistency_indexes_and_schema_version(tmp_path):
     store = Store(str(tmp_path / "cons.db"))
     store.audit("scanner_test_event", {"ok": True})
     with store.connect() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 17
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 18
         assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         assert conn.execute("PRAGMA foreign_key_check").fetchone() is None
         assert conn.execute("PRAGMA synchronous").fetchone()[0] == 2  # FULL
@@ -302,7 +302,7 @@ def test_12_ai_timeout_never_approves(tmp_path):
 
     eng = Engine(UpstoxMarket(), SlowProviders())
     ev = {"symbol": "INFY", "evidence": {"market": {"source": "fixture"}}}
-    parsed, _latency, err = asyncio.run(eng.review(store, "Momentum", "openai", ev, timeout=0.05))
+    parsed, _latency, err = asyncio.run(eng.review(store, "Momentum", "ollama", ev, timeout=0.05))
     assert parsed is None and err == "Agent deadline elapsed"
 
 
@@ -483,7 +483,7 @@ def test_20_migration_keeps_audit_append_only_trigger(tmp_path):
         conn.execute("PRAGMA user_version=15")
     reopened = Store(store.path)
     with reopened.connect() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 17
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 18
         assert verify_audit_chain(conn, reopened.checkpoint_dir)["ok"]
         with pytest.raises(sqlite3.IntegrityError, match="append-only"):
             conn.execute("UPDATE audit_log SET event='tampered' WHERE id=1")

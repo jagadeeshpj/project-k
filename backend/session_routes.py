@@ -69,17 +69,37 @@ class SessionService:
                          if row["source"] == "LIVE" and row["segment"] in {"NSE_EQ", "BSE_EQ"}}
                 if not fresh or settings.symbols and not any(symbol in fresh for symbol in settings.symbols):
                     raise ValueError("Wait for fresh Upstox equity data in the selected universe")
-                timings = await run_in_threadpool(self.market.get, config, "/v2/market/timings/" + day_key(now))
                 venues = ({("BSE" if symbol.startswith("BSE:") else "NSE") for symbol in settings.symbols}
                           if settings.symbols else {row["segment"].split("_")[0] for row in fresh.values()})
+                probe_symbols = (
+                    [name for name in settings.symbols if name in fresh][:5]
+                    if settings.symbols
+                    else [name for name, _ in sorted(fresh.items(), key=lambda kv: -(float(kv[1].get("volume") or 0)))[:5]]
+                )
+
+                async def _probe_candle(cand):
+                    try:
+                        return cand, await run_in_threadpool(self.market.candles, config, cand, "5m")
+                    except MarketError:
+                        return cand, None
+
+                timings_and_candles = await asyncio.gather(
+                    run_in_threadpool(self.market.get, config, "/v2/market/timings/" + day_key(now)),
+                    *(_probe_candle(cand) for cand in probe_symbols),
+                )
+                timings = timings_and_candles[0]
                 closes = {item["exchange"]: item["end_time"] // 1000 for item in timings
                           if item.get("exchange") in venues and 0 < item["start_time"] <= now * 1000 < item["end_time"]}
                 if closes.keys() != venues:
                     raise ValueError("Official cash market timing is unavailable or closed")
                 close = min(closes.values())
-                symbol = next((name for name in settings.symbols if name in fresh), next(iter(fresh)))
-                bars = await run_in_threadpool(self.market.candles, config, symbol, "5m")
-                if not bars or now - bars[-1]["time"] > 900:
+                symbol = None
+                bars = None
+                for cand, cand_bars in timings_and_candles[1:]:
+                    if cand_bars and now - cand_bars[-1]["time"] <= 900:
+                        symbol, bars = cand, cand_bars
+                        break
+                if not symbol or not bars:
                     raise ValueError("Recent intraday history is unavailable")
                 key = await run_in_threadpool(self.market.symbol_key, config, symbol)
                 await run_in_threadpool(self.market.get, config, "/v2/news",
@@ -104,7 +124,8 @@ class SessionService:
             by_provider.update((route.profile.provider, route.config) for route in routes)
         names = list(by_provider)
         availability = await asyncio.gather(*(self.session_discovery(name, by_provider[name]) for name in names))
-        online = {name: set(item) for name, item in zip(names, availability)}
+        online = {name: {m.removeprefix("models/") if name == "gemini" else m for m in item}
+                  for name, item in zip(names, availability)}
         missing = [role for role, routes in requested.items() if not any(
             (model.removeprefix("models/") if provider == "gemini" else model) in online[provider]
             for provider, model in routes)]
@@ -161,7 +182,7 @@ class SessionService:
         cache_hits = cache_usage.get("hit", 0)
         cache_calls = cache_hits + cache_usage.get("miss", 0)
         return {
-            "defaults": SessionSettings.model_validate_json(baseline[0]) if baseline else SessionSettings(),
+            "defaults": (SessionSettings.model_validate_json(baseline[0]) if baseline else SessionSettings()).model_dump(mode="json"),
             "active": {**current, "entry_cutoff": entry_cutoff(current), "settings": json.loads(current["settings"])}
             if current else None, "recent": past, "state": ("WIND_DOWN" if current["state"] == "ACTIVE" and
             now >= entry_cutoff(current) else current["state"]) if current else "IDLE",
@@ -313,7 +334,9 @@ def session_router(service, current_store, fixture):
     def update_recovery(config: RecoverySettings, request: Request):
         localhost_settings(request)
         store = current_store()
-        store.set_setting("recovery_config", config.model_dump_json())
+        with store.connect() as conn:
+            conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES ('recovery_config',?)", (config.model_dump_json(),))
+            store.audit("recovery_settings_updated", config.model_dump(mode="json"), conn)
         return config
 
     @router.post("/api/recovery/backup")

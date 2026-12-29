@@ -93,7 +93,30 @@ def cloud_bundle(bundle):
     source = bundle.get("evidence", {})
     target = result["evidence"]
     if "market" in source:
-        metrics = numeric(source["market"].get("indicators", {}), ("return_pct", "bar_volatility_pct", "relative_volume", "completed_bars"))
+        indicators = source["market"].get("indicators", {})
+        metrics = numeric(indicators, ("return_pct", "bar_volatility_pct", "relative_volume", "completed_bars",
+                                       "volume_acceleration", "rvol_tod_sessions"))
+        for rvol_field in ("rvol_tod", "rvol_tod_median"):
+            raw_rv = indicators.get(rvol_field) if isinstance(indicators, dict) else None
+            if raw_rv == "MISSING":
+                metrics[rvol_field] = "MISSING"
+            elif number(raw_rv) is not None:
+                metrics[rvol_field] = raw_rv
+        det_raw = indicators.get("deterministic_metrics") if isinstance(indicators, dict) else None
+        if isinstance(det_raw, dict):
+            det_clean = {
+                **numeric(det_raw, ("atr_pct", "rs_vs_index_pct", "cost_to_target_pct", "completed_bar_count")),
+            }
+            for field, allowed in (
+                ("trend_state", {"UP", "DOWN", "FLAT"}),
+                ("vwap_side", {"ABOVE", "BELOW", "AT"}),
+                ("market_regime", {"BROAD_ADVANCE", "BROAD_DECLINE", "MIXED", "NEUTRAL", "TRENDING", "CHOPPY"}),
+            ):
+                picked = choice(det_raw.get(field), allowed)
+                if picked is not None:
+                    det_clean[field] = picked
+            if det_clean:
+                metrics["deterministic_metrics"] = det_clean
         if metrics:
             target["market"] = metrics
     if "news" in source:
@@ -144,7 +167,12 @@ def research_backup_bundle(bundle):
     projected = cloud_bundle(bundle)
     evidence = projected["evidence"]
     allowed = {name: evidence[name] for name in ("market", "news") if name in evidence}
-    ratios = evidence.get("fundamental", {}).get("reported_ratios")
-    if ratios:
-        allowed["fundamental"] = {"reported_ratios": ratios}
+    fund = evidence.get("fundamental", {})
+    fund_out = {}
+    if fund.get("reported_ratios"):
+        fund_out["reported_ratios"] = fund["reported_ratios"]
+    if isinstance(fund.get("earnings"), dict):
+        fund_out["earnings"] = fund["earnings"]
+    if fund_out:
+        allowed["fundamental"] = fund_out
     return {"symbol": projected["symbol"], "evidence": allowed}

@@ -178,9 +178,11 @@ tbody tr:hover td { background: var(--hover); }
 .settings-actions, .coverage-note { padding: 10px 11px; display: flex; gap: 8px; align-items: center; }
 .coverage-note { display: block; border-top: 1px solid var(--line); color: var(--muted); }
 .coverage-note summary { cursor: pointer; }
-.backtest-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); align-items: end; gap: 9px; padding: 11px; border-bottom: 1px solid var(--line); }
+.backtest-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); align-items: end; gap: 9px; padding: 11px; border-bottom: 1px solid var(--line); }
 .backtest-form label { display: grid; gap: 4px; color: var(--muted); }
+.backtest-form label:has(> input[type="checkbox"]) { display: flex; align-items: center; gap: 6px; min-height: 29px; }
 .backtest-form input, .backtest-form select { min-width: 0; width: 100%; }
+.backtest-form input[type="checkbox"] { width: auto; min-height: 0; margin: 0; flex: 0 0 auto; }
 .backtest-form textarea { width: 100%; resize: vertical; font: inherit; color: var(--text); background: var(--raised); border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 8px; }
 #session-manual-permissions { min-width: 0; margin: 0; padding: 5px 10px; border: 1px solid var(--line); border-radius: var(--radius); }
 #session-manual-permissions legend { color: var(--muted); }
@@ -238,7 +240,7 @@ tbody tr:hover td { background: var(--hover); }
 .operation-note { margin: 0; padding: var(--space-3); color: var(--muted); }
 .live-notify-categories { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fit,minmax(180px,1fr)); gap: 4px 10px; }
 .live-notify-categories label { display: flex; align-items: center; gap: 6px; }
-#live-notifications input[type="checkbox"], #engine-cloud-market, #engine-cloud-research, #engine-research-backup, #upstox-rotate { width: auto; min-height: 20px; }
+#live-notifications input[type="checkbox"], #engine-cloud-market, #engine-cloud-research, #engine-research-backup, #upstox-rotate, #upstox-static { width: auto; min-height: 20px; }
 #live-message:empty { display: none; }
 .compact-window .app-shell { grid-template-columns: minmax(0,1fr); }
 .compact-window #rail, .compact-window .index-strip, .compact-window .live-full-only, .compact-window .desk,
@@ -286,6 +288,7 @@ tbody tr:hover td { background: var(--hover); }
 .statusbar { flex: 0 0 auto; z-index: 4; display: flex; align-items: center; gap: 18px; min-height: 26px; padding: 0 12px; border-top: 1px solid var(--line); background: var(--rail); color: var(--muted); font: 10px var(--mono); overflow-x: auto; white-space: nowrap; }
 .statusbar i { margin-right: 5px; }
 .statusbar span:last-child { margin-left: auto; }
+@media (max-width: 560px) { .statusbar { flex-wrap: wrap; gap: 2px 10px; padding: 4px 10px; white-space: normal; } .statusbar span:last-child { margin-left: 0; } }
 dialog { width: min(480px, calc(100vw - 24px)); color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px; }
 dialog::backdrop { background: #050911b3; }
 .palette-query { display: flex; align-items: center; gap: 8px; padding: 8px 0; }

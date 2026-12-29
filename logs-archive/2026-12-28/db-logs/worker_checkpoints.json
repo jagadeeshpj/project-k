@@ -1,0 +1,44 @@
+[
+  {
+    "worker": "backup",
+    "checked_at": 1798430824,
+    "state": "VERIFIED",
+    "detail": "{\"name\": \"nexus-20261228T040656-c405e85f.sqlite\", \"created\": 1798430824, \"sha256\": \"d7257f5a6e004b6543000208466b42b926024a39c149e8e04f6f50d47ee9c09a\", \"bytes\": 350113792, \"label\": \"shutdown\"}"
+  },
+  {
+    "worker": "session",
+    "checked_at": 1798433639,
+    "state": "ENDED",
+    "detail": "{\"id\": \"12007404-06cc-4e4f-bb1d-216f4acd9c81\"}"
+  },
+  {
+    "worker": "watchdog:scanner",
+    "checked_at": 1798434458,
+    "state": "DEGRADED",
+    "detail": "{\"failures\": 1, \"error\": \"OperationalError\", \"frames\": [\"app.py:195:supervise\", \"engine.py:1466:scanner\", \"engine.py:1693:schedule\", \"core.py:323:audit\", \"core.py:332:audit\"]}"
+  },
+  {
+    "worker": "watchdog:discovery",
+    "checked_at": 1798438580,
+    "state": "DEGRADED",
+    "detail": "{\"failures\": 1, \"error\": \"OperationalError\", \"frames\": [\"app.py:195:supervise\", \"market_intelligence.py:464:run\", \"market_intelligence.py:317:perform\"]}"
+  },
+  {
+    "worker": "recovery",
+    "checked_at": 1798450214,
+    "state": "IDLE",
+    "detail": "{\"interrupted\": \"bb6fa674-af8b-40e2-8c64-fdea86bdcdab\", \"recovery_required\": 0, \"downtime_gap\": {\"start\": \"2026-12-28T09:29:09+00:00\", \"end\": \"2026-12-28T09:30:12+00:00\", \"seconds\": 63, \"intragap\": \"intragap path unknown\"}, \"cash_paise\": 752547, \"reserved_cash_paise\": 0, \"positions\": [{\"symbol\": \"ORIENTHOT\", \"quantity\": 4, \"cost_paise\": 72072}, {\"symbol\": \"QPOWER\", \"quantity\": 1, \"cost_paise\": 175075}], \"unresolved\": 0}"
+  },
+  {
+    "worker": "protection",
+    "checked_at": 1798450880,
+    "state": "CONNECTED",
+    "detail": "{\"positions_without_fresh_quotes\": []}"
+  },
+  {
+    "worker": "scanner",
+    "checked_at": 1798450897,
+    "state": "ACTIVE",
+    "detail": "{\"eligible\": 142, \"session\": \"6ddba6f1-6021-49ae-bda0-34d6d266258b\"}"
+  }
+]

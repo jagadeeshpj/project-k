@@ -5,6 +5,7 @@ from time import time
 from fastapi import APIRouter, Request
 
 from backend import daily_loss, paper_execution
+from backend.cash_equity_costs import compute_r_multiple
 from backend.core import STARTING_CAPITAL, snapshot, verify_audit_chain
 from backend.lifecycle import day_key, paise, reconcile
 from backend.upstox import load_settings as load_market_settings
@@ -21,7 +22,13 @@ def guardian_router(current_store, market):
         now = time()
         today = day_key(int(now))
         quotes, q_overall = market.quote_snapshot()
-        account = snapshot(store, quotes)
+        pos_marks = None
+        if hasattr(market, "position_marks"):
+            with store.connect() as conn:
+                held_syms = [r[0] for r in conn.execute("SELECT symbol FROM positions WHERE quantity>0 ORDER BY symbol")]
+            if held_syms:
+                pos_marks = market.position_marks(held_syms)
+        account = snapshot(store, quotes, position_marks=pos_marks)
         with market.lock:
             catalog = {symbol: item.get("instrument_key") for symbol, item in market.catalog.items()}
             labels = {symbol: item.get("sector") for symbol, item in market.catalog.items()}
@@ -55,6 +62,14 @@ def guardian_router(current_store, market):
                 terms = conn.execute("SELECT origin,created FROM paper_position_terms WHERE symbol=?", (symbol,)).fetchone()
                 first = conn.execute("SELECT MIN(created_at) FROM orders WHERE symbol=? AND side='BUY' AND status='FILLED'",
                                      (symbol,)).fetchone()[0]
+                opening_buy = conn.execute(
+                    """SELECT o.fee_paise, s.details AS sizing
+                       FROM orders o
+                       LEFT JOIN paper_order_sizing s ON s.order_id=o.id
+                       WHERE o.symbol=? AND o.side='BUY' AND o.status='FILLED'
+                       ORDER BY o.id ASC LIMIT 1""",
+                    (symbol,),
+                ).fetchone()
                 plan = conn.execute("""SELECT t.reason,t.score FROM paper_trade_plans t JOIN orders o ON o.id=t.order_id
                                        WHERE t.symbol=? ORDER BY o.id DESC LIMIT 1""", (symbol,)).fetchone()
                 decision = conn.execute("""SELECT d.id,d.action,d.score FROM decisions d WHERE d.symbol=?
@@ -89,9 +104,33 @@ def guardian_router(current_store, market):
                         if (target_val is not None and risk_dist and risk_dist > 0 and target_val > ref_entry)
                         else None
                     )
-                    r_mult = (
+                    r_mult_gross = (
                         round((p["mark"] - ref_entry) / risk_dist, 2)
                         if (p["mark"] is not None and risk_dist and risk_dist > 0)
+                        else None
+                    )
+                    entry_fee_paise = (
+                        int(opening_buy["fee_paise"])
+                        if (opening_buy and opening_buy["fee_paise"] is not None)
+                        else 0
+                    )
+                    net_risk_paise = None
+                    if opening_buy and opening_buy["sizing"]:
+                        try:
+                            sizing_data = json.loads(opening_buy["sizing"])
+                            raw_net_risk = sizing_data.get("net_risk_paise")
+                            if isinstance(raw_net_risk, (int, float)) and raw_net_risk > 0:
+                                net_risk_paise = int(raw_net_risk)
+                        except (ValueError, TypeError, AttributeError):
+                            net_risk_paise = None
+                    if net_risk_paise is None and stop_val is not None:
+                        entry_paise = paise(ref_entry)
+                        stop_paise = paise(stop_val)
+                        if entry_paise > stop_paise:
+                            net_risk_paise = p["quantity"] * (entry_paise - stop_paise) + entry_fee_paise
+                    r_mult = (
+                        compute_r_multiple(unrl - entry_fee_paise, net_risk_paise)
+                        if (unrl is not None and net_risk_paise is not None)
                         else None
                     )
                     rr_info = {
@@ -99,18 +138,28 @@ def guardian_router(current_store, market):
                         "target_distance_pct": target_dist_pct,
                         "rr_ratio": rr_ratio,
                         "r_multiple_current": r_mult,
+                        "r_multiple_gross": r_mult_gross,
                     }
                 q_item = quotes.get(symbol) if isinstance(quotes, dict) else None
-                day_chg = q_item.get("change_pct") if isinstance(q_item, dict) else None
+                pm_item = pos_marks.get(symbol) if isinstance(pos_marks, dict) else None
+                day_chg = q_item.get("change_pct") if isinstance(q_item, dict) and q_item.get("change_pct") is not None else (
+                    pm_item.get("change_pct") if isinstance(pm_item, dict) else None
+                )
                 rows.append({"symbol": symbol, "exchange": "BSE" if symbol.startswith("BSE:") else "NSE",
                              "quantity": p["quantity"], "average_price": p["average_price"], "cost_paise": cost_p,
-                             "mark": p["mark"], "day_change_pct": day_chg, "unrealized_paise": unrl,
+                             "mark": p["mark"],
+                             "mark_source": p.get("mark_source"),
+                             "mark_timestamp": p.get("mark_timestamp"),
+                             "mark_fetched_at": p.get("mark_fetched_at"),
+                             "mark_freshness_s": p.get("mark_freshness_s"),
+                             "mark_fallback": p.get("mark_fallback", False),
+                             "mark_reject_reason": p.get("mark_reject_reason"),
+                             "day_change_pct": day_chg, "unrealized_paise": unrl,
                              "opened_at": first, "origin": terms["origin"] if terms else None,
                              "stop": stop_val, "target": target_val, "risk_reward": rr_info,
                              "thesis": plan["reason"] if plan and plan["reason"] else None,
                              "decision": dict(decision) if decision else None,
                              "sector": sectors.get(catalog.get(symbol)) or labels.get(symbol)})
-            equity_paise = paise(account["equity"]) if account["equity"] is not None else None
             for r in rows:
                 r["allocation_pct"] = (round(100 * r["quantity"] * r["mark"] / account["equity"], 2)
                                        if r["mark"] is not None and account["equity"] else None)

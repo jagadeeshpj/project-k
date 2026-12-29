@@ -11,7 +11,21 @@ npm ci
 .\.venv\Scripts\python.exe -m uvicorn backend.app:app --host 127.0.0.1 --port 8001
 ```
 
-Open http://127.0.0.1:8001. API documentation is at `/docs`. Scroll to the blotter and ticket in Command centre, or open Portfolio & orders. Ctrl+K searches for an instrument or workspace.
+Open http://127.0.0.1:8001. The workstation uses a five-workspace vanilla-JS interface: **HOME** (`#home`), **DISCOVER** (`#discover`), **AI RESEARCH** (`#ai-research`), **PORTFOLIO** (`#portfolio`), and **ACTIVITY** (`#activity`), plus **Settings** (`#settings`). API documentation is at `/docs`. Ctrl+K searches for an instrument or workspace.
+
+Settings and mutation routes (including `PUT /api/preferences` and `POST /api/backtests`) enforce the `localhost_settings` guard. Real broker execution remains permanently locked (`REAL_ORDERS_PERMITTED=False`, `live_execution_enabled=False`).
+
+### M1a/M1b Passive Market Recorder (Default OFF)
+
+M1a freezes the canonical zero-side-effect `backend/market_schema/` package (`SCHEMA_VERSION = 1`, integer paise, UTC ns) and additive SQLite Schema v18 (`market_instruments`, `corporate_actions`). M1b adds a non-blocking raw-tap recorder (`backend/recorder.py`), recorder-thread DQ gate `R1`–`R9` (`backend/dq_gate.py`), and monotonic hop timing (`backend/hop_timing.py`), all disabled by default:
+
+- `NEXUS_RECORDER=false` — enable passive raw-tap recording via `queue.put_nowait()` only.
+- `NEXUS_DQ_GATE=false` — enable `R1`–`R9` DQ bitmask flagging in the recorder thread.
+- `NEXUS_HOP_TIMING=false` — enable monotonic hop histograms & `EventLoopLagMonitor`.
+- `NEXUS_RECORDER_FORMAT=auto` — tri-codec fallback: `parquet` → `jsonl_zst` (Python 3.14+ stdlib `compression.zstd`) → `jsonl_gz` (stdlib `gzip`).
+- `NEXUS_RECORDER_QUEUE_SIZE=16384`, `NEXUS_RECORDER_MIN_FREE_MB=512`, `NEXUS_RECORDER_DIR=<db_dir>/market`.
+
+Inspect recorder state on localhost via `GET /api/system/recorder`. See [Architecture v3.2](docs/ARCHITECTURE_V3_2.md), [Decision Records](docs/DECISION_RECORDS.md), and [Market Schema](docs/MARKET_SCHEMA.md).
 
 Open **Upstox market data** to enter the Analytics Token and test the connection. Use **AI integrations** to enable inference and **Autonomous engine** to start in Monitor only. See the [API integration guide](API_INTEGRATION_GUIDE.md) and [agent guide](AGENT_CONFIGURATION_GUIDE.md).
 

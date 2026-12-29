@@ -34,6 +34,8 @@ WINDOW = 48 * 3600
 
 def _conn(store):
     conn = store.connect()
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=10000")
     conn.executescript(SCHEMA)
     return conn
 

@@ -14,10 +14,29 @@ from backend.lifecycle import IST, paise
 from backend.terminal import INTERVALS, candles
 
 CENT = Decimal("0.01")
+SPLIT_GAP_THRESHOLD = Decimal("0.35")
 
 
 def rounded(value: Decimal) -> Decimal:
     return value.quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def detect_unadjusted_actions(bars: list["Candle"],
+                              corporate_action_dates: list[str] | None = None) -> tuple[list[str], list[str]]:
+    """Flag split-like inter-bar price gaps or explicit corporate action dates without mutating fills."""
+    action_dates = {item.strip() for item in corporate_action_dates if item.strip()} if corporate_action_dates else set()
+    affected: set[str] = set()
+    prev_close: Decimal | None = None
+    for bar in bars:
+        day_iso = datetime.fromtimestamp(bar.time, IST).date().isoformat()
+        if prev_close is not None and prev_close > 0 and abs(bar.open / prev_close - 1) >= SPLIT_GAP_THRESHOLD:
+            affected.add(day_iso)
+        if day_iso in action_dates:
+            affected.add(day_iso)
+        prev_close = bar.close
+    unadjusted_dates = sorted(affected)
+    data_warnings = ["UNADJUSTED_WARNING"] if unadjusted_dates else []
+    return data_warnings, unadjusted_dates
 
 
 class Candle(BaseModel):
@@ -53,6 +72,7 @@ class BacktestRequest(BaseModel):
     bars: list[Candle] | None = Field(default=None, min_length=3, max_length=5000)
     start: date | None = None
     end: date | None = None
+    corporate_action_dates: list[str] | None = None
 
 
 def dataset(request: BacktestRequest):
@@ -144,6 +164,7 @@ def run_backtest(request: BacktestRequest) -> dict:
             closes = [item.close for item in bars[index + 1 - request.window:index + 1]]
             desired = int(bar.close > sum(closes) / request.window)
 
+    data_warnings, unadjusted_dates = detect_unadjusted_actions(bars, request.corporate_action_dates)
     estimated_liquidation = value
     if quantity:
         settle = fill_price(paise(bars[-1].close), "SELL") * quantity
@@ -166,4 +187,6 @@ def run_backtest(request: BacktestRequest) -> dict:
         "open_quantity": quantity,
         "equity": equity,
         "fills": fills,
+        "data_warnings": data_warnings,
+        "unadjusted_dates": unadjusted_dates,
     }

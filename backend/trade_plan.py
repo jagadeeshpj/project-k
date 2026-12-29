@@ -3,7 +3,6 @@
 from dataclasses import asdict
 from datetime import datetime, time as clock
 from decimal import Decimal, ROUND_HALF_UP
-import json
 from typing import Literal
 from uuid import uuid4
 
@@ -87,10 +86,12 @@ def assess(conn, plan, symbol, tick, terms, setup, now, buy_cap, issuer=None):
     check("Daily trend", closing or trend.get("passed"), False, trend.get("detail", "Unavailable"), "Review stock trend evidence.")
     local = datetime.fromtimestamp(now, IST)
     check("Entry window", closing or local.time() < clock(14), not closing, local.strftime("%H:%M:%S IST"), "The new-entry checklist closes at 14:00 IST.")
+    from backend.paper_execution import pending_reserved_paise
+
     cash = paise(conn.execute("SELECT value FROM settings WHERE key='cash'").fetchone()[0])
     cost = entry * quantity + first.total
     committed = conn.execute("SELECT COALESCE(SUM(cost_paise),0) FROM positions").fetchone()[0]
-    reserved = cash_reserved(conn)
+    reserved = cash_reserved(conn) + pending_reserved_paise(conn)
     available = min(cash - reserved, buy_cap, settings.capital_rupees * 100 - committed - reserved) if settings else 0
     size_ok = quantity <= held[0] if closing else side == "BUY" and cost <= available and settings and risk <= settings.max_position_risk_rupees * 100
     check("Capital and position size", size_ok, True, f"Settlement {money(cost)} · Available {money(max(0, available))}", "Reduce quantity or review the active session caps.")

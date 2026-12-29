@@ -31,3 +31,6 @@ data/.migrate-stage-*/
 *.pem
 *.token
 *.secret
+
+# Playwright E2E generated screenshots (default redirected to OS temp dir)
+docs/redesign/screenshots/

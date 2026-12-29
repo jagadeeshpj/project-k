@@ -204,7 +204,7 @@ def test_resume_respects_estop_and_caps(tmp_path):
     assert d.resume_interrupted(emergency_stop=False, window="market", cycle_dispatched=0,
                                 settings=ShortlistSettings(ai_daily_calls=40), now=NOW) == []  # under the reserves
     assert d.resume_interrupted(emergency_stop=False, window="market", cycle_dispatched=0,
-                                settings=ShortlistSettings(), now=NOW) == rids[:1]  # only A was RUNNING; B is still open
+                                settings=ShortlistSettings(), now=NOW) == rids[:min(len(rids), research_state.MAX_CONCURRENT_INDIVIDUAL)]
 
 
 def test_daily_cap_counts_outstanding_jobs_and_reserves(tmp_path):
@@ -345,3 +345,23 @@ def test_runs_table_is_additive_and_idempotent(tmp_path):
     with store.connect() as c:
         assert c.execute("SELECT research_id FROM shortlist_research_runs").fetchall()[0][0] == rid
         assert c.execute("SELECT COUNT(*) FROM shortlist_research_runs").fetchone()[0] == 1
+
+
+def test_claim_drops_ineligible_non_held_catalog_symbol(tmp_path):
+    store, d, _ = setup(tmp_path)
+    with store.connect() as c:
+        c.execute(
+            "INSERT INTO discovery_catalog(instrument_key,symbol,exchange,eligible,active,first_seen,last_seen) "
+            "VALUES('NSE_EQ|INE_BAD','AERONEU','NSE',0,1,'2026-01-01','2026-12-24')"
+        )
+        c.execute(
+            "INSERT INTO discovery_catalog(instrument_key,symbol,exchange,eligible,active,first_seen,last_seen) "
+            "VALUES('NSE_EQ|INE_OK','GOODCO','NSE',1,1,'2026-01-01','2026-12-24')"
+        )
+        c.commit()
+    enqueue(store, d, ["AERONEU", "GOODCO"])
+    go(d)
+    with store.connect() as c:
+        rows = {r[0]: (r[1], r[2]) for r in c.execute("SELECT symbol,state,outcome FROM shortlist_research")}
+    assert rows["AERONEU"][0] == "DROPPED" and "ineligible_in_catalog" in rows["AERONEU"][1]
+    assert rows["GOODCO"][0] == "DISPATCHED"

@@ -3,7 +3,27 @@
 // Strictly simulated local paper fills through existing /api/paper-orders/* endpoints. Zero live broker paths.
 import { h, badge, stateMsg, fmtNum, fmtMoney, NexusStore } from "/assets/ws/ui.js";
 
+const DEFAULT_TICK_PAISE = 5;
 const paise = (v) => (v == null ? null : v / 100);
+const fmtPaise = (p) => `${Math.floor(p / 100)}.${String(p % 100).padStart(2, "0")}`;
+const resolveTickMeta = (q) => {
+  const raw = q?.tick_size ?? q?.microstructure?.tick_size;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return { tickPaise: DEFAULT_TICK_PAISE, defaulted: true };
+  const scaled = n * 100;
+  const rounded = Math.round(scaled);
+  if (rounded < 1 || rounded > 10000 || Math.abs(scaled - rounded) > 1e-6) {
+    return { tickPaise: DEFAULT_TICK_PAISE, defaulted: true };
+  }
+  return { tickPaise: rounded, defaulted: Boolean(q?.tick_size_defaulted) };
+};
+const priceInputToPaise = (raw) => {
+  const s = String(raw ?? "").trim();
+  if (!s) return null;
+  if (!/^\d+(?:\.\d{1,2})?$/.test(s)) return NaN;
+  const [whole, frac = ""] = s.split(".");
+  return Number(whole) * 100 + Number(frac.padEnd(2, "0"));
+};
 let dialog = null;
 let ctl = null;
 
@@ -21,16 +41,65 @@ function ensureDrawer() {
   const tgt = h("input", { id: "pt-target", type: "number", step: "0.05", min: "0.05", placeholder: "Target ₹", "aria-label": "Target price" });
   const confirmChk = h("input", { id: "pt-manual-confirm", type: "checkbox" });
   const out = h("div", { class: "pt-result", "data-testid": "paper-ticket-output", role: "status", "aria-live": "polite" });
+  const tickHint = h("div", { class: "pt-rr", "data-testid": "paper-tick-hint" }, "Tick size: ₹0.05 (default). Backend integer-paise validation is authoritative.");
+  const tickWarn = h("div", { class: "pt-result refused", "data-testid": "paper-tick-validation", role: "alert", "aria-live": "polite", hidden: true });
   const rrStrip = h("div", { class: "pt-rr", "data-testid": "paper-rr-strip" }, "Add Stop / Target or click Preview for R:R and breakeven.");
   const depthBox = h("div", { class: "pt-depth", "data-testid": "guardian-depth-card" }, stateMsg("empty", "Open ticket for live quote & depth."));
 
   const wrap = (lbl, el) => h("label", { class: "pt-field" }, lbl, el);
   const fLim = wrap("Limit ₹", lim);
   const fTrg = wrap("Trigger ₹", trg);
+  const tickInputs = [
+    ["Limit", lim],
+    ["Trigger", trg],
+    ["Stop-Loss", stop],
+    ["Target", tgt],
+  ];
 
   let reqId = null, lastQuote = null, lastPreview = null, qTimer = null, qSeq = 0;
+  let tickPaise = DEFAULT_TICK_PAISE, tickDefaulted = true;
 
   const submitBtn = h("button", { type: "submit", id: "pt-submit", class: "pt-btn buy", disabled: true }, "Submit Paper BUY");
+
+  const syncTickValidation = () => {
+    const stepStr = fmtPaise(tickPaise);
+    const msgs = [];
+    for (const [label, el] of tickInputs) {
+      el.step = stepStr;
+      el.min = stepStr;
+      const val = el.value.trim();
+      const px = priceInputToPaise(val);
+      let msg = "";
+      if (px !== null) {
+        if (!Number.isInteger(px) || px <= 0) {
+          msg = `${label} ₹${val} must be a positive price with at most 2 decimals (tick ₹${stepStr}).`;
+        } else {
+          const rem = px % tickPaise;
+          if (rem !== 0) {
+            const down = px - rem;
+            const up = down + tickPaise;
+            msg = `${label} ₹${fmtPaise(px)} is off-tick for ₹${stepStr} tick (nearest valid: ₹${fmtPaise(down)} or ₹${fmtPaise(up)}).`;
+          }
+        }
+      }
+      el.setCustomValidity(msg);
+      if (msg) {
+        el.setAttribute("aria-invalid", "true");
+        msgs.push(msg);
+      } else {
+        el.removeAttribute("aria-invalid");
+      }
+    }
+    form.dataset.tickSize = stepStr;
+    tickHint.textContent = `Tick size: ₹${stepStr}${tickDefaulted ? " (default)" : ""} · Backend integer-paise validation is authoritative.`;
+    if (msgs.length) {
+      tickWarn.hidden = false;
+      tickWarn.textContent = msgs.join(" ");
+    } else {
+      tickWarn.hidden = true;
+      tickWarn.textContent = "";
+    }
+  };
 
   const renderRR = () => {
     const serverRR = lastPreview?.risk_reward;
@@ -63,6 +132,7 @@ function ensureDrawer() {
     submitBtn.disabled = !confirmChk.checked;
     fLim.classList.toggle("is-dim", otype.value !== "LIMIT");
     fTrg.classList.toggle("is-dim", !["STOP_LOSS", "TARGET"].includes(otype.value));
+    syncTickValidation();
     renderRR();
   };
 
@@ -106,12 +176,17 @@ function ensureDrawer() {
       if (seq !== qSeq) return;
       if (!res.ok) throw new Error(typeof j.detail === "string" ? j.detail : "Quote unavailable");
       lastQuote = j;
+      ({ tickPaise, defaulted: tickDefaulted } = resolveTickMeta(j));
       renderDepth(j);
+      syncTickValidation();
       renderRR();
     } catch (e) {
       if (seq !== qSeq) return;
       lastQuote = null;
+      tickPaise = DEFAULT_TICK_PAISE;
+      tickDefaulted = true;
       renderDepth({ error: e.message });
+      syncTickValidation();
     }
   };
   const queueQuote = () => { clearTimeout(qTimer); qTimer = setTimeout(fetchQuote, 250); };
@@ -219,6 +294,8 @@ function ensureDrawer() {
       h("button", { type: "button", onclick: () => addQty(5) }, "+5"),
       h("button", { type: "button", onclick: () => addQty(10) }, "+10"),
       h("button", { type: "button", onclick: setMax }, "Max")),
+    tickHint,
+    tickWarn,
     rrStrip,
     h("label", { class: "pt-confirm-row" },
       confirmChk,

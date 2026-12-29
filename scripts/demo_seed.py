@@ -235,7 +235,9 @@ def seed(db, as_of=None, seed_positions=True):
         conn.execute("COMMIT")
         if seed_positions:
             # PASS verdicts (5-minute TTL by design) then genuine paper fills through core.execute, as the API does in fixture mode.
+            from backend import daily_loss
             from backend.core import INSTRUMENTS
+            from backend.lifecycle import paise
             with store.connect() as c2:
                 manifest["cash_before"] = c2.execute("SELECT value FROM settings WHERE key='cash'").fetchone()[0]
                 before_audit = c2.execute("SELECT COALESCE(MAX(id),0) FROM audit_log").fetchone()[0]
@@ -246,9 +248,15 @@ def seed(db, as_of=None, seed_positions=True):
                     record_verdict(c2, symbol=symbol, issuer=None, result={"verdict": "PASS", "data_state": "FRESH", "reasons": [], "flags": [], "warnings": []},
                                    original_reviews={}, forced=None, threshold_days=135, now=int(time.time()), candidate_id=f"demo-{symbol}", research_id=MARK)
                 c2.execute("COMMIT")
-            for symbol, (qty, stop, target) in POSITIONS.items():
-                execute(store, symbol, "BUY", qty, INSTRUMENTS[symbol]["price"])  # plain paper fill, gate-checked like any manual buy
-                manifest["positions"].append(symbol)
+            # Scoped fixture marks while seeding this temp DB so daily_loss.check_buy can price earlier demo fills.
+            prev_marks = daily_loss.mark_source
+            daily_loss.mark_source = lambda symbols: {s: paise(INSTRUMENTS[s]["price"]) for s in symbols if s in POSITIONS}
+            try:
+                for symbol, (qty, stop, target) in POSITIONS.items():
+                    execute(store, symbol, "BUY", qty, INSTRUMENTS[symbol]["price"])  # plain paper fill, gate-checked like any manual buy
+                    manifest["positions"].append(symbol)
+            finally:
+                daily_loss.mark_source = prev_marks
             with store.connect() as c2:  # protective-exit policy rows (stops/targets) only add protection
                 c2.executemany("INSERT INTO managed_positions(symbol,stop,target) VALUES (?,?,?)", [(s, v[1], v[2]) for s, v in POSITIONS.items()])
             with store.connect() as c2:

@@ -1,4 +1,4 @@
-import { h, panel, table, metric, badge, stateMsg, tabs, subview, onView, safeRead, selectSymbol, fmtNum, fmtPct, fmtMoney, fmtTime, tone } from "/assets/ws/ui.js";
+import { h, panel, table, metric, badge, stateMsg, tabs, subview, onView, safeRead, selectSymbol, fmtNum, fmtPct, fmtMoney, fmtTime, updatedTag, tone } from "/assets/ws/ui.js";
 import { NexusStore } from "/assets/nexus-store.js";
 import { mountGatePanel } from "/assets/ws/gate-panel.js";
 import { mountScenarios } from "/assets/ws/forecast.js";
@@ -67,7 +67,12 @@ function computeVerdict(analysis, decision) {
     return { verdict: "BLOCKED", reason: "Issuer compliance hold or deterministic block is active.", consensus, gate: gateVerdict };
   }
   if (hasStalePrice) {
-    return { verdict: "INSUFFICIENT DATA", reason: analysis.price?.state !== "ok" ? (analysis.price?.reason || "Price unavailable.") : "Market price is stale or unavailable; failing closed.", consensus, gate: gateVerdict };
+    const reason = analysis.price?.state !== "ok"
+      ? (gateVerdict === "PASS"
+        ? "Market closed / no fresh quote for this symbol; failing closed (Investor Gate PASS on file)."
+        : (analysis.price?.reason || "Price unavailable."))
+      : "Market price is stale or unavailable; failing closed.";
+    return { verdict: "INSUFFICIENT DATA", reason, consensus, gate: gateVerdict };
   }
   if (decision?.action === "BUY" && buyVotes === 5 && gateVerdict === "PASS") {
     return { verdict: "BUY ELIGIBLE", reason: "All 5 specialists approved and deterministic Investor Gate passed. Manual paper-order review still required.", consensus, gate: gateVerdict };
@@ -76,7 +81,7 @@ function computeVerdict(analysis, decision) {
     return { verdict: "AVOID", reason: decision?.reason || analysis.reasons_to_avoid?.[0]?.text || "Specialist review or risk signals advise avoiding.", consensus, gate: gateVerdict };
   }
   if (gateVerdict === "HOLD" || decision?.action === "HOLD") {
-    return { verdict: "HOLD", reason: analysis.gate?.reasons?.join("; ") || decision?.reason || "Hold pending stronger evidence or gate resolution.", consensus, gate: gateVerdict };
+    return { verdict: "HOLD", reason: analysis.gate?.reasons?.join("; ") || decision?.reason || "Hold off on entry pending stronger evidence or gate resolution (does not mean you hold shares).", consensus, gate: gateVerdict };
   }
   if (analysis.reasons_to_buy?.length) {
     return { verdict: "WATCH", reason: "Constructive signals present, but full 5/5 specialist approval + PASS gate is not yet met.", consensus, gate: gateVerdict };
@@ -129,14 +134,19 @@ function buildHeader(root, analysis, vInfo) {
         }, "Review Paper Order")),
       statusEl),
     symbol ? h("div", { class: "air-summary-row" },
-      h("span", { class: "air-sym-title" }, h("strong", {}, symbol), h("span", {}, analysis?.name || exch)),
+      h("span", { class: "air-sym-title" }, h("strong", {}, symbol), analysis?.name ? h("span", {}, analysis.name) : null),
       badge(exch, ""),
       priceObj?.state === "ok"
         ? h("span", { class: "air-price" }, fmtMoney(priceObj.value), " ", h("span", { class: tone(priceObj.change_pct) === "pos" ? "air-pos" : tone(priceObj.change_pct) === "neg" ? "air-neg" : "air-muted" }, fmtPct(priceObj.change_pct)), " ", prov("V"))
         : badge("PRICE UNAVAILABLE", "warn"),
       badge(src, freshKind),
-      priceObj?.observed_at ? h("span", { class: "air-muted" }, `Updated ${fmtTime(priceObj.observed_at)}`) : null,
-      badge(vInfo.verdict, VERDICT_KIND[vInfo.verdict] || "warn"),
+      priceObj?.observed_at ? h("span", { class: "air-muted" }, `Quote ${fmtTime(priceObj.observed_at)}`) : null,
+      updatedTag(Date.now(), { label: "Updated", testid: "ai-research-last-updated" }),
+      (() => {
+        const b = badge(vInfo.verdict === "HOLD" ? "HOLD OFF" : vInfo.verdict, VERDICT_KIND[vInfo.verdict] || "warn");
+        if (vInfo.verdict === "HOLD") b.title = "Hold off — entry not approved (does not mean you hold shares)";
+        return b;
+      })(),
       h("span", { class: "air-muted" }, `Consensus: ${vInfo.consensus}`),
       badge(`Gate: ${vInfo.gate}`, vInfo.gate === "PASS" ? "pos" : vInfo.gate === "BLOCKED" ? "neg" : "warn")) : null);
 }
@@ -160,13 +170,22 @@ async function mountPriceChart(host) {
   const canvas = h("div", { class: "air-chart-canvas" });
   host.replaceChildren(canvas);
   const w = Math.max(300, host.clientWidth || 620);
+  const istTickFmt = new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hour12: false });
+  const istDateFmt = new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short" });
+  const fmtChartTime = (t) => {
+    if (typeof t === "string") return t;
+    if (t && typeof t === "object" && "year" in t) return `${t.year}-${String(t.month).padStart(2, "0")}-${String(t.day).padStart(2, "0")}`;
+    const d = new Date(Number(t) * 1000);
+    return Number.isNaN(d.getTime()) ? String(t) : (chartInterval === "1d" ? istDateFmt.format(d) : istTickFmt.format(d));
+  };
   const chart = window.LightweightCharts.createChart(canvas, {
     width: w,
     height: 290,
     layout: { background: { color: "transparent" }, textColor: "#94a3b8" },
     grid: { vertLines: { color: "rgba(148,163,184,0.12)" }, horzLines: { color: "rgba(148,163,184,0.12)" } },
     rightPriceScale: { borderColor: "rgba(148,163,184,0.2)" },
-    timeScale: { borderColor: "rgba(148,163,184,0.2)", timeVisible: chartInterval !== "1d" },
+    localization: { timeFormatter: (t) => `${fmtChartTime(t)}${chartInterval !== "1d" ? " IST" : ""}` },
+    timeScale: { borderColor: "rgba(148,163,184,0.2)", timeVisible: chartInterval !== "1d", tickMarkFormatter: (t) => fmtChartTime(t) },
   });
   chartInst = chart;
   const formatted = bars.map((b) => {
@@ -219,7 +238,11 @@ function buildVerdictCard(analysis, decision, vInfo, gateBox) {
 
   return panel("Final AI Verdict & Risk Framing", h("div", {},
     h("div", { class: "air-verdict-head" },
-      badge(vInfo.verdict, VERDICT_KIND[vInfo.verdict] || "warn"),
+      (() => {
+        const b = badge(vInfo.verdict === "HOLD" ? "HOLD OFF" : vInfo.verdict, VERDICT_KIND[vInfo.verdict] || "warn");
+        if (vInfo.verdict === "HOLD") b.title = "Hold off — entry not approved (does not mean you hold shares)";
+        return b;
+      })(),
       badge("COMPUTED / AI", "info"),
       h("span", { class: "air-muted" }, `Consensus ${vInfo.consensus} · Gate ${vInfo.gate}`)),
     h("p", { class: "air-verdict-reason" }, vInfo.reason),
@@ -256,7 +279,13 @@ async function tabTechnical(body) {
         { key: "name", label: "Timeframe" },
         { key: "state", label: "State", render: (r) => h("span", {}, r.state, prov(r.state === "INSUFFICIENT_DATA" ? "–" : "C")) },
         { key: "detail", label: "Detail" },
-      ], ["weekly", "daily", "hourly"].map((k) => ({ name: k, state: data.stock?.[k]?.state ?? "INSUFFICIENT_DATA", detail: data.stock?.[k]?.slope_pct ?? data.stock?.[k]?.required ?? "—" }))),
+      ], ["weekly", "daily", "hourly"].map((k) => {
+        const tf = data.stock?.[k] || {};
+        const detail = tf.close != null && tf.ma != null
+          ? `Close ${fmtMoney(tf.close)} vs MA ${fmtMoney(tf.ma)}${tf.samples != null ? ` (${tf.samples} bars)` : ""}`
+          : tf.required != null ? `Need ${tf.required} bars (have ${tf.samples ?? 0})` : "—";
+        return { name: k, state: tf.state ?? "INSUFFICIENT_DATA", detail };
+      })),
       ...(data.data_warnings || []).map((w) => h("p", { class: "rt-note" }, w)),
     );
   }
@@ -368,13 +397,14 @@ async function tabOrderFlow(body) {
     return;
   }
   const vp = vpRes.data || {};
+  const vpSource = vp.bar_source || vp.profile?.source || vp.data_source || "UNAVAILABLE";
   const p = vp.profile || {};
   const bins = (p.bins || []).slice(-18);
-  const maxBin = Math.max(1, ...bins.map((b) => Number(b.total || b.volume || 0)));
+  const maxBin = Math.max(1, ...bins.map((b) => Number(b.volume ?? b.total ?? 0)));
   const myBlocks = [...(blkRes.data?.active || []), ...(blkRes.data?.excluded || [])].filter((b) => String(b.symbol || "").toUpperCase() === symBase);
 
   body.replaceChildren(
-    h("p", { class: "rt-note" }, badge("NSE F&O ORDER FLOW", "info"), " Data source: ", badge(vp.data_source || "UNAVAILABLE", /LIVE/i.test(vp.data_source) ? "pos" : "warn"), " · Signals never override 5-specialist consensus or Risk Guardian."),
+    h("p", { class: "rt-note" }, badge("NSE F&O ORDER FLOW", "info"), " Data source: ", badge(vpSource, /LIVE/i.test(vpSource) ? "pos" : "warn"), " · Signals never override 5-specialist consensus or Risk Guardian."),
     h("div", { class: "rt-metrics" },
       metric("POC", fig(p.poc, "C", fmtNum(p.poc))),
       metric("VAH / VAL (70%)", p.vah != null && p.val != null ? `${fmtNum(p.vah)} / ${fmtNum(p.val)}` : "—"),
@@ -382,11 +412,14 @@ async function tabOrderFlow(body) {
       metric("Buy / Sell Vol", p.buy_volume != null ? `${Math.round(p.buy_volume).toLocaleString("en-IN")} / ${Math.round(p.sell_volume || 0).toLocaleString("en-IN")}` : "—"),
       metric("Coverage %", p.coverage_pct != null ? `${p.coverage_pct}%` : "—")),
     bins.length ? h("div", { class: "air-vp-bars" }, bins.map((b) => {
-      const tot = Number(b.total || b.volume || 0);
+      const tot = Number(b.volume ?? b.total ?? 0);
+      const buyVol = Number(b.buy_volume ?? b.buy ?? 0);
+      const sellVol = Number(b.sell_volume ?? b.sell ?? 0);
+      const unkVol = Number(b.unknown_volume ?? b.unknown ?? Math.max(0, tot - buyVol - sellVol));
       const isPoc = p.poc != null && Math.abs(Number(b.price) - Number(p.poc)) < 1e-6;
-      const buyW = (100 * Number(b.buy || 0)) / maxBin;
-      const sellW = (100 * Number(b.sell || 0)) / maxBin;
-      const unkW = (100 * Number(b.unknown || Math.max(0, tot - (b.buy || 0) - (b.sell || 0)))) / maxBin;
+      const buyW = (100 * buyVol) / maxBin;
+      const sellW = (100 * sellVol) / maxBin;
+      const unkW = (100 * unkVol) / maxBin;
       return h("div", { class: "air-vp-row" },
         h("span", { class: isPoc ? "air-vp-poc" : "air-muted" }, `${fmtNum(b.price)}${isPoc ? " POC" : ""}`),
         h("div", { class: "air-vp-track" },
@@ -401,25 +434,56 @@ async function tabOrderFlow(body) {
       { key: "status", label: "Status", render: (b) => badge(b.status, b.status === "IN_ZONE" ? "pos" : b.status === "MITIGATED" ? "neg" : "warn") },
       { key: "zone", label: "Zone", render: (b) => `${fmtNum(b.zone_low)} – ${fmtNum(b.zone_high)}` },
       { key: "distance_pct", label: "Dist %", num: true, render: (b) => (b.distance_pct == null ? "—" : `${fmtNum(b.distance_pct, 2)}%`) },
-      { key: "invalidation", label: "Invalidation", num: true, render: (b) => fmtNum(b.invalidation) },
+      { key: "invalidation_level", label: "Invalidation", num: true, render: (b) => fmtNum(b.invalidation_level ?? b.invalidation) },
     ], myBlocks, { empty: `No active or recent order blocks detected for ${symbol}.` }));
 }
 
 async function tabAiReviews(body, latestDecision) {
   const runsRes = await safeRead("research/sessions", { refresh: true });
-  const reports = latestDecision?.reports || [];
   const mine = (runsRes.data?.history || []).filter((r) => r.symbol === symbol).slice(0, 10);
+  let finding = null;
+  let findingRun = null;
+  const candidateRuns = mine.filter((r) => r.state === "COMPLETED" || r.state === "PARTIAL").slice(0, 2);
+  for (const run of (candidateRuns.length ? candidateRuns : mine.slice(0, 1))) {
+    const fRes = await safeRead(`research/sessions/${encodeURIComponent(run.id)}/findings/${encodeURIComponent(symbol)}`, { refresh: true });
+    if (!fRes.error && fRes.data?.reports?.length) {
+      finding = fRes.data;
+      findingRun = run;
+      break;
+    }
+  }
+  const decTs = latestDecision?.created_at ? Date.parse(latestDecision.created_at) / 1000 : 0;
+  const runTs = Number(findingRun?.completed || findingRun?.created || 0);
+  const useFinding = !!(finding?.reports?.length && (!latestDecision?.reports?.length || runTs >= decTs));
+  const reports = useFinding ? finding.reports : (latestDecision?.reports || []);
+  const srcNote = useFinding
+    ? `Showing findings from run ${String(findingRun.id).slice(0, 8)} (${findingRun.state}, ${fmtTime(runTs)} IST).`
+    : latestDecision?.reports?.length
+      ? `Showing decision #${latestDecision.id} (${fmtTime(latestDecision.created_at)} IST).`
+      : null;
 
-  body.replaceChildren(
+  body.replaceChildren(...[
     h("p", { class: "rt-note" },
       "Latest 5-specialist synthesis for ", h("strong", {}, symbol), ". Complete historical decision logs and compliance holds live in ",
       h("a", { href: "#activity", style: "color:var(--accent)" }, "Activity"), "."),
+    srcNote ? h("p", { class: "air-muted" }, srcNote) : null,
     h("h3", { class: "air-sec-h" }, "Five Specialist Reviews & Main Brain"),
     reports.length ? table([
       { key: "agent", label: "Specialist" },
-      { key: "verdict", label: "Verdict", render: (r) => badge(r.verdict, r.verdict === "BUY" ? "pos" : r.verdict === "REJECT" ? "neg" : "warn") },
-      { key: "rationale", label: "Rationale / Conflicts", render: (r) => h("span", {}, r.rationale || "—", prov("AI"), (r.objections || []).length ? h("small", { class: "air-muted", style: "display:block" }, `Objections: ${r.objections.join("; ")}`) : null) },
-      { key: "source", label: "Source / Model", render: (r) => r.source || "—" },
+      { key: "verdict", label: "Verdict", render: (r) => h("span", {}, badge(r.verdict, r.verdict === "BUY" ? "pos" : r.verdict === "REJECT" ? "neg" : "warn"), r.state && r.state !== "COMPLETE" && r.state !== r.verdict ? h("small", { class: "air-muted", style: "display:block" }, r.state) : null) },
+      { key: "rationale", label: "Rationale / Conflicts", render: (r) => {
+        const checked = Array.isArray(r.objections_checked) && r.objections_checked.length
+          ? r.objections_checked
+          : (Array.isArray(r.gate?.objections_checked) ? r.gate.objections_checked : []);
+        const unresolved = Array.isArray(r.unresolved_risks) && r.unresolved_risks.length
+          ? r.unresolved_risks
+          : (Array.isArray(r.gate?.unresolved_risks) ? r.gate.unresolved_risks : []);
+        return h("span", {}, r.rationale || "—", prov("AI"),
+          (r.objections || []).length ? h("small", { class: "air-muted", style: "display:block" }, `Objections: ${r.objections.join("; ")}`) : null,
+          checked.length ? h("small", { class: "air-muted", style: "display:block" }, `Objections checked: ${checked.join("; ")}`) : null,
+          unresolved.length ? h("small", { class: "air-neg", style: "display:block" }, `Unresolved risks: ${unresolved.join("; ")}`) : null);
+      } },
+      { key: "source", label: "Source / Model", render: (r) => [r.provider, r.model].filter(Boolean).join(" / ") || r.source || "—" },
     ], reports) : stateMsg("empty", `No 5-specialist decision on record for ${symbol} yet. Use Analyse to queue one.`),
     h("h3", { class: "air-sec-h" }, "Recent Research Runs"),
     table([
@@ -427,7 +491,8 @@ async function tabAiReviews(body, latestDecision) {
       { key: "state", label: "State", render: (r) => badge(r.state) },
       { key: "mode", label: "Mode" },
       { key: "created", label: "Started", render: (r) => fmtTime(r.created) },
-    ], mine, { empty: `No research runs for ${symbol} yet.` }));
+    ], mine, { empty: `No research runs for ${symbol} yet.` }),
+  ].filter(Boolean));
 }
 
 function activeTab() {
@@ -458,11 +523,12 @@ async function render(root, force = false) {
 
   const chartHost = h("div", { class: "air-chart-box" }, stateMsg("loading", "Loading candles…"));
   const ivSel = h("select", { "aria-label": "Chart interval", onchange: (e) => { chartInterval = e.target.value; mountPriceChart(chartHost); } },
-    ["1m", "5m", "15m", "30m"].map((iv) => h("option", { value: iv, selected: iv === chartInterval ? "" : null }, iv)));
+    ["1m", "5m", "15m", "30m", "1d"].map((iv) => h("option", { value: iv, selected: iv === chartInterval ? "" : null }, iv)));
   const smaChk = h("input", { type: "checkbox", checked: chartShowSma ? "" : null, onchange: (e) => { chartShowSma = e.target.checked; mountPriceChart(chartHost); } });
   const volChk = h("input", { type: "checkbox", checked: chartShowVol ? "" : null, onchange: (e) => { chartShowVol = e.target.checked; mountPriceChart(chartHost); } });
 
   const gateBox = h("div", { id: "rt-gate" });
+  const mcpRefBox = h("div", { id: "rt-nse-mcp-ref", class: "air-muted" });
   const tabBody = h("div", { class: "rt-view" }, stateMsg("loading", "Loading…"));
 
   const hero = symbol && SYMBOL_RE.test(symbol) ? h("div", { class: "air-hero" },
@@ -478,6 +544,7 @@ async function render(root, force = false) {
 
   root.replaceChildren(
     buildHeader(root, analysis, vInfo),
+    mcpRefBox,
     hero,
     tabs("ai-research", VIEWS, tab),
     symbol && SYMBOL_RE.test(symbol) ? panel(`${symbol} · ${VIEWS.find((v) => v[0] === tab)?.[1] ?? tab}`, tabBody) : "",
@@ -487,6 +554,28 @@ async function render(root, force = false) {
   if (!symbol || !SYMBOL_RE.test(symbol)) return;
   mountPriceChart(chartHost);
   mountGatePanel(gateBox, symbol).catch(() => {});
+  const pObj = analysis?.price;
+  const pSrc = pObj?.state === "ok" ? String(pObj.source || "") : "UNAVAILABLE";
+  if (!symbol.startsWith("BSE:") && (!pObj || pObj.state !== "ok" || /STALE|UNAVAILABLE/i.test(pSrc))) {
+    safeRead(`nse-mcp/quote/${encodeURIComponent(symbol)}`).then(({ data }) => {
+      const stk = data?.data?.stock;
+      if (!stk || !mcpRefBox.isConnected) return;
+      const ltp = Number(stk.lastTradedPrice);
+      const chg = Number(stk.perChange);
+      const h52 = Number(stk.fiftyTwoWeekHigh);
+      const l52 = Number(stk.fiftyTwoWeekLow);
+      if (!(ltp > 0)) return;
+      const bits = [
+        `NSE MCP (Delayed): ${fmtMoney(ltp)}`,
+        Number.isFinite(chg) ? `(${fmtPct(chg)})` : null,
+        (h52 > 0 && l52 > 0) ? `· 52W ${fmtMoney(l52)}–${fmtMoney(h52)}` : null,
+        stk.latestTimestamp ? `· ${stk.latestTimestamp} IST` : null,
+        "· Reference only — Upstox live feed required for BUY",
+      ].filter(Boolean);
+      mcpRefBox.replaceChildren(h("p", { class: "mission-note", "data-testid": "nse-mcp-delayed-ref" },
+        badge("NSE_MCP_DELAYED", "info"), " ", bits.join(" ")));
+    }).catch(() => {});
+  }
 
   try {
     if (tab === "technical") await tabTechnical(tabBody);

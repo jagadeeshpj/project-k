@@ -1,5 +1,5 @@
 import { mountShortlistPanel } from "/assets/ws/shortlist-panel.js";
-import { h, onView, poll, safeRead, panel, table, metric, badge, stateMsg, fmtNum, fmtMoney, fmtPct, tone, selectSymbol } from "/assets/ws/ui.js";
+import { h, onView, poll, safeRead, panel, table, metric, badge, stateMsg, fmtNum, fmtMoney, fmtPct, fmtUpdated, updatedTag, tone, selectSymbol } from "/assets/ws/ui.js";
 
 // Home workspace (#home): unified command overview consolidating Mission Control.
 // Strictly read-only except session controls (opening the Start Session drawer, Pause/Resume/Extend/Stop)
@@ -95,16 +95,17 @@ function buildSessionDrawer() {
   f.mode = h("select", { id: "hs-mode", onchange: syncDrawerMode },
     h("option", { value: "monitor" }, "Monitor only"),
     h("option", { value: "paper" }, "Autonomous paper"));
-  f.duration = h("select", { id: "hs-duration", onchange: syncDrawerMode },
-    [["15", "15 minutes"], ["30", "30 minutes"], ["60", "1 hour"], ["120", "2 hours"],
+  f.duration = h("select", { id: "hs-duration", required: true, onchange: syncDrawerMode },
+    [["", "Select duration…"], ["15", "15 minutes"], ["30", "30 minutes"], ["60", "1 hour"], ["120", "2 hours"],
       ["180", "3 hours"], ["custom", "Custom"], ["manual", "Until manually stopped"], ["market_close", "Until market close"]]
       .map(([v, l]) => h("option", { value: v }, l)));
-  f.custom_minutes = h("input", { id: "hs-custom_minutes", type: "number", min: 15, max: 720, value: 60 });
+  f.custom_minutes = h("input", { id: "hs-custom_minutes", type: "number", min: 15, max: 720, placeholder: "Server default" });
   f.customWrap = field("Custom minutes", f.custom_minutes, "hs-custom-wrap");
-  f.winddown_minutes = h("input", { id: "hs-winddown_minutes", type: "number", min: 0, max: 30, required: true, value: 5 });
-  f.capital_rupees = h("input", { id: "hs-capital_rupees", type: "number", min: 100, max: 10000, required: true, value: 10000 });
-  f.max_daily_loss_rupees = h("input", { id: "hs-max_daily_loss_rupees", type: "number", min: 1, max: 2500, required: true, value: 500 });
+  f.winddown_minutes = h("input", { id: "hs-winddown_minutes", type: "number", min: 0, max: 30, required: true, placeholder: "Server default" });
+  f.capital_rupees = h("input", { id: "hs-capital_rupees", type: "number", min: 100, max: 10000, required: true, placeholder: "Server default" });
+  f.max_daily_loss_rupees = h("input", { id: "hs-max_daily_loss_rupees", type: "number", min: 1, max: 2500, required: true, placeholder: "Server default" });
   f.strategy = h("select", { id: "hs-strategy" }, h("option", { value: "verified-momentum" }, "Verified momentum"));
+  f.strategyNote = h("p", { id: "hs-strategy-note", class: "hsd-note" }, "");
   f.end_policy = h("select", { id: "hs-end_policy" },
     [["manual_review", "Require manual position review"], ["monitor", "Pause entries and retain monitoring"],
       ["retain_delivery", "Retain eligible delivery holdings"], ["close_intraday", "Close managed intraday positions"]]
@@ -116,12 +117,12 @@ function buildSessionDrawer() {
     h("label", { class: "hsd-check" }, f.manual_buy, "Allow paper buys"),
     h("label", { class: "hsd-check" }, f.manual_sell, "Allow sales from the manual paper ledger"));
 
-  // Collapsed advanced limits & schedule
-  f.max_position_risk_rupees = h("input", { id: "hs-max_position_risk_rupees", type: "number", min: 1, max: 250, required: true, value: 100 });
-  f.ai_calls = h("input", { id: "hs-ai_calls", type: "number", min: 0, max: 500, required: true, value: 60 });
-  f.ai_paid_usd = h("input", { id: "hs-ai_paid_usd", type: "number", min: 0, max: 50, step: ".0001", required: true, value: 0 });
-  f.ai_daily_usd = h("input", { id: "hs-ai_daily_usd", type: "number", min: 0, max: 100, step: ".0001", required: true, value: 0 });
-  f.ai_monthly_usd = h("input", { id: "hs-ai_monthly_usd", type: "number", min: 0, max: 500, step: ".0001", required: true, value: 0 });
+  // Collapsed advanced limits & schedule (values populated from GET /api/sessions defaults)
+  f.max_position_risk_rupees = h("input", { id: "hs-max_position_risk_rupees", type: "number", min: 1, max: 250, required: true, placeholder: "Server default" });
+  f.ai_calls = h("input", { id: "hs-ai_calls", type: "number", min: 0, max: 2000, required: true, placeholder: "Server default" });
+  f.ai_paid_usd = h("input", { id: "hs-ai_paid_usd", type: "number", min: 0, max: 50, step: ".0001", required: true, placeholder: "Server default" });
+  f.ai_daily_usd = h("input", { id: "hs-ai_daily_usd", type: "number", min: 0, max: 100, step: ".0001", required: true, placeholder: "Server default" });
+  f.ai_monthly_usd = h("input", { id: "hs-ai_monthly_usd", type: "number", min: 0, max: 500, step: ".0001", required: true, placeholder: "Server default" });
   f.symbols = h("input", { id: "hs-symbols", type: "text", placeholder: "INFY, RELIANCE, BSE:HDFCBANK" });
   f.intraday_entry_end = h("input", { id: "hs-intraday_entry_end", type: "time" });
   f.intraday_square_off = h("input", { id: "hs-intraday_square_off", type: "time" });
@@ -183,6 +184,7 @@ function buildSessionDrawer() {
         field("Strategy", f.strategy),
         field("At session end", f.end_policy)),
       f.manualSet,
+      f.strategyNote,
       f.advanced,
       h("p", { class: "hsd-note" }, "Every session enforces existing backend authorization gates, capital/loss caps, and stops at verified market close. Real broker execution remains permanently locked."),
       f.msg),
@@ -208,10 +210,19 @@ async function openSessionDrawer() {
       fetch("/api/sessions", { cache: "no-store" }).then((r) => r.json()),
       fetch("/api/strategies", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)),
     ]);
-    if (stratRes.status === "fulfilled" && Array.isArray(stratRes.value?.strategies)) {
-      const enabled = stratRes.value.strategies.filter((s) => s.enabled !== false);
-      if (enabled.length) {
-        drawerFields.strategy.replaceChildren(...enabled.map((s) => h("option", { value: s.id }, s.name || s.id)));
+    if (stratRes.status === "fulfilled" && stratRes.value?.strategies) {
+      const raw = stratRes.value.strategies;
+      const list = Array.isArray(raw) ? raw : Object.entries(raw || {}).map(([horizon, s]) => ({ horizon, ...s }));
+      if (Array.isArray(raw)) {
+        const enabled = list.filter((s) => s.enabled !== false && s.authorized !== false);
+        if (enabled.length) {
+          drawerFields.strategy.replaceChildren(...enabled.map((s) => h("option", { value: s.id }, s.name || s.id)));
+        }
+      } else {
+        const authorized = list.filter((s) => s.authorized === true).map((s) => String(s.horizon || "").replaceAll("_", " "));
+        drawerFields.strategyNote.textContent = authorized.length
+          ? `Authorized horizons: ${authorized.join(", ")}.`
+          : "No horizons authorized in Settings -> Strategies (session uses verified-momentum).";
       }
     }
     if (viewRes.status === "fulfilled" && viewRes.value?.defaults) {
@@ -224,10 +235,10 @@ async function openSessionDrawer() {
       syncDrawerMode();
       drawerFields.msg.textContent = "";
     } else {
-      drawerFields.msg.textContent = "Using form defaults (could not load server defaults).";
+      drawerFields.msg.textContent = "Could not load server session defaults. Reload before starting a session.";
     }
   } catch {
-    drawerFields.msg.textContent = "Using form defaults (could not load server defaults).";
+    drawerFields.msg.textContent = "Could not load server session defaults. Reload before starting a session.";
   }
 }
 
@@ -282,14 +293,20 @@ function paintMetrics() {
   const jobs = last.research?.active_jobs?.filter((j) => j.state === "RUNNING").length ?? null;
   const tasks = agentsBusy == null && jobs == null ? null : (agentsBusy ?? 0) + (jobs ?? 0);
   const aiLabel = tasks == null ? "—" : tasks > 0 ? `ACTIVE (${int(tasks)})` : pretty(sess?.state ?? "IDLE");
-  const mktLabel = dash?.quote_source ? dash.quote_source : ws?.connection ? pretty(ws.connection) : "—";
+  const closedMkt = /CLOSED|CLOSING_END|WEEKEND|HOLIDAY|OVERNIGHT|AFTER_HOURS/i.test(String(dash?.market_session || ""));
+  const mktLabel = closedMkt && dash?.quote_source === "STALE"
+    ? "CLOSED (Last close)"
+    : dash?.quote_source ? dash.quote_source : ws?.connection ? pretty(ws.connection) : "—";
   ui.metrics.replaceChildren(
     tile("Portfolio equity", dash ? fmtMoney(dash.equity) : "—", dash ? (dash.equity == null ? "Marks unavailable (stale/missing quotes)" : `${dash.quote_source} quotes`) : "Portfolio unavailable"),
     tile("Available cash", dash ? fmtMoney(dash.available_cash_paise / 100) : "—", dash ? `Total cash ${fmtMoney(dash.cash)}` : "Portfolio unavailable"),
     tile("Today's P&L", pnl == null ? "—" : fmtMoney(pnl), pnl == null ? "Portfolio unavailable" : `Realized ${fmtMoney(realized)} · unrealized ${unreal == null ? "unavailable" : fmtMoney(unreal)}`, tone(pnl)),
     tile("Open positions", dash ? int(dash.positions.length) : "—", dash ? `Protection managed: ${int(ws?.protection?.managed)}` : "Portfolio unavailable"),
     tile("AI research status", aiLabel, `${int(agentsBusy)} specialists · ${int(jobs)} runs · ${int(todays)} decisions today`),
-    tile("Market/data status", mktLabel, ws?.connection ? `Feed ${pretty(ws.connection)}${sess?.ends && sessionLive() ? ` · ends ${clock(sess.ends)} IST` : ""}` : "Feed status unavailable"),
+    tile("Market/data status", mktLabel,
+      ws?.connection === "AUTH_FAILED"
+        ? "Upstox OAuth expired (03:30 IST) · switch to Analytics token"
+        : ws?.connection ? `Feed ${pretty(ws.connection)}${sess?.ends && sessionLive() ? ` · ends ${clock(sess.ends)} IST` : ""}` : "Feed status unavailable"),
   );
 }
 
@@ -325,12 +342,13 @@ function paintMarketStatus() {
     h("span", {}, "Source: ", h("strong", {}, src)),
     h("span", {}, "Breadth: ", h("strong", {}, breadth)),
     h("span", {}, "Upstox: ", h("strong", {}, pretty(upstox))),
+    updatedTag(Date.now(), { label: "Synced" }),
     h("a", { href: "#settings/market-data" }, "Market Data settings"),
   );
   if (dash?.indices) {
     for (const el of ui.marketBox.querySelectorAll("[data-index]")) {
       const tick = dash.indices[el.dataset.index];
-      el.textContent = tick ? `${fmtMoney(tick.price)}${tick.source === "STALE" ? " · stale" : ""}` : "—";
+      el.textContent = tick ? `${fmtNum(tick.price)}${tick.source === "STALE" ? " · stale" : ""}` : "—";
     }
   }
 }
@@ -390,7 +408,9 @@ function paintBriefing() {
   items.sort((a, b) => b.t - a.t);
   ui.briefing.replaceChildren(items.length ? h("ul", { class: "mission-list briefing" }, items.slice(0, 8).map((i) =>
     h("li", {}, h("a", { href: "#activity", class: "brief-row", title: "Open in Activity" },
-      h("strong", {}, i.symbol), badge(i.action, ACTION_KIND[i.action] ?? ""), h("span", { class: "reason" }, i.reason)))))
+      h("strong", {}, i.symbol), badge(i.action, ACTION_KIND[i.action] ?? ""),
+      i.t && Number.isFinite(i.t) ? h("time", { datetime: new Date(i.t * 1000).toISOString() }, `${clock(i.t)} IST`) : null,
+      h("span", { class: "reason" }, i.reason)))))
     : stateMsg("empty", "No decisions recorded yet."));
 }
 
@@ -413,7 +433,7 @@ function paintOpportunities() {
         { key: "score", label: "Score", num: true, render: (r) => fmtNum(r.composite_score ?? r.technical, 1) },
         { key: "stage", label: "Stage", render: (r) => r.stage ?? "—" },
       ], rows, { caption: "AI-ranked opportunities" }));
-  ui.radarSrc.textContent = `Source: ${src}`;
+  ui.radarSrc.textContent = `Source: ${src} · ${fmtUpdated(Date.now(), "Updated")}`;
 }
 
 function paintPositions() {
@@ -437,7 +457,7 @@ function paintPositions() {
   );
 }
 
-const PAINTERS = [paintMetrics, paintPipeline, paintMarketStatus, paintActivity, paintBriefing, paintOpportunities, paintPositions, paintActions];
+const PAINTERS = [paintMetrics, paintPipeline, paintMarketStatus, paintActivity, paintBriefing, paintOpportunities, paintPositions, paintActions, paintLearningBadge];
 let paintQueued = false;
 function paintAll() {
   if (paintQueued) return;
@@ -458,6 +478,7 @@ const TTL = {
   decisions: 59000,
   "opportunities?view=preliminary&limit=8": 59000,
   scanner: 59000,
+  "learning/status": POLL_MS - 500,
 };
 
 async function refresh(force = false) {
@@ -473,10 +494,59 @@ async function refresh(force = false) {
     ["dash", "dashboard"], ["ws", "workstation/state"], ["events", "workstation/events"],
     ["disc", "discovery"], ["dec", "decisions"], ["opps", "opportunities?view=preliminary&limit=8"],
   ].map(([k, p]) => get(k, p)));
+  await Promise.all([
+    get("eng", "engine"),
+    get("ready", "ai-router/readiness"),
+    get("lc", "system/lifecycle"),
+    get("learning", "learning/status"),
+  ]);
   if (!wsData?.research) await get("research", "research/sessions");
   if (!opps?.rows?.length) await get("scan", "scanner"); else last = { ...last, scan: null };
   paintAlertsBanner();
   paintAll();
+  if (ui?.updated) {
+    const now = Date.now();
+    ui.updated.setAttribute("datetime", new Date(now).toISOString());
+    ui.updated.title = `Last updated: ${new Date(now).toLocaleString("en-IN", { hour12: false, timeZone: IST })} IST`;
+    ui.updated.textContent = fmtUpdated(now, "Updated");
+  }
+}
+
+function paintLearningBadge() {
+  if (!ui?.learningBadge) return;
+  const s = last.learning;
+  if (!s || typeof s !== "object" || !s.state) {
+    ui.learningBadge.hidden = true;
+    return;
+  }
+  const st = String(s.state).toUpperCase();
+  let label = `Learning: ${pretty(st)}`;
+  let kind = "info";
+  if (st === "PAUSED") {
+    label = "Learning: PAUSED";
+    kind = "warn";
+  } else if (st === "RUNNING") {
+    label = "Learning: RUNNING";
+    kind = "info";
+  } else if (st === "WAITING_FOR_DATA") {
+    const labeled = s.labeled_total ?? 0;
+    const needed = s.min_total_signals ?? "—";
+    label = `Learning: Waiting for data (${labeled}/${needed})`;
+    kind = "warn";
+  } else if (st === "IDLE") {
+    label = "Learning: IDLE";
+    kind = "pos";
+  }
+  const pending = Number(s.pending_approvals || 0);
+  if (pending > 0) {
+    label += ` · ${pending} pending approval(s)`;
+  }
+  const titleBase = "Offline learning layer — zero authority over live trades; no profitability claimed";
+  ui.learningBadge.title = s.data_notice ? `${titleBase}. ${s.data_notice}` : titleBase;
+  ui.learningBadge.replaceChildren(
+    h("span", { class: `home-telemetry-pill ${kind}` }, label),
+  );
+  ui.learningBadge.hidden = false;
 }
 
 function paintAlertsBanner() {
@@ -484,6 +554,33 @@ function paintAlertsBanner() {
   const msgs = [];
   if (last.dash?.emergency_stop) msgs.push("Emergency stop is ACTIVE — new paper BUY entries are paused.");
   if (last.ws?.evidence_pause) msgs.push("Evidence pause active — automated entries halted pending fresh data.");
+  const engState = last.eng?.state;
+  const drainState = last.lc?.drain?.state || last.eng?.drain_state;
+  if (drainState === "DRAINING" || drainState === "DRAINED") msgs.push(`System ${drainState} — new reviews and entries stopped; protection remains active.`);
+  else if (engState === "CAP_REACHED" || last.eng?.cap_reached) msgs.push("CAP_REACHED — daily review/AI-call budget reached.");
+  if (last.ready?.paid_budget_locked) msgs.push("BUDGET LOCKED — paid Gemini cap reached; falling back to free/deterministic.");
+  if (last.ready?.shared_key_warning) msgs.push("SHARED KEY WARNING — paid and free Gemini keys appear identical.");
+  const us = last.ready?.unified_spend;
+  if (ui.rcStatusStrip) {
+    const parts = [];
+    if (drainState === "DRAINING" || drainState === "DRAINED") parts.push(badge(drainState, "warn"));
+    if (last.ready?.paid_budget_locked) parts.push(badge("BUDGET LOCKED", "warn"));
+    if (last.ready?.shared_key_warning) parts.push(badge("SHARED KEY WARNING", "neg"));
+    if (us) {
+      const inr = Number(us.paid_monthly_inr || 0);
+      const usd = Number(us.usd || 0);
+      const cap = Number(us.paid_monthly_cap_inr || 0);
+      const nearCap = Boolean(last.ready?.paid_budget_locked) || (cap > 0 && inr >= cap * 0.8);
+      const spendLabel = us.paid_active
+        ? (cap > 0
+            ? `Spend: $${usd.toFixed(2)} USD + ₹${inr.toFixed(2)} / ₹${cap.toFixed(0)} INR (Paid Main Brain)`
+            : `Spend: $${usd.toFixed(2)} USD + ₹${inr.toFixed(2)} INR (Paid Main Brain)`)
+        : `Spend: $${usd.toFixed(2)} USD (Free tier)`;
+      parts.push(h("span", { class: `home-telemetry-pill ${nearCap ? "warn" : "pos"}`, "data-testid": "home-unified-spend" }, spendLabel));
+    }
+    ui.rcStatusStrip.replaceChildren(...parts);
+    ui.rcStatusStrip.hidden = !parts.length;
+  }
   ui.alertBanner.hidden = !msgs.length;
   ui.alertBanner.textContent = msgs.join(" ");
 }
@@ -506,7 +603,16 @@ function build(root) {
     radar: h("div", {}, stateMsg("loading", "Loading ranked opportunities...")),
     positions: h("div", {}, stateMsg("loading", "Loading open paper positions...")),
     radarSrc: h("small", { class: "mission-note" }),
+    updated: updatedTag(null, { label: "Updated", testid: "home-last-updated" }),
+    learningBadge: h("a", {
+      href: "#activity/learning",
+      dataset: { testid: "learning-status-badge" },
+      title: "Offline learning layer — zero authority over live trades; no profitability claimed",
+      style: "text-decoration:none",
+      hidden: true,
+    }),
     alertBanner: h("div", { class: "home-alert-banner", role: "alert", hidden: true }),
+    rcStatusStrip: h("div", { class: "home-telemetry-grid", dataset: { testid: "home-rc-status-banner" }, hidden: true }),
     newsBox: h("div", { class: "news-box" }, stateMsg("loading", "Loading critical alerts & blockers...")),
     systemDetails: h("details", { id: "home-system-details", class: "home-system-details" },
       h("summary", {}, "System Details · Scanner telemetry, API/AI usage, freshness & diagnostics")),
@@ -526,7 +632,9 @@ function build(root) {
   }, "Compact monitor ↗");
 
   root.replaceChildren(
-    h("header", { class: "home-head" }, ui.actions, monitorLink),
+    h("header", { class: "home-head" }, ui.actions, h("div", { class: "home-actions" }, ui.learningBadge, ui.updated, monitorLink)),
+    ui.alertBanner,
+    ui.rcStatusStrip,
     ui.msg,
     ui.metrics,
     h("div", { class: "home-pipeline-bar" },
@@ -568,6 +676,7 @@ function paintNews(activity, risks) {
     return;
   }
   const stories = new Map();
+  const seenTitles = new Set();
   for (const e of activity?.events ?? []) {
     if (String(e.step).startsWith("review:")) continue;
     const key = `${e.story_id}:${e.symbol}`;
@@ -577,10 +686,17 @@ function paintNews(activity, risks) {
   }
   const open = (risks?.risks ?? []).filter((r) => r.tier !== "CLEARED");
   const byTier = Object.entries(TIER).map(([t, label]) => [label, open.filter((r) => r.tier === t).length]);
-  const rows = [...stories.values()].slice(0, 6);
+  const rows = [];
+  for (const s of stories.values()) {
+    const titleKey = String(s.steps.found ?? "").replace(/^News found:\s*/i, "").trim().toLowerCase();
+    if (titleKey && seenTitles.has(`${s.symbol}:${titleKey}`)) continue;
+    if (titleKey) seenTitles.add(`${s.symbol}:${titleKey}`);
+    rows.push(s);
+    if (rows.length >= 6) break;
+  }
   ui.newsBox.replaceChildren(
     risks == null ? stateMsg("unavailable", "News risks unavailable.")
-      : h("p", { class: "mission-note news-tiers" }, "Open news risks: ", byTier.map(([l, n]) => `${l} ${n}`).join(" · "), " ",
+      : h("p", { class: "mission-note news-tiers" }, "Open news risks: ", byTier.map(([l, n]) => `${l} ${n}`).join(" · "), ` · ${fmtUpdated(newsAt || Date.now(), "Checked")} `,
           h("a", { href: "#decisions/holds" }, "Holds and blocks")),
     rows.length ? h("ul", { class: "mission-list news-list" }, rows.map((s) => {
       const decision = s.steps.risk ?? s.steps.reeval ?? s.steps.research ?? "No AI decision yet";
@@ -606,14 +722,136 @@ onView("home", () => {
 });
 poll("home:news", () => refreshNews(true), NEWS_MS, "home");
 
-// ---- Collapsed System Details: shortlist telemetry mounts here so Home stays calm ----
-let slRegion = null, slHandle = null;
+// ---- Collapsed System Details: research health + shortlist telemetry mount here so Home stays calm ----
+let slRegion = null, slHandle = null, rhRegion = null;
 const slInactive = (t) => (t?.pipeline?.window && t.pipeline.window !== "market" && t.pipeline.window !== "pre_market")
-  ? "Monitoring inactive: market closed. Live market monitoring resumes at the next session." : "";
+  ? "Live market monitoring paused (market closed); overnight/pre-market shortlist checks may still run." : "";
+
+async function paintResearchHealth() {
+  const host = ui?.systemDetails;
+  if (!host) return;
+  if (!rhRegion || !host.contains(rhRegion)) {
+    rhRegion = h("section", { class: "home-research-health home-system-body", "data-testid": "home-research-health", "aria-label": "AI research health and quota" });
+    host.append(rhRegion);
+  }
+  const region = rhRegion;
+  try {
+    const [mr, rr, fpr, hyr] = await Promise.all([
+      fetch("/api/metrics/research", { cache: "no-store" }),
+      fetch("/api/ai-router/readiness", { cache: "no-store" }),
+      fetch("/api/fast-path", { cache: "no-store" }).catch(() => null),
+      fetch("/api/hybrid/status", { cache: "no-store" }).catch(() => null),
+    ]);
+    if (!mr.ok || !rr.ok) {
+      region.replaceChildren(h("p", { class: "mission-note" }, "Research health metrics unavailable."));
+      return;
+    }
+    const m = await mr.json();
+    const r = await rr.json();
+    const fp = fpr && fpr.ok ? await fpr.json() : null;
+    const hy = hyr && hyr.ok ? await hyr.json() : null;
+    if (rhRegion !== region || !host.contains(region)) return;
+    const blocked = Array.isArray(r.agents_blocked) ? r.agents_blocked : [];
+    const noComplex = blocked.some((b) => String(b?.reason || "").toLowerCase().includes("no complex route") || b?.agent === "Critical Review" || b?.agent === "Fundamental Research");
+    const wastedEntries = Object.entries(m.wasted_calls_today || {}).sort((a, b) => (b[1]?.wasted || 0) - (a[1]?.wasted || 0));
+    const wastedText = wastedEntries.length
+      ? wastedEntries.map(([p, s]) => `${p}: ${s.wasted}/${s.total} wasted`).join(" · ")
+      : "none today";
+    const rawSpend = r.ai_spend_usd ?? m.ai_spend_usd;
+    const spendText = rawSpend != null && Number.isFinite(Number(rawSpend)) ? `$${Number(rawSpend).toFixed(2)}` : "—";
+    const rows = [
+      h("p", { class: "mission-note" },
+        `5/5 completion rate: ${m.all_five_completion_rate_pct ?? 0}% (${m.all_five_complete ?? 0}/${m.total_decisions ?? 0}) · ` +
+        `Complete reviews remaining today (estimate): ${m.complete_reviews_remaining_today ?? 0} · ` +
+        `Eligible models: ${r.eligible_models ?? 0}/${r.registered_models ?? 0}`),
+      h("p", { class: "mission-note" }, `Wasted AI calls today: ${wastedText} · AI spend: ${spendText}`),
+    ];
+    const newsApp = r.news_approvability ?? m.news_approvability;
+    if (newsApp && typeof newsApp === "object") {
+      const ok = Boolean(newsApp.approvals_possible ?? newsApp.approvable ?? newsApp.ok ?? newsApp.allowed);
+      const firstReason = Array.isArray(newsApp.reasons) && newsApp.reasons.length
+        ? String(newsApp.reasons[0])
+        : (newsApp.reason ? String(newsApp.reason) : "");
+      rows.push(h("div", { class: "home-telemetry-grid", "data-testid": "home-news-approvability" },
+        h("span", { class: `home-telemetry-pill ${ok ? "pos" : "warn"}` },
+          `News approvable: ${ok ? "Yes" : "No"}${firstReason ? ` (${firstReason})` : ""}`)));
+    }
+    if (fp || hy) {
+      const su = fp?.latency?.state_update;
+      const latTxt = su?.n ? `state p50=${su.p50_us}µs p95=${su.p95_us}µs` : "waiting ticks";
+      const alertCount = Array.isArray(fp?.protection_alerts) ? fp.protection_alerts.length : 0;
+      const modeTone = (hy?.ai_execution_mode || "HYBRID") === "DETERMINISTIC" ? "info" : "pos";
+      rows.push(h("div", { class: "home-telemetry-grid", "data-testid": "home-fast-path-telemetry" },
+        h("span", { class: `home-telemetry-pill ${modeTone}` }, `Mode: ${hy?.ai_execution_mode || "HYBRID"}`),
+        h("span", { class: "home-telemetry-pill" }, `Ticks: ${fp?.tick_events ?? 0}`),
+        h("span", { class: "home-telemetry-pill" }, `Closed bars: ${fp?.bar_events ?? 0}`),
+        h("span", { class: "home-telemetry-pill info" }, latTxt),
+        h("span", { class: "home-telemetry-pill" }, `Cache hit: ${fp?.cache?.hit_rate_pct ?? 0}%`),
+        h("span", { class: `home-telemetry-pill ${alertCount ? "warn" : ""}` }, `Protection alerts: ${alertCount}`)));
+    }
+    const sk = hy?.split_key_routing || r?.split_key_routing;
+    if (sk) {
+      const mbLabel = sk.main_brain_tier === "paid_tier_1" ? "Paid Tier 1"
+        : sk.main_brain_tier === "free" ? "Free Tier" : "Deterministic";
+      const spLabel = sk.specialists_tier === "free_tier" ? "Free Tier"
+        : sk.specialists_tier === "paid_allowed" ? "Paid Allowed" : "Deterministic";
+      const pills = [
+        h("span", { class: "home-telemetry-pill info" }, `Main Brain: ${mbLabel}`),
+        h("span", { class: "home-telemetry-pill pos" }, `Specialists: ${spLabel}`),
+        h("span", { class: "home-telemetry-pill" },
+          `Paid spend: ₹${Number(sk.paid_daily_inr || 0).toFixed(2)}/₹${sk.paid_daily_cap_inr ?? 45} daily · ₹${Number(sk.paid_monthly_inr || 0).toFixed(2)}/₹${sk.paid_monthly_cap_inr ?? 800} monthly`),
+      ];
+      if (sk.paid_budget_locked) pills.push(h("span", { class: "home-telemetry-pill warn" }, "BUDGET LOCKED"));
+      if (sk.shared_key_warning) pills.push(h("span", { class: "home-telemetry-pill neg" }, "SHARED KEY WARNING"));
+      if (hy?.nse_mcp) {
+        const nm = hy.nse_mcp;
+        const nmTxt = nm.calls
+          ? `NSE MCP: ${nm.calls} calls · ${nm.cache_hits ?? 0} cached · p50=${nm.p50_ms ?? 0}ms`
+          : "NSE MCP: ready";
+        pills.push(h("span", { class: "home-telemetry-pill info", "data-testid": "home-nse-mcp-pill" }, nmTxt));
+        pills.push(h("button", {
+          type: "button",
+          class: "home-telemetry-pill",
+          "data-testid": "home-nse-mcp-sync",
+          onclick: async (e) => {
+            const b = e.currentTarget;
+            b.disabled = true;
+            b.textContent = "Syncing NSE MCP…";
+            try {
+              const r = await fetch("/api/nse-mcp/sync-fast-path?limit=500", { method: "POST" });
+              if (!r.ok) throw new Error(`HTTP ${r.status}`);
+              const j = await r.json();
+              b.textContent = `Synced ${j.ingested ?? 0} (Delayed)`;
+              setTimeout(() => paintResearchHealth(), 300);
+            } catch {
+              b.textContent = "Sync unavailable";
+              b.disabled = false;
+            }
+          },
+        }, "Sync NSE MCP"));
+      }
+      rows.push(h("div", { class: "home-telemetry-grid", "data-testid": "home-split-key-routing" }, ...pills));
+    }
+    rows.push(h("p", { class: "mission-note" }, updatedTag(Date.now(), { label: "Updated" })));
+    if (noComplex) {
+      rows.unshift(h("p", { class: "mission-note", "data-testid": "no-complex-route-warning" },
+        "No complex route available: Fundamental Research / Critical Review cannot fall back to non-complex models without approval."));
+    } else if (blocked.length) {
+      rows.unshift(h("p", { class: "mission-note" },
+        `Blocked specialists: ${blocked.map((b) => b.agent).join(", ")}`));
+    }
+    region.replaceChildren(h("h4", {}, "AI Research Health & Quota"), ...rows);
+  } catch {
+    if (rhRegion === region && host.contains(region)) {
+      region.replaceChildren(h("p", { class: "mission-note" }, "Research health metrics unavailable."));
+    }
+  }
+}
 
 async function mountShortlist() {
   const host = ui?.systemDetails;
   if (!host) return;
+  paintResearchHealth();
   if (slRegion && host.contains(slRegion) && (slHandle || slRegion.dataset.state)) return;
   unmountShortlist();
   slRegion = h("section", { class: "mission-shortlist home-system-body", "aria-label": "Shortlist telemetry" });

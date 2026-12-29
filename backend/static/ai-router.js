@@ -140,6 +140,20 @@ async function refresh() {
   preferences();
   const models = config.profiles.map((profile) => {
     const metric = view.usage.find((row) => row.provider === profile.provider && row.model === profile.model);
+    const rl = view.rate_limits?.[`${profile.provider}/${profile.model}`] || view.rate_limits?.[`${profile.provider}/`];
+    const localLeft = `${Math.max(0, profile.daily_requests - (metric?.requests || 0))} / ${profile.daily_requests}`;
+    let quotaCell = localLeft;
+    if (rl && (rl.remaining_requests != null || rl.remaining_tokens != null)) {
+      const parts = [];
+      if (rl.remaining_requests != null) parts.push(`${rl.remaining_requests}${rl.limit_requests != null ? ` / ${rl.limit_requests}` : ""} req`);
+      if (rl.remaining_tokens != null) parts.push(`${rl.remaining_tokens}${rl.limit_tokens != null ? ` / ${rl.limit_tokens}` : ""} tok`);
+      const wrap = element("div");
+      const main = element("span", parts.join(" · "));
+      const sub = element("small", `Local: ${localLeft}`);
+      sub.style.display = "block";
+      wrap.append(main, sub);
+      quotaCell = wrap;
+    }
     const cooldown = view.circuits.filter((row) => row.provider === profile.provider && (!row.model || row.model === profile.model))
       .sort((a, b) => b.blocked_until - a.blocked_until)[0];
     const suspended = cooldown?.blocked_until > Date.now() / 1000;
@@ -149,11 +163,11 @@ async function refresh() {
       button("Test", () => probe({ model: key(profile), agent: profile.complex ? "Critical Review" : "News" }), "Test " + profile.model));
     return [names[profile.provider], profile.model, profile.enabled ? profile.tier : "Disabled", profile.complex ? "Routine and complex" : "Routine",
       metric?.latency_ms == null ? "—" : Math.round(metric.latency_ms) + " ms",
-      `${Math.max(0, profile.daily_requests - (metric?.requests || 0))} / ${profile.daily_requests}`,
+      quotaCell,
       suspended ? cooldown.blocked_until >= 2147483647 ? "Credential action required" : date(cooldown.blocked_until)
         : view.health[profile.provider]?.status || "UNTESTED", actions];
   });
-  table("router-models", ["Provider", "Model", "Tier", "Task scope", "Latency", "Local requests left today", "Health / retry after", "Controls"],
+  table("router-models", ["Provider", "Model", "Tier", "Task scope", "Latency", "Quota left (provider / local)", "Health / retry after", "Controls"],
     models, "Discover a provider’s models, then register the model IDs you want to use.");
   definitions("router-assignments", roles.map((role) => {
     const current = view.assignments[role];
