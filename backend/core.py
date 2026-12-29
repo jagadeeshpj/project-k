@@ -295,6 +295,8 @@ class Store:
                 c.execute("ALTER TABLE orders ADD COLUMN decision_id INTEGER")
             from backend.outcome_labeler import ensure_schema as ensure_outcome_schema
             ensure_outcome_schema(c)
+            from backend.learning.schema import ensure_learning_schema
+            ensure_learning_schema(c)
             c.executemany("INSERT OR IGNORE INTO settings(key,value) VALUES (?,?)", [
                 ("cash", str(STARTING_CAPITAL)), ("emergency_stop", "false"), ("mode", "PAPER"),
                 ("shutdown_prepared", "false"),
