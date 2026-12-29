@@ -334,6 +334,11 @@ def preadmission_gate_check(
                 "SELECT body FROM research_cache WHERE key=?",
                 (f"financial:{isin}:income-statement:quarterly",),
             ).fetchone()
+            if not (q_row and q_row[0]):
+                q_row = conn.execute(
+                    "SELECT body FROM research_cache WHERE key=?",
+                    (f"financial:{isin}:income-statement:quarterly:standalone",),
+                ).fetchone()
             if q_row and q_row[0]:
                 q_body = q_row[0]
                 q_hash = sha256(str(q_body).encode("utf-8", errors="ignore")).hexdigest()[:16]

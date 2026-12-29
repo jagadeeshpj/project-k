@@ -69,7 +69,7 @@
 /* Alerts & blockers */
 .home-alert-banner { padding: 6px 10px; border-radius: var(--radius-sm); border: 1px solid var(--stop); background: var(--panel); color: var(--neg); font-size: 12px; font-weight: 600; margin-bottom: 8px; }
 .news-box { min-height: 90px; }
-.news-list li { display: grid; gap: 2px; }
+.news-list li { display: grid; gap: 2px; justify-items: start; }
 .news-list .news-wait { color: var(--warn); }
 .news-tiers a { margin-left: 6px; text-decoration: underline; }
 

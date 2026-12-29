@@ -157,3 +157,22 @@ def test_no_eligible_model_caps_rejections_at_eight(tmp_path):
     assert "gemini-m-2" in message
     assert "gemini-m-3" not in message
     assert "gemini-m-4" not in message
+
+
+def test_router_status_excludes_tuple_assignment_keys_for_jsonable_encoder(tmp_path):
+    from fastapi.encoders import jsonable_encoder
+
+    profiles = [ModelProfile(provider="gemini", model="gemini-3.5-flash", tier="free", complex=True)]
+    store, _ = _setup(tmp_path, profiles)
+    router = AIRouter(Providers(httpx2.MockTransport(lambda _: pytest.fail("Unexpected HTTP call"))))
+    router.assignments[("work-123", "Critical Review")] = {"provider": "gemini", "model": "gemini-3.5-flash"}
+    router.assignments["Critical Review"] = {"provider": "gemini", "model": "gemini-3.5-flash"}
+
+    status = router.status(store)
+    assert "Critical Review" in status["assignments"]
+    assert ("work-123", "Critical Review") not in status["assignments"]
+    # Must encode cleanly without TypeError: cannot use 'list' as a dict key
+    encoded = jsonable_encoder(status)
+    assert encoded["assignments"]["Critical Review"]["provider"] == "gemini"
+    # Internal tuple key stays intact for concurrent-review isolation
+    assert ("work-123", "Critical Review") in router.assignments

@@ -249,12 +249,16 @@ async function usageView() {
 $("usage-refresh").addEventListener("click", () => usageView().catch((error) => text("usage-results", error.message)));
 
 function navigate() {
-  if (window.NexusStore.getPage() === "session") {
+  const page = window.NexusStore?.getPage?.() || "";
+  if (page === "session") {
     sessionView(true).catch((error) => text("sessions-message", error.message));
     refreshAIReadiness();
   }
-  if (["recovery", "settings", "system"].includes(window.NexusStore.getPage())) Promise.all([recoveryView(), memoryView()]).catch((error) => text("recovery-message", error.message));
-  if (["usage", "ai-router"].includes(window.NexusStore.getPage())) usageView().catch((error) => text("usage-results", error.message));
+  const recVisible = document.querySelector('section[data-views="recovery"]')?.hidden === false;
+  if (["recovery", "settings", "system"].includes(page) || page.startsWith("settings") || recVisible) {
+    Promise.all([recoveryView(), memoryView()]).catch((error) => text("recovery-message", error.message));
+  }
+  if (["usage", "ai-router"].includes(page)) usageView().catch((error) => text("usage-results", error.message));
 }
 
 async function refreshAIReadiness() {
@@ -277,6 +281,7 @@ async function refreshAIReadiness() {
   }
 }
 window.addEventListener("hashchange", navigate);
+window.addEventListener("nexus:view", navigate);
 window.NexusStore.registerPoller("session-clock", renderClock, 1000, ["session"]);
 if (window.NexusStore) {
   window.NexusStore.registerPoller("sessions", () => { if (!busy) return sessionView(false); }, 4000, ["session"]);

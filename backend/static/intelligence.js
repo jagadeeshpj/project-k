@@ -296,7 +296,8 @@ $("intel-settings").addEventListener("submit", async (event) => {
 
 let settingsLoading = null;
 function isSettingsActive() {
-  if (window.NexusStore?.getPage?.() === "intelligence-settings") return true;
+  const page = window.NexusStore?.getPage?.() || "";
+  if (["intelligence-settings", "settings", "system", "recovery"].includes(page) || page.startsWith("settings")) return true;
   const sec = document.querySelector('section[data-views="intelligence-settings"]');
   return !!(sec && !sec.hidden);
 }
