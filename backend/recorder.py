@@ -296,11 +296,15 @@ class MarketRecorder:
         if self._running:
             return
         self.root_dir.mkdir(parents=True, exist_ok=True)
-        self.recover_and_verify()
         self._stop.clear()
         self._running = True
         self._thread = threading.Thread(target=self._run, name="nexus-recorder", daemon=True)
         self._thread.start()
+        threading.Thread(
+            target=self.recover_and_verify,
+            name="nexus-recorder-verify",
+            daemon=True,
+        ).start()
 
     def stop(self, *, timeout_s: float = 10.0) -> None:
         if not self._running:

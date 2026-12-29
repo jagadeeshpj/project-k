@@ -112,3 +112,23 @@ def test_recover_runs_quick_check_when_last_check_stale(tmp_path, caplog):
 
     assert any("PRAGMA quick_check RUN ok" in rec.message for rec in caplog.records)
     assert _get_last_check(store) == str(now)
+
+
+def test_recorder_start_runs_recover_and_verify_async(tmp_path, monkeypatch):
+    from time import monotonic, sleep
+    from backend.recorder import MarketRecorder
+
+    rec = MarketRecorder(root_dir=tmp_path / "mkt")
+    called = []
+
+    def slow_verify():
+        sleep(2.0)
+        called.append(True)
+        return {"removed_tmp": 0, "errors": []}
+
+    monkeypatch.setattr(rec, "recover_and_verify", slow_verify)
+    t0 = monotonic()
+    rec.start()
+    elapsed = monotonic() - t0
+    rec.stop()
+    assert elapsed < 0.5, f"MarketRecorder.start() blocked for {elapsed:.2f}s"
