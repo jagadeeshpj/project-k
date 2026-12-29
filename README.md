@@ -82,7 +82,7 @@ Five-Workspace Vanilla-JS UI  <── REST + WS ──>  FastAPI Server (127.0.0
 
 ## Repository & Folder Structure
 
-Total tracked layout: `829` Git-tracked files across root, `backend/`, `scripts/`, `tests/`, `docs/`, `.agents/`, `.claude/`, and `logs-archive/` (runtime `data/` and `.env` are gitignored).
+Total tracked layout: `839` Git-tracked files across root, `backend/`, `scripts/`, `tests/`, `docs/`, `.agents/`, `.claude/`, and `logs-archive/` (runtime `data/` and `.env` are gitignored).
 
 ```text
 Project-k/
@@ -259,7 +259,7 @@ Project-k/
 │        release-validation-regression,security-secrets-privacy,smart-money-radar}/
 │
 ├── .claude/                        # Project-local agent command files (11 files)
-└── logs-archive/                   # Sanitized historical audit/log summaries (14 files)
+└── logs-archive/                   # Sanitized historical audit/log summaries (24 files)
 ```
 
 **Gitignored local/runtime directories (created at runtime, never committed):**
