@@ -31,6 +31,7 @@ from backend import news_risk, news_store
 from backend.ai_providers import ProviderError
 from backend.ai_router import AIRouter
 from backend.buddy_analysis import is_negative_event, is_positive_event
+from backend.buddy_desk_metrics import DEFAULT_AMOUNT_INR, build_desk_telemetry
 from backend.cash_equity_costs import NSE_2026, equity_charges, horizon_cost_feasibility
 from backend.intelligence import events as intel_events, held, public_url
 from backend.investment import financial_evidence
@@ -47,14 +48,17 @@ CLAIM, CLAIM_SECONDS = "ANALYSING_V2", 120
 DISCLAIMER = "Paper-trading research support only — not investment advice; cannot place orders."
 
 V2_PROMPT = (
-    "You are NEXUS Buddy, a sharp, honest, ChatGPT/Gemini-style equity research assistant inside a paper-trading terminal. "
-    "Answer conversationally in clean markdown using ONLY the grounded public market facts supplied in JSON. "
-    "Cite exact prices, percentages, gate verdicts, R:R ratios, NSE charges, and p10/p50/p90 scenario figures from the JSON verbatim — "
-    "do NOT redact numbers and do NOT invent any figure that is not in the JSON. "
-    "Clearly state the deterministic Research Stance (BUY / WAIT / AVOID), key catalysts, downside risks, and invalidation level when present. "
-    "For ₹ investment / return questions, explain realistic bear (p10), base (p50), and bull (p90) ranges honestly and remind the user that "
-    "intraday/short-term returns are uncertain and never guaranteed. "
-    "Never claim to place orders or offer personalized regulated investment advice."
+    "You are a Senior Institutional Prop-Desk Equity Analyst inside a paper-trading terminal. "
+    "Answer directly in sentence 1 — NO robotic intros, NO 'Hey there', NO repeated footer disclaimers. "
+    "Use ONLY the exact deterministic numbers from the supplied JSON (VWAP, Anchored VWAP, ORH/ORL, RVOL, ADX/+DI/-DI, "
+    "ATR%, RS vs Nifty 50, PDH/PDL, trigger entry, hard stop, T1/T2, NSE charges, net R:R, and p10/p50/p90 EOD range). "
+    "NEVER invent or alter any price, percentage, or ₹ figure, and do NOT redact numbers. "
+    "Always deliver this crisp 4-part structure in clean markdown:\n"
+    "1. **Desk Verdict:** Open directly with `{SYMBOL} — {BUY SETUP / WAIT FOR TRIGGER / AVOID}` and the one-line thesis.\n"
+    "2. **Setup & Institutional Read:** Regime (`regime_label`), ADX/+DI/-DI, ATR%, RS vs Nifty 50, VWAP / Anchored VWAP, ORH/ORL, RVOL, PDH/PDL.\n"
+    "3. **Bull vs Bear Stress Test:** Sharp bulleted bull case vs bear trap / fakeout risk (mentioning gate verdict, news catalysts/risks, exhaustion wick, chop, or short IPO history).\n"
+    "4. **Actionable Paper Trade Plan & ₹X EOD Math:** Trigger entry rule, hard stop, T1, T2, net R:R, NSE round-trip charges, realistic p10/p50/p90 net ₹ EOD range (never guaranteed), and **What changes my mind**.\n"
+    "Never promise guaranteed profits or claim to place orders."
 )
 
 # Exhaustive stopword set so conversational English never matches obscure NSE/BSE tickers (e.g. ANJALILA).
@@ -65,7 +69,7 @@ STOPWORDS = frozenset({
     "gain", "gains", "gate", "get", "gets", "give", "good", "got", "growth", "has", "have", "health", "hello",
     "hey", "hi", "hold", "holding", "holdings", "how", "i", "if", "in", "india", "inr", "into", "invest",
     "invested", "investing", "investment", "is", "it", "its", "key", "k", "lakh", "lakhs", "last", "latest",
-    "less", "like", "long", "loss", "losses", "make", "made", "market", "me", "more", "much", "my", "news",
+    "less", "like", "long", "loss", "losses", "make", "made", "market", "me", "more", "much", "muuch", "my", "news",
     "not", "now", "of", "ok", "on", "or", "our", "out", "over", "peer", "peers", "please", "portfolio", "price",
     "profit", "profits", "quick", "range", "return", "returns", "review", "risk", "risks", "rs", "rupee", "rupees",
     "same", "sell", "session", "share", "shares", "short", "should", "show", "since", "so", "some", "stock",
@@ -132,6 +136,10 @@ COMMON_ALIASES: dict[str, str] = {
     "zomato": "ZOMATO",
     "eternal": "ETERNAL",
     "jio financial": "JIOFIN",
+    "oyo": "PRISMOYO",
+    "oravel": "PRISMOYO",
+    "prismoyo": "PRISMOYO",
+    "prism oyo": "PRISMOYO",
 }
 
 IntentType = Literal[
@@ -187,13 +195,15 @@ def classify_intent(question: str, *, has_symbol: bool = False) -> IntentType:
     if re.search(r"\b(my (?:paper )?portfolio|my holdings|my positions|cash utilization|open positions|exposure limits)\b", q, re.I):
         return "portfolio_qa"
     if parse_investment_amount(q) is not None and re.search(
-        r"\b(invest|return|returns|profit|earn|end of the day|eod|how much|what if|simulate|gain)\b", q, re.I
+        r"\b(invest|return|returns|profit|earn|end of the day|eod|how\s+mu+ch|what if|simulate|gain)\b", q, re.I
     ):
         return "return_simulation"
     if re.search(
-        r"\b(buy or not|should i buy|worth buying|good to buy|avoid or buy|buy\s*\?|verdict|entry|should i enter)\b", q, re.I
+        r"\b(buy or not|should i buy|can i buy|worth buying|good to buy|avoid or buy|buy\s*\?|verdict|entry|should i enter)\b", q, re.I
     ):
         return "buy_or_not_verdict"
+    if re.search(r"\b(how\s+mu+ch.*eod|eod.*return|end of the day|how\s+mu+ch.*get)\b", q, re.I):
+        return "return_simulation"
     if has_symbol or re.search(r"\b(tell me about|analyse|analyze|overview|financials|key risks|risks|catalysts|news)\b", q, re.I):
         return "stock_analysis" if has_symbol else "general_market_qa"
     return "general_market_qa"
@@ -413,93 +423,192 @@ def _daily_closes(store, market, symbol: str, limit: int = 260) -> list[float]:
         return []
 
 
+def _free_reasoning_rank(route) -> tuple[int, int, str]:
+    """Rank strictly free/local routes by reasoning depth for prop-desk analysis."""
+    provider = route.profile.provider.lower()
+    model = route.profile.model.lower()
+    if "flash-lite" in model or re.search(r"(?:^|[-_/:.])(8b|mini)(?:$|[-_/:.])", model):
+        tier = 2
+    elif ("gemini-3.5-flash" in model and "lite" not in model) or any(
+        k in model for k in ("gpt-oss-120b", "llama-3.3-70b", "qwen3.8-27b", "deepseek", "70b")
+    ):
+        tier = 0
+    elif any(k in model for k in ("gpt-oss-20b", "qwen", "local")) or provider in ("ollama", "compatible"):
+        tier = 1
+    else:
+        tier = 1
+    # Prefer cloud strong reasoning over slow local when both are Tier 0/1
+    is_local = 1 if provider in ("ollama", "compatible") else 0
+    return (tier, is_local, f"{provider}/{model}")
+
+
 def compute_research_stance(analysis: dict[str, Any]) -> dict[str, Any]:
-    """Deterministic BUY / WAIT / AVOID research stance (never places orders)."""
+    """Deterministic Prop-Desk stance: BUY SETUP / WAIT FOR TRIGGER / AVOID (never places orders)."""
     price = analysis.get("price") or {}
     gate = analysis.get("gate") or {}
     trend = analysis.get("trend") or {}
     risks = analysis.get("risks") or []
     catalysts = analysis.get("catalysts") or []
+    desk = analysis.get("desk_telemetry") or {}
+    regime = desk.get("regime") or {}
+    levels = desk.get("levels") or {}
+    plan = desk.get("trade_plan") or {}
     blocked = bool(analysis.get("blocked"))
     why: list[str] = []
     blockers: list[str] = []
+    bull_case: list[str] = []
+    bear_trap: list[str] = []
 
     spot = float(price["value"]) if price.get("state") == "ok" and price.get("value") else None
     stop_pct, target_pct, min_rr = 2.0, 4.5, 1.5
-    entry = round(spot, 2) if spot else None
-    stop_loss = round(spot * (1.0 - stop_pct / 100.0), 2) if spot else None
-    target_price = round(spot * (1.0 + target_pct / 100.0), 2) if spot else None
-    net_rr = None
-    if spot:
-        try:
-            feas = horizon_cost_feasibility("intraday", paise(spot), 15_000 * 100, 10,
-                                            stop_pct=stop_pct, target_pct=target_pct, min_reward_risk=min_rr)
-            net_rr = round(float(feas["net_reward_risk"]), 2)
-        except Exception:
-            net_rr = None
+    if plan.get("status") == "ok":
+        trigger_entry = plan.get("trigger_entry")
+        hard_stop = plan.get("hard_stop")
+        target_1 = plan.get("target_1")
+        target_2 = plan.get("target_2")
+        net_rr = plan.get("net_rr_t1")
+        invalidation = plan.get("invalidation_rule")
+    else:
+        trigger_entry = round(spot, 2) if spot else None
+        hard_stop = round(spot * (1.0 - stop_pct / 100.0), 2) if spot else None
+        target_1 = round(spot * (1.0 + target_pct / 100.0), 2) if spot else None
+        target_2 = round(spot * (1.0 + (target_pct * 1.5) / 100.0), 2) if spot else None
+        net_rr = None
+        if spot:
+            try:
+                feas = horizon_cost_feasibility("intraday", paise(spot), 15_000 * 100, 10,
+                                                stop_pct=stop_pct, target_pct=target_pct, min_reward_risk=min_rr)
+                net_rr = round(float(feas["net_reward_risk"]), 2)
+            except Exception:
+                net_rr = None
+        invalidation = (
+            f"5m close below ₹{hard_stop:,.2f} (-{stop_pct:.1f}%) or a new critical risk/gate failure."
+            if hard_stop is not None
+            else "Re-evaluate once fresh quote and intraday bars are available."
+        )
 
     critical_risks = [r for r in risks if r.get("tier") == "CONFIRMED_CRITICAL"]
     serious_risks = [r for r in risks if r.get("tier") == "SERIOUS_UNVERIFIED"]
     gate_verdict = gate.get("verdict") if gate.get("state") == "ok" else None
     trend_overall = trend.get("overall") if trend.get("state") == "ok" else None
+    regime_label = regime.get("regime_label")
+    vwap_state = levels.get("vwap_state")
+    rvol = levels.get("rvol")
+    rvol_state = levels.get("rvol_state")
+    exhaustion = bool(levels.get("exhaustion_wick_flag"))
+    rs_label = (regime.get("relative_strength_vs_nifty") or {}).get("rs_label")
 
+    # Hard blockers -> AVOID
+    hard_avoid_reasons: list[str] = []
     if blocked:
-        blockers.append("Issuer is on a compliance hold; paper BUY is blocked.")
+        hard_avoid_reasons.append("Issuer is on a manual compliance block; paper BUY refused.")
     if gate_verdict == "FAIL":
-        blockers.append("Investor gate is FAIL.")
-    elif gate_verdict in ("STALE", "INSUFFICIENT_DATA", None):
-        blockers.append(f"Investor gate is {gate_verdict or 'not recorded yet'}.")
+        hard_avoid_reasons.append("Investor gate is FAIL.")
     if critical_risks:
-        blockers.append(f"{len(critical_risks)} confirmed critical news risk(s) open.")
-    if spot is None:
-        blockers.append("No live quote or stored daily close available.")
-    if trend_overall in ("AVOID_LONG", "MIXED"):
-        blockers.append(f"Trend alignment is {trend_overall}.")
-    elif trend_overall is None:
-        blockers.append("Daily/weekly trend alignment unavailable.")
+        hard_avoid_reasons.append(f"{len(critical_risks)} confirmed critical news risk(s) open.")
+    if trend_overall == "AVOID_LONG":
+        hard_avoid_reasons.append("Multi-timeframe trend alignment is AVOID_LONG.")
+    if regime_label == "TRENDING_BEAR":
+        hard_avoid_reasons.append("Regime is TRENDING_BEAR (-DI leads +DI).")
 
-    if blocked or gate_verdict == "FAIL" or critical_risks or trend_overall == "AVOID_LONG":
+    # Wait / caution triggers -> downgrade naive BUY to WAIT FOR TRIGGER
+    wait_reasons: list[str] = []
+    if gate_verdict != "PASS":
+        wait_reasons.append(f"Investor gate is {gate_verdict or 'not recorded yet'} (PASS required).")
+    if spot is None:
+        wait_reasons.append("No live quote or stored close available.")
+    if regime_label in ("HIGH_VOL_STRESS", "QUIET_CHOP"):
+        wait_reasons.append(f"Regime is {regime_label} — breakouts prone to whipsaw/failure.")
+    if vwap_state == "below_vwap":
+        wait_reasons.append("Trading below intraday VWAP — wait for reclaim.")
+    if vwap_state == "extended_above":
+        wait_reasons.append("Extended well above VWAP — chasing highs hurts R:R.")
+    if rvol_state == "thin_drift" and rvol is not None:
+        wait_reasons.append(f"Thin participation (RVOL {rvol:.2f}x < 0.70x).")
+    if exhaustion:
+        wait_reasons.append(levels.get("exhaustion_note") or "Upper exhaustion wick signals supply overhead.")
+    if net_rr is not None and net_rr < min_rr:
+        wait_reasons.append(f"Net R:R {net_rr:.2f} is below {min_rr:.2f} minimum after NSE charges.")
+    if serious_risks:
+        wait_reasons.append(f"{len(serious_risks)} serious unverified news risk(s) open.")
+    if trend_overall in ("MIXED", None):
+        wait_reasons.append(f"Trend alignment is {trend_overall or 'unavailable'}.")
+
+    blockers = [*hard_avoid_reasons, *wait_reasons]
+
+    if hard_avoid_reasons:
         verdict = "AVOID"
         confidence = "HIGH" if (blocked or critical_risks or gate_verdict == "FAIL") else "MEDIUM"
-    elif (
-        gate_verdict == "PASS"
-        and trend_overall in ("HIGH_PROBABILITY_LONG", "POTENTIAL_ENTRY")
-        and spot is not None
-        and (net_rr is None or net_rr >= min_rr)
-        and not serious_risks
-    ):
-        verdict = "BUY"
-        confidence = "HIGH" if trend_overall == "HIGH_PROBABILITY_LONG" and catalysts else "MEDIUM"
+    elif not wait_reasons and spot is not None and trend_overall in ("HIGH_PROBABILITY_LONG", "POTENTIAL_ENTRY"):
+        verdict = "BUY SETUP"
+        confidence = "HIGH" if (rvol_state == "institutional_participation" and rs_label == "OUTPERFORMING") else "MEDIUM"
     else:
-        verdict = "WAIT"
+        verdict = "WAIT FOR TRIGGER"
         confidence = "LOW" if spot is None else "MEDIUM"
 
+    # Bull case / Bear trap bullets for institutional stress test
     if spot is not None:
-        why.append(f"Reference price ₹{spot:,.2f} ({price.get('source', 'stored')}).")
-    if gate_verdict:
-        why.append(f"Investor gate verdict: {gate_verdict}.")
-    if trend_overall:
-        why.append(f"Trend alignment: {trend_overall} (W: {trend.get('weekly', '—')}, D: {trend.get('daily', '—')}).")
-    if net_rr is not None:
-        why.append(f"Intraday 2.0%/4.5% net R:R after NSE costs: {net_rr:.2f} (floor {min_rr:.2f}).")
-    if catalysts:
-        why.append(f"{len(catalysts)} positive news catalyst(s) in the last 7 days.")
-    if serious_risks or critical_risks:
-        why.append(f"{len(critical_risks)} critical and {len(serious_risks)} serious unverified news risk(s) open.")
+        why.append(f"Ref price ₹{spot:,.2f} ({price.get('source', 'stored')}).")
+    if regime_label:
+        adx_txt = f", ADX {regime['adx_14']:.1f}" if regime.get("adx_14") is not None else ""
+        why.append(f"Regime: {regime_label}{adx_txt}, ATR% {regime.get('atr_pct_daily', '—')}%.")
+    if vwap_state and vwap_state != "unavailable":
+        why.append(f"VWAP ₹{levels['vwap']:,.2f} ({vwap_state}, {levels.get('vwap_dist_pct', 0):+.2f}%).")
+    if rvol is not None:
+        why.append(f"RVOL {rvol:.2f}x ({rvol_state}).")
+    if rs_label and rs_label != "UNAVAILABLE":
+        rs = regime["relative_strength_vs_nifty"]
+        why.append(f"RS vs Nifty 50: {rs_label} (1D {rs.get('rs_1d_pct', '—')}%, 5D {rs.get('rs_5d_pct', '—')}%).")
 
-    invalidation = (
-        f"Close below ₹{stop_loss:,.2f} (-{stop_pct:.1f}%) or a new critical risk/gate failure."
-        if stop_loss is not None
-        else "Re-evaluate once fresh quote and trend data are available."
-    )
+    if vwap_state == "above_vwap":
+        bull_case.append(f"Holding above intraday VWAP (₹{levels['vwap']:,.2f}) shows buyers in control.")
+    if rvol_state == "institutional_participation" and rvol is not None:
+        bull_case.append(f"Institutional-grade volume expansion ({rvol:.2f}x RVOL).")
+    if rs_label == "OUTPERFORMING":
+        bull_case.append("Outperforming Nifty 50 benchmark on excess return.")
+    if levels.get("or_state") == "breakout_above_orh" and levels.get("orh") is not None:
+        bull_case.append(f"Above 30m Opening Range High (₹{levels['orh']:,.2f}).")
+    if gate_verdict == "PASS":
+        bull_case.append("Deterministic Investor Gate: PASS.")
+    if catalysts:
+        bull_case.append(f"{len(catalysts)} positive news catalyst(s) in the last 7 days.")
+    if not bull_case:
+        bull_case.append("No confirmed institutional bull edge yet — requires trigger reclaim with volume.")
+
+    bear_trap.extend(hard_avoid_reasons[:3])
+    bear_trap.extend(wait_reasons[:4])
+    if regime.get("ipo_short_history"):
+        bear_trap.append(f"Short IPO history ({regime.get('daily_bars', 0)} daily bars) — structure levels are less proven.")
+    if not bear_trap:
+        bear_trap.append("Standard intraday stop-sweep risk if Nifty 50 reverses sharply.")
+
+    if verdict == "AVOID":
+        flip_condition = "Only reconsider after gate/risk blockers clear and price reclaims VWAP with TRENDING_BULL structure."
+    elif trigger_entry is not None and verdict == "WAIT FOR TRIGGER":
+        flip_condition = (
+            f"Shifts to BUY SETUP if price triggers {plan.get('trigger_rule') or f'₹{trigger_entry:,.2f}'} "
+            f"with RVOL ≥ 1.2x, Investor Gate PASS, and net R:R ≥ {min_rr:.2f}."
+        )
+    else:
+        flip_condition = f"Downgrades to AVOID on {invalidation}"
+
     return {
         "verdict": verdict,
         "confidence": confidence,
-        "entry_price": entry,
-        "stop_loss": stop_loss,
-        "target_price": target_price,
+        "entry_price": trigger_entry,
+        "trigger_entry": trigger_entry,
+        "stop_loss": hard_stop,
+        "hard_stop": hard_stop,
+        "target_price": target_1,
+        "target_1": target_1,
+        "target_2": target_2,
         "net_rr": net_rr,
         "invalidation": invalidation,
+        "regime_label": regime_label,
+        "vwap_state": vwap_state,
+        "bull_case": bull_case[:4],
+        "bear_trap": bear_trap[:4],
+        "flip_condition": flip_condition,
         "why": why[:5],
         "blockers": blockers[:5],
         "research_only": True,
@@ -606,54 +715,75 @@ def _fallback_markdown(intent_name: str, question: str, analyses: list[dict[str,
         return clarification
     if intent_name == "general_market_qa" and not analyses:
         return (
-            "I can help analyze NSE/BSE stocks, explain a grounded **BUY / WAIT / AVOID** research stance, "
-            "compare two stocks, or estimate historical return ranges after NSE charges for any ₹ amount.\n\n"
-            "Try asking: *\"Tell me about Tata Power\"*, *\"Cupid buy or not?\"*, or *\"If I invest ₹15,000 in ITC today\"*."
+            "Ask about any NSE/BSE ticker directly for a prop-desk read (`BUY SETUP` / `WAIT FOR TRIGGER` / `AVOID`), "
+            "VWAP/ORH/RVOL levels, and net-of-cost ₹X EOD scenarios.\n\n"
+            "Try: *\"Can I buy OYO today, how much will I get EOD?\"*, *\"Cupid buy or not\"*, or *\"Compare ITC vs Tata Power\"*."
         )
     parts: list[str] = []
     for a in analyses:
         st = a.get("stance") or {}
         p = a.get("price") or {}
+        desk = a.get("desk_telemetry") or {}
+        reg = desk.get("regime") or {}
+        lvl = desk.get("levels") or {}
+        plan = desk.get("trade_plan") or {}
+        rs = reg.get("relative_strength_vs_nifty") or {}
         price_str = f"₹{p['value']:,.2f} ({p.get('source', 'stored')})" if p.get("state") == "ok" and p.get("value") else "price unavailable"
         chg_str = f" · {p['change_pct']:+.2f}%" if p.get("change_pct") is not None else ""
-        parts.append(f"### {a['symbol']} — **{st.get('verdict', 'WAIT')}** ({st.get('confidence', 'LOW')} confidence)")
-        parts.append(f"- **Price:** {price_str}{chg_str}")
-        if st.get("entry_price") is not None:
-            parts.append(
-                f"- **Intraday research bracket:** Entry ₹{st['entry_price']:,.2f} · Stop ₹{st['stop_loss']:,.2f} · "
-                f"Target ₹{st['target_price']:,.2f}" + (f" · Net R:R {st['net_rr']:.2f}" if st.get("net_rr") is not None else "")
+
+        # 1. Desk Verdict
+        parts.append(f"**{a['symbol']} — {st.get('verdict', 'WAIT FOR TRIGGER')}** ({st.get('confidence', 'LOW')} confidence) · Ref {price_str}{chg_str}")
+
+        # 2. Setup & Institutional Read
+        read_lines = [
+            f"- **Regime:** `{reg.get('regime_label', '—')}` · ADX `{reg.get('adx_14', '—')}` (+DI `{reg.get('plus_di', '—')}` / -DI `{reg.get('minus_di', '—')}`) · ATR% `{reg.get('atr_pct_daily', '—')}%`",
+            f"- **RS vs Nifty 50:** `{rs.get('rs_label', 'UNAVAILABLE')}` (1D `{rs.get('rs_1d_pct', '—')}%`, 5D `{rs.get('rs_5d_pct', '—')}%`)",
+            f"- **VWAP / Anchored VWAP:** Intraday `₹{lvl['vwap']:,.2f}` (`{lvl.get('vwap_state', '—')}`)" if lvl.get("vwap") else "- **VWAP:** unavailable",
+            f"- **Opening Range (09:15–09:45):** ORH `₹{lvl['orh']:,.2f}` / ORL `₹{lvl['orl']:,.2f}` (`{lvl.get('or_state', '—')}`)" if lvl.get("orh") is not None else "- **Opening Range:** unavailable",
+            f"- **Participation & Structure:** RVOL `{lvl['rvol']:.2f}x` (`{lvl.get('rvol_state', '—')}`)" if lvl.get("rvol") is not None else "- **Participation:** RVOL unavailable",
+        ]
+        if lvl.get("anchored_vwap") is not None:
+            read_lines.append(f"- **Anchored VWAP ({lvl.get('anchored_vwap_type', '')}, {lvl.get('anchored_vwap_date', '')}):** `₹{lvl['anchored_vwap']:,.2f}`")
+        if lvl.get("pdh") is not None and lvl.get("pdl") is not None:
+            read_lines.append(f"- **PDH / PDL:** `₹{lvl['pdh']:,.2f}` / `₹{lvl['pdl']:,.2f}` · Nearest S/R: `₹{lvl.get('nearest_support', '—')}` / `₹{lvl.get('nearest_resistance', '—')}`")
+        parts.append("### Setup & Institutional Read\n" + "\n".join(read_lines))
+
+        # 3. Bull vs Bear Stress Test
+        bull_md = "\n".join(f"- **Bull:** {b}" for b in (st.get("bull_case") or []))
+        bear_md = "\n".join(f"- **Bear / Trap:** {b}" for b in (st.get("bear_trap") or []))
+        parts.append("### Bull vs Bear Stress Test\n" + "\n".join(x for x in (bull_md, bear_md) if x))
+
+        # 4. Actionable Paper Trade Plan & EOD Math
+        plan_lines: list[str] = []
+        if plan.get("status") == "ok":
+            eod = plan.get("eod_range") or {}
+            plan_lines.extend([
+                f"- **Trigger Entry:** ₹{plan['trigger_entry']:,.2f} — {plan.get('trigger_rule', '')}",
+                f"- **Hard Stop:** ₹{plan['hard_stop']:,.2f} (max risk ₹{plan['max_risk_inr']:,.2f} on {plan['quantity']} sh) · **T1:** ₹{plan['target_1']:,.2f} (net +₹{plan['net_t1_inr']:,.2f}, **{plan['net_rr_t1']:.2f}R**) · **T2:** ₹{plan['target_2']:,.2f} (net +₹{plan['net_t2_inr']:,.2f}, **{plan['net_rr_t2']:.2f}R**)",
+                f"- **NSE Round-Trip Charges:** Intraday ₹{plan['intraday_round_trip_cost_inr']:.2f} · Delivery ₹{plan['delivery_round_trip_cost_inr']:.2f}",
+            ])
+            if eod:
+                plan_lines.append(
+                    f"- **₹{plan['amount_inr']:,.0f} EOD Range (`{eod.get('method', '')}`):** "
+                    f"p10 ₹{eod['p10_inr']:+,.2f} ({eod['p10_pct']:+.2f}%) · p50 ₹{eod['p50_inr']:+,.2f} ({eod['p50_pct']:+.2f}%) · p90 ₹{eod['p90_inr']:+,.2f} ({eod['p90_pct']:+.2f}%)"
+                )
+        elif st.get("entry_price") is not None:
+            plan_lines.append(
+                f"- **Bracket:** Trigger ₹{st['entry_price']:,.2f} · Stop ₹{st['stop_loss']:,.2f} · Target ₹{st['target_price']:,.2f}"
             )
-        if st.get("why"):
-            parts.append("**Why:**\n" + "\n".join(f"- {w}" for w in st["why"]))
-        if st.get("blockers"):
-            parts.append("**Blockers / Watch:**\n" + "\n".join(f"- {b}" for b in st["blockers"]))
-        if a.get("catalysts"):
-            parts.append("**Catalysts:**\n" + "\n".join(f"- {c['title']}" for c in a["catalysts"][:3]))
-        if a.get("downside_risks"):
-            parts.append("**Downside risks:**\n" + "\n".join(f"- {r['text']}" for r in a["downside_risks"][:3]))
         if st.get("invalidation"):
-            parts.append(f"**Invalidation:** {st['invalidation']}")
-    if simulation:
-        if simulation.get("status") == "ok":
-            h1 = simulation["horizons"]["1D"]
-            h5 = simulation["horizons"]["5D"]
-            h3m = simulation["horizons"]["3M"]
-            parts.append(
-                f"### If you invest ₹{simulation['amount_inr']:,.0f} in {simulation['symbol']} "
-                f"({simulation['quantity']} shares ≈ ₹{simulation['invested_inr']:,.2f})\n"
-                f"- **1D (Intraday after ₹{h1['cost_inr']:.2f} NSE charges):** "
-                f"Bear (p10) ₹{h1['bear_p10_inr']:+,.2f} ({h1['bear_p10_pct']:+.2f}%) · "
-                f"Base (p50) ₹{h1['base_p50_inr']:+,.2f} ({h1['base_p50_pct']:+.2f}%) · "
-                f"Bull (p90) ₹{h1['bull_p90_inr']:+,.2f} ({h1['bull_p90_pct']:+.2f}%)\n"
-                f"- **5D (Delivery after ₹{h5['cost_inr']:.2f} charges):** "
-                f"p10 ₹{h5['bear_p10_inr']:+,.2f} · p50 ₹{h5['base_p50_inr']:+,.2f} · p90 ₹{h5['bull_p90_inr']:+,.2f}\n"
-                f"- **3M (Delivery after ₹{h3m['cost_inr']:.2f} charges):** "
-                f"p10 ₹{h3m['bear_p10_inr']:+,.2f} · p50 ₹{h3m['base_p50_inr']:+,.2f} · p90 ₹{h3m['bull_p90_inr']:+,.2f}\n"
-                f"- *{simulation['disclaimer']}*"
-            )
-        else:
-            parts.append(f"### Return simulation (₹{simulation.get('amount_inr', 0):,.0f})\n- {simulation.get('note') or simulation.get('reason')}")
-    parts.append(f"*{DISCLAIMER}*")
+            plan_lines.append(f"- **Invalidation:** {st['invalidation']}")
+        if st.get("flip_condition"):
+            plan_lines.append(f"- **What changes my mind:** {st['flip_condition']}")
+        parts.append("### Actionable Paper Trade Plan & EOD Math\n" + "\n".join(plan_lines))
+    if simulation and simulation.get("status") == "ok" and simulation.get("horizons"):
+        h5 = simulation["horizons"]["5D"]
+        h3m = simulation["horizons"]["3M"]
+        parts.append(
+            f"**Swing Horizon Context (₹{simulation['amount_inr']:,.0f}, {simulation['quantity']} sh delivery):** "
+            f"5D p10–p90 ₹{h5['bear_p10_inr']:+,.2f} to ₹{h5['bull_p90_inr']:+,.2f} · "
+            f"3M p10–p90 ₹{h3m['bear_p10_inr']:+,.2f} to ₹{h3m['bull_p90_inr']:+,.2f}"
+        )
     return "\n\n".join(parts)
 
 
@@ -667,6 +797,7 @@ def _public_v2_context(intent_name: str, question: str, analyses: list[dict[str,
             "price": a.get("price"),
             "gate": {k: (a.get("gate") or {}).get(k) for k in ("state", "verdict", "data_state", "reasons")},
             "trend": {k: (a.get("trend") or {}).get(k) for k in ("state", "overall", "weekly", "daily", "hourly", "rsi_14_daily")},
+            "desk_telemetry": a.get("desk_telemetry"),
             "financials_annual": fin_rows[:4],
             "catalysts": [{"title": c.get("title"), "publisher": c.get("publisher"), "verified": c.get("verified")} for c in (a.get("catalysts") or [])[:5]],
             "downside_risks": [r.get("text") for r in (a.get("downside_risks") or [])[:5]],
@@ -734,7 +865,7 @@ def buddy_chat_v2_router(current_store, market, providers, fixture_mode, ai_rout
         history.reverse()
         return active_symbols, history
 
-    def _assemble_v2(symbol: str) -> dict[str, Any]:
+    def _assemble_v2(symbol: str, amount_inr: float = DEFAULT_AMOUNT_INR) -> dict[str, Any]:
         store = current_store()
         bare = symbol.rpartition(":")[2].upper()
         out: dict[str, Any] = {"symbol": symbol}
@@ -872,6 +1003,14 @@ def buddy_chat_v2_router(current_store, market, providers, fixture_mode, ai_rout
                 if out["trend"]["state"] == "ok" else []
             ),
         ]
+        try:
+            spot_val = float(out["price"]["value"]) if out["price"].get("state") == "ok" and out["price"].get("value") else None
+            out["desk_telemetry"] = build_desk_telemetry(
+                store, market, fixture_mode, symbol, spot_val, amount_inr=amount_inr
+            )
+        except Exception as exc:
+            log.debug("buddy-v2 desk_telemetry unavailable for %s: %r", symbol, exc)
+            out["desk_telemetry"] = {}
         out["stance"] = compute_research_stance(out)
         out["generated_at"] = int(time())
         return out
@@ -883,34 +1022,41 @@ def buddy_chat_v2_router(current_store, market, providers, fixture_mode, ai_rout
         if store.setting("emergency_stop") == "true":
             return {"state": "unavailable", "label": "Buddy (Deterministic — Emergency Stop)", "reason": "Emergency Stop", "text": fallback}
         public = _public_v2_context(intent_name, question, analyses, simulation, history)
-        size = len(json.dumps(public)) + 700
+        size = len(json.dumps(public)) + 900
         # STRICTLY free/local models only — NEVER call paid Gemini Slot #1!
         ranked = ai_router.ranked(store, "Buddy", size, diagnostic=True, free_backup_only=True, external_inbound=size)
-        free_routes = [r for r in ranked if r.profile.tier != "paid"]
+        free_routes = sorted(
+            [r for r in ranked if r.profile.tier != "paid"],
+            key=_free_reasoning_rank,
+        )
         if not free_routes:
             return {"state": "unavailable", "label": "Buddy (Grounded data)", "reason": "No free/local AI model eligible", "text": fallback}
-        only_id = f"{free_routes[0].profile.provider}/{free_routes[0].profile.model}"
-        try:
-            text, route = await ai_router.complete(
-                store, "Buddy", V2_PROMPT, public,
-                lambda raw: raw.strip(),
-                diagnostic=True, max_tokens=800,
-                external=public, expect_json=False,
-                only=only_id,
-            )
-            if not text or not text.strip():
-                raise ValueError("Empty AI response")
-            return {
-                "state": "ok",
-                "label": "AI (Free/Local)",
-                "provider": route["provider"],
-                "model": route["model"],
-                "tier": "free",
-                "text": text.strip(),
-            }
-        except (ProviderError, OSError, ValueError) as exc:
-            log.warning("buddy-v2 free/local provider failed: %r", exc)
-            return {"state": "error", "label": "Buddy (Grounded fallback)", "reason": "AI provider unavailable", "text": fallback}
+        last_exc: Exception | None = None
+        for candidate in free_routes[:3]:
+            only_id = f"{candidate.profile.provider}/{candidate.profile.model}"
+            try:
+                text, route = await ai_router.complete(
+                    store, "Buddy", V2_PROMPT, public,
+                    lambda raw: raw.strip(),
+                    diagnostic=True, max_tokens=900,
+                    external=public, expect_json=False,
+                    only=only_id,
+                )
+                if not text or not text.strip():
+                    raise ValueError("Empty AI response")
+                return {
+                    "state": "ok",
+                    "label": "AI (Free/Local)",
+                    "provider": route["provider"],
+                    "model": route["model"],
+                    "tier": "free",
+                    "text": text.strip(),
+                }
+            except (ProviderError, OSError, ValueError) as exc:
+                last_exc = exc
+                log.warning("buddy-v2 free/local provider %s failed: %r", only_id, exc)
+        log.warning("buddy-v2 all top-3 free/local providers failed: %r", last_exc)
+        return {"state": "error", "label": "Buddy (Grounded fallback)", "reason": "AI provider unavailable", "text": fallback}
 
     def _claim(store, chat: str, body: AskV2) -> tuple[str, Any]:
         digest = hashlib.sha256(json.dumps([chat, body.question, body.symbol, "v2"]).encode()).hexdigest()
@@ -984,11 +1130,12 @@ def buddy_chat_v2_router(current_store, market, providers, fixture_mode, ai_rout
             intent_name = resolved["intent"]
             clarification = resolved["clarification"]
 
+            amt = parse_investment_amount(body.question)
+            desk_amt = amt if amt is not None else DEFAULT_AMOUNT_INR
             analyses = []
             if symbols:
-                analyses = await asyncio.gather(*(run_in_threadpool(_assemble_v2, s) for s in symbols))
+                analyses = await asyncio.gather(*(run_in_threadpool(_assemble_v2, s, desk_amt) for s in symbols))
             simulation = None
-            amt = parse_investment_amount(body.question)
             if amt is not None and analyses:
                 primary = analyses[0]
                 closes = await run_in_threadpool(_daily_closes, store, market, primary["symbol"])

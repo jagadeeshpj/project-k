@@ -204,7 +204,7 @@ def test_cupid_then_buy_or_not_inherits_context_and_gives_verdict(tmp_path, monk
     res2 = r2.json()["result"]
     assert res2["symbols"] == ["CUPID"]
     assert res2["inherited_context"] is True
-    assert res2["stance"]["verdict"] in ("BUY", "WAIT", "AVOID")
+    assert res2["stance"]["verdict"] in ("BUY SETUP", "WAIT FOR TRIGGER", "AVOID")
     assert res2["stance"]["entry_price"] == 125.0
     assert res2["stance"]["stop_loss"] < 125.0 < res2["stance"]["target_price"]
     assert res2["stance"]["research_only"] is True
@@ -321,4 +321,112 @@ def test_ask_and_analyse_both_use_v2_and_never_call_paid_gemini(tmp_path, monkey
     assert r_ana.json()["result"]["ai"]["tier"] == "free"
     assert r_ana.json()["result"]["open_data"] is True
     assert len(providers.calls) == 2
+
+
+def test_desk_telemetry_ipo_prismoyo_and_oyo_alias(tmp_path, monkeypatch):
+    from datetime import datetime
+    from backend.lifecycle import IST
+    import backend.buddy_desk_metrics as bdm
+
+    store, client, chat, providers, market = _make_app(tmp_path, monkeypatch, quotes={})
+    market.catalog["PRISMOYO"] = {
+        "instrument_key": "NSE_EQ|INE561T01021",
+        "symbol": "PRISMOYO",
+        "name": "Prism Oyo Limited",
+    }
+    # Seed only 6 daily bars (recent IPO) + 2 days of 5m bars
+    ipo_closes = [110.0, 114.0, 112.0, 118.0, 115.0, 120.0]
+    with store.connect() as conn:
+        for i, c in enumerate(ipo_closes):
+            day = f"2026-12-{18 + i:02d}"
+            ts = int(datetime(2026, 12, 18 + i, 15, 30, tzinfo=IST).timestamp())
+            conn.execute(
+                """INSERT OR REPLACE INTO candle_cache_bars(instrument_key, interval, trade_date, time, open, high, low, close, volume)
+                   VALUES(?,?,?,?,?,?,?,?,?)""",
+                ("NSE_EQ|INE561T01021", "1d", day, ts, c * 0.99, c * 1.03, c * 0.97, c, 200000),
+            )
+            # Nifty 50 benchmark bars
+            conn.execute(
+                """INSERT OR REPLACE INTO candle_cache_bars(instrument_key, interval, trade_date, time, open, high, low, close, volume)
+                   VALUES(?,?,?,?,?,?,?,?,?)""",
+                (bdm.NIFTY_KEY, "1d", day, ts, 24000.0, 24100.0, 23900.0, 24000.0 + i * 20.0, 0),
+            )
+        # Seed 5m bars for 2 sessions including 09:15-09:45 opening range
+        for d in (22, 23):
+            for k in range(12):
+                mins = 9 * 60 + 15 + k * 5
+                hh, mm = divmod(mins, 60)
+                ts = int(datetime(2026, 12, d, hh, mm, tzinfo=IST).timestamp())
+                px = 116.0 + k * 0.4
+                conn.execute(
+                    """INSERT OR REPLACE INTO candle_cache_bars(instrument_key, interval, trade_date, time, open, high, low, close, volume)
+                       VALUES(?,?,?,?,?,?,?,?,?)""",
+                    ("NSE_EQ|INE561T01021", "5m", f"2026-12-{d:02d}", ts, px, px + 0.5, px - 0.5, px + 0.1, 10000 if d == 22 else 20000),
+                )
+
+    r = client.post(
+        f"/api/buddy-v2/chats/{chat}/ask",
+        json={"id": str(uuid4()), "question": "can i buy oyo today how muuch i will get eod"},
+    )
+    assert r.status_code == 201
+    res = r.json()["result"]
+    assert res["symbols"] == ["PRISMOYO"]
+    assert "ANJALILA" not in json.dumps(res)
+    desk = res["analysis"]["desk_telemetry"]
+    assert desk["regime"]["ipo_short_history"] is True
+    assert desk["levels"]["anchored_vwap_type"] == "listing_date_ipo"
+    assert desk["levels"]["vwap"] is not None
+    assert desk["levels"]["orh"] is not None and desk["levels"]["orl"] is not None
+    assert desk["levels"]["rvol"] is not None and desk["levels"]["rvol"] >= 1.5
+    assert desk["levels"]["rvol_state"] == "institutional_participation"
+    assert desk["regime"]["relative_strength_vs_nifty"]["rs_label"] == "OUTPERFORMING"
+    plan = desk["trade_plan"]
+    assert plan["status"] == "ok"
+    assert plan["amount_inr"] == 15000.0
+    assert plan["eod_range"]["method"] == "atr_volatility_proxy_ipo"
+    assert plan["intraday_round_trip_cost_inr"] > 0
+    assert plan["hard_stop"] < plan["trigger_entry"] < plan["target_1"] < plan["target_2"]
+    assert providers.paid_called is False
+
+
+def test_below_vwap_chop_downgrades_to_wait_for_trigger():
+    analysis = {
+        "symbol": "CUPID",
+        "blocked": False,
+        "price": {"state": "ok", "value": 100.0, "source": "LIVE"},
+        "gate": {"state": "ok", "verdict": "PASS"},
+        "trend": {"state": "ok", "overall": "HIGH_PROBABILITY_LONG"},
+        "risks": [],
+        "catalysts": [],
+        "desk_telemetry": {
+            "regime": {"regime_label": "QUIET_CHOP", "adx_14": 14.2, "atr_pct_daily": 2.1, "relative_strength_vs_nifty": {"rs_label": "INLINE"}},
+            "levels": {"vwap": 102.0, "vwap_state": "below_vwap", "vwap_dist_pct": -1.96, "rvol": 0.55, "rvol_state": "thin_drift", "exhaustion_wick_flag": True, "exhaustion_note": "Upper rejection wick"},
+            "trade_plan": {"status": "ok", "trigger_entry": 102.1, "trigger_rule": "Reclaim VWAP", "hard_stop": 100.0, "target_1": 106.3, "target_2": 108.4, "net_rr_t1": 1.8, "invalidation_rule": "5m close below ₹100.00"},
+        },
+    }
+    st = bv2.compute_research_stance(analysis)
+    assert st["verdict"] == "WAIT FOR TRIGGER"
+    assert st["trigger_entry"] == 102.1
+    assert "₹100.00" in st["invalidation"]
+    assert any("below intraday VWAP" in b for b in st["blockers"])
+    assert any("QUIET_CHOP" in b for b in st["blockers"])
+
+
+def test_free_reasoning_rank_prefers_strong_free_over_lite():
+    class _R:
+        def __init__(self, provider, model):
+            self.profile = ModelProfile(provider=provider, model=model, tier="free", context_tokens=100000)
+
+    routes = [
+        _R("gemini", "gemini-3.5-flash-lite"),
+        _R("groq", "openai/gpt-oss-20b"),
+        _R("groq", "openai/gpt-oss-120b"),
+        _R("gemini", "gemini-3.5-flash"),
+        _R("compatible", "nexus-local-qwen"),
+    ]
+    ordered = [f"{r.profile.provider}/{r.profile.model}" for r in sorted(routes, key=bv2._free_reasoning_rank)]
+    assert ordered[0] in ("gemini/gemini-3.5-flash", "groq/openai/gpt-oss-120b")
+    assert ordered[1] in ("gemini/gemini-3.5-flash", "groq/openai/gpt-oss-120b")
+    assert ordered[-1] == "gemini/gemini-3.5-flash-lite"
+
 

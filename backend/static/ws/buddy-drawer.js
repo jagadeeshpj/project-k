@@ -91,7 +91,7 @@ const story = (x) => h("li", {}, x.link && safeLink(x.link) ? h("a", { href: x.l
   ` (${x.publisher}${x.published_at ? ", " + fmtTime(x.published_at) : ""}) `, badge(x.verified ? "verified" : "unverified", x.verified ? "pos" : "warn"), prov("V"));
 
 function stanceTone(v) {
-  if (v === "BUY") return "pos";
+  if (v === "BUY" || v === "BUY SETUP") return "pos";
   if (v === "AVOID") return "neg";
   return "warn";
 }
@@ -99,12 +99,20 @@ function stanceTone(v) {
 function stockHeaderCard(a, stance, sim) {
   if (!a) return null;
   const p = a.price || {};
+  const desk = a.desk_telemetry || {};
+  const reg = desk.regime || {};
+  const lvl = desk.levels || {};
   const priceLine = p.state === "ok" && p.value != null
     ? `${fmtInr(p.value)}${p.change_pct != null ? ` (${fmtPct(p.change_pct)})` : ""} · ${p.source || "stored"}`
     : `Price unavailable (${p.reason || "no quote"})`;
+  const deskParts = [];
+  if (reg.regime_label) deskParts.push(reg.regime_label);
+  if (lvl.vwap_state && lvl.vwap_state !== "unavailable") deskParts.push(lvl.vwap_state);
+  if (lvl.rvol != null) deskParts.push(`RVOL ${Number(lvl.rvol).toFixed(2)}x`);
+  const deskLine = deskParts.length ? h("div", { class: "bd-card-sub bd-muted" }, deskParts.join(" · ")) : null;
   const bracket = stance?.entry_price != null
     ? h("div", { class: "bd-card-sub" },
-      `Entry ${fmtInr(stance.entry_price)} · Stop ${fmtInr(stance.stop_loss)} · Target ${fmtInr(stance.target_price)}`
+      `Trigger ${fmtInr(stance.entry_price)} · Stop ${fmtInr(stance.stop_loss)} · T1 ${fmtInr(stance.target_price)}`
       + (stance.net_rr != null ? ` · Net R:R ${Number(stance.net_rr).toFixed(2)}` : ""))
     : null;
   const simCard = sim?.status === "ok" && sim.horizons?.["1D"]
@@ -121,6 +129,7 @@ function stockHeaderCard(a, stance, sim) {
       stance ? badge(`${stance.verdict} · ${stance.confidence}`, stanceTone(stance.verdict)) : null,
       stance ? badge("Research only", "info") : null,
       h("span", { class: "bd-price" }, priceLine)),
+    deskLine,
     bracket,
     simCard);
 }
