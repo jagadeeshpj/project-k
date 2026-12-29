@@ -2106,13 +2106,20 @@ class Engine:
                     # Shortlist Stage 5 hint: ordering only. Every filter above, capacity, cost, the 5 reviews and the
                     # investor gate still apply; this loop only runs inside an ACTIVE session with Emergency Stop off.
                     fresh.sort(key=lambda row: row["symbol"] not in hints)
+                    pacing_decision = None
+                    if config.budget_pacing_enabled and self.pacer is not None:
+                        pacing_decision = self.pacer.evaluate(policy.ai_calls, calls_needed=REVIEW_REQUEST_SLOTS)
+                        if not pacing_decision.allowed:
+                            for row in fresh:
+                                record_drop(row["symbol"], pacing_decision.state)
+                            fresh = []
                     if config.evidence_dedupe_enabled and self.dedupe_gate is not None:
                         deduped = []
                         for row in fresh:
                             ev_h = _digest([row["symbol"], row.get("price"), row.get("momentum_score"), row.get("market_regime")])[:16]
-                            ok_d, d_reason = self.dedupe_gate.should_review(row["symbol"], ev_h)
+                            ok_d, d_reason = self.dedupe_gate.should_review(row["symbol"], ev_h, record=False)
                             if ok_d:
-                                deduped.append(row)
+                                deduped.append({**row, "_dedupe_hash": ev_h})
                             else:
                                 record_drop(row["symbol"], d_reason or "DEDUPE_SKIP")
                         fresh = deduped
@@ -2131,12 +2138,6 @@ class Engine:
                             else:
                                 record_drop(row["symbol"], p_reason or "PRE_AI_SKIP")
                         fresh = checked
-                    if config.budget_pacing_enabled and self.pacer is not None:
-                        p_dec = self.pacer.evaluate(policy.ai_calls, calls_needed=REVIEW_REQUEST_SLOTS)
-                        if not p_dec.allowed:
-                            for row in fresh:
-                                record_drop(row["symbol"], p_dec.state)
-                            fresh = []
                     if config.continuous_queue_enabled and self.priority_queue is not None:
                         with store.connect() as conn:
                             held_syms = {r[0] for r in conn.execute("SELECT symbol FROM managed_positions")}
@@ -2161,6 +2162,12 @@ class Engine:
                     elif not capacity:
                         adm_code = "BUDGET_INSUFFICIENT"
                         adm_reason = "Insufficient authorized AI calls for five specialists"
+                    elif pacing_decision is not None and not pacing_decision.allowed:
+                        adm_code = pacing_decision.state
+                        adm_reason = (
+                            f"{pacing_decision.reason} (next window {pacing_decision.next_window_at})"
+                            if pacing_decision.next_window_at else pacing_decision.reason
+                        )
                     elif not fresh:
                         adm_code = None
                         adm_reason = "No eligible fresh candidate"
@@ -2304,8 +2311,11 @@ class Engine:
                     selected = {row["symbol"] for row in self.queue}
                     while self.queue:
                         row = self.queue.popleft()
+                        dedupe_hash = row.pop("_dedupe_hash", None)
                         if enqueue(store, session, row, 30 if row.get("rotation_id") else 20 if row.get("public_event") else 10):
                             self.admission["last_enqueued"] += 1
+                            if config.evidence_dedupe_enabled and self.dedupe_gate is not None and dedupe_hash:
+                                self.dedupe_gate.record_reviewed(row["symbol"], dedupe_hash)
                         else:
                             record_drop(row["symbol"], "DUPLICATE_OR_WINDOW_CLOSED")
                     self.admission["dropped_count"] = sum(dropped_summary.values())

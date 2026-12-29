@@ -294,7 +294,11 @@ function paintMetrics() {
   const agentsBusy = ws ? Object.values(ws.agents ?? {}).filter((a) => a.symbol).length : null;
   const jobs = last.research?.active_jobs?.filter((j) => j.state === "RUNNING").length ?? null;
   const tasks = agentsBusy == null && jobs == null ? null : (agentsBusy ?? 0) + (jobs ?? 0);
-  const aiLabel = tasks == null ? "—" : tasks > 0 ? `ACTIVE (${int(tasks)})` : pretty(sess?.state ?? "IDLE");
+  const adm = last.eng?.admission ?? ws?.admission;
+  const pacing = last.lc?.pacing;
+  const paced = tasks === 0 && (adm?.reason_code === "WINDOW_PACED" || pacing?.state === "WINDOW_PACED");
+  const aiLabel = tasks == null ? "—" : tasks > 0 ? `ACTIVE (${int(tasks)})` : paced ? "PACED" : pretty(sess?.state ?? "IDLE");
+  const aiNote = paced ? (adm?.reason || pacing?.reason || "Budget paced for current window") : `${int(agentsBusy)} specialists · ${int(jobs)} runs · ${int(todays)} decisions today`;
   const closedMkt = /CLOSED|CLOSING_END|WEEKEND|HOLIDAY|OVERNIGHT|AFTER_HOURS/i.test(String(dash?.market_session || ""));
   const mktLabel = closedMkt && dash?.quote_source === "STALE"
     ? "CLOSED (Last close)"
@@ -304,7 +308,7 @@ function paintMetrics() {
     tile("Available cash", dash ? fmtMoney(dash.available_cash_paise / 100) : "—", dash ? `Total cash ${fmtMoney(dash.cash)}` : "Portfolio unavailable"),
     tile("Today's P&L", pnl == null ? "—" : fmtMoney(pnl), pnl == null ? "Portfolio unavailable" : `Realized ${fmtMoney(realized)} · unrealized ${unreal == null ? "unavailable" : fmtMoney(unreal)}`, tone(pnl)),
     tile("Open positions", dash ? int(dash.positions.length) : "—", dash ? `Protection managed: ${int(ws?.protection?.managed)}` : "Portfolio unavailable"),
-    tile("AI research status", aiLabel, `${int(agentsBusy)} specialists · ${int(jobs)} runs · ${int(todays)} decisions today`),
+    tile("AI research status", aiLabel, aiNote),
     tile("Market/data status", mktLabel,
       ws?.connection === "AUTH_FAILED"
         ? "Upstox OAuth expired (03:30 IST) · switch to Analytics token"
