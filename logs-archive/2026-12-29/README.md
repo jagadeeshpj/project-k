@@ -6,7 +6,7 @@ Sanitized read-only snapshot of `2026-12-29` runtime, performance, audit-chain, 
 
 | File | Source | Rows / Lines | Size (bytes) |
 |---|---|---:|---:|
-| `app-logs/nexus-20261229.log` | `data/app-logs/nexus.log` | 202 | 24,510 |
+| `app-logs/nexus-20261229.txt` | `data/app-logs/nexus.log` | 202 | 24,510 |
 | `perf-logs/perf-20261229.jsonl.gz` | `data/perf-logs/perf-20261229.jsonl` | 21,764 | 204,272 |
 | `audit-checkpoints/checkpoints-20261229.jsonl` | `data/audit-checkpoints/checkpoints.jsonl` | 213 | 28,329 |
 | `db-logs/ai_router_attempts_20261229.jsonl` | `ai_router_attempts` | 943 | 268,027 |
