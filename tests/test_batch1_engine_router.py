@@ -7,7 +7,17 @@ import logging
 from time import time
 
 from backend.ai_providers import ProviderConfig, ProviderError, Providers, _extract_ratelimit_headers
-from backend.ai_router import AIRouter, DEFAULT_PROFILES, ModelProfile, RouterSettings, _cooldown_seconds, circuits
+from backend.ai_router import (
+    AIRouter,
+    DEFAULT_MODEL_PACING,
+    DEFAULT_MODEL_RPM_CAPS,
+    DEFAULT_PROFILES,
+    ModelProfile,
+    ROLE_MODEL_EXCLUSIONS,
+    RouterSettings,
+    _cooldown_seconds,
+    circuits,
+)
 from backend.budget_pacing import SessionPacer
 from backend.cash_equity_costs import horizon_cost_feasibility
 from backend.core import Store
@@ -216,3 +226,106 @@ def test_engine_pacer_records_paper_only_and_hydrates_on_restart(tmp_path, monke
     dec = restarted_pacer.evaluate(100, calls_needed=5, is_held_position=False)
     assert dec.used_calls == 2
     assert dec.remaining_calls == 98
+
+
+def test_critical_review_excludes_groq_gpt_oss_120b_even_when_preferred(tmp_path):
+    assert ROLE_MODEL_EXCLUSIONS["critical review"] == {("groq", "openai/gpt-oss-120b")}
+    store = Store(tmp_path / "role_excl.sqlite")
+    profiles = [
+        ModelProfile(provider="groq", model="openai/gpt-oss-120b", enabled=True, tier="free", complex=True, json_mode=True, daily_requests=100),
+        ModelProfile(provider="gemini", model="gemini-2.5-flash", enabled=True, tier="free", complex=True, json_mode=True, daily_requests=100),
+    ]
+    store.set_setting(
+        "ai_router",
+        RouterSettings(
+            profiles=profiles,
+            preferences={"Critical Review": "groq/openai/gpt-oss-120b"},
+        ).model_dump_json(),
+    )
+    store.set_setting("ai_provider:groq", ProviderConfig(enabled=True, free_tier_confirmed=True).model_dump_json())
+    store.set_setting("ai_provider:gemini", ProviderConfig(enabled=True, free_tier_confirmed=True).model_dump_json())
+
+    router = AIRouter(Providers())
+
+    for role in ("Critical Review", "critical_review"):
+        rejections = []
+        routes = router.ranked(store, role, 500, preferred="groq/openai/gpt-oss-120b", rejections=rejections)
+        assert [(r.profile.provider, r.profile.model) for r in routes] == [("gemini", "gemini-2.5-flash")]
+        assert any(
+            ident == "groq/openai/gpt-oss-120b" and "schema reliability" in reason
+            for ident, reason in rejections
+        )
+
+    # Fundamental Research remains eligible for groq/openai/gpt-oss-120b.
+    fund_routes = router.ranked(store, "Fundamental Research", 500)
+    assert ("groq", "openai/gpt-oss-120b") in [(r.profile.provider, r.profile.model) for r in fund_routes]
+
+
+def test_qwen38_per_model_pacing_isolated_and_rpm_cap_enforced(tmp_path):
+    import asyncio
+    from time import monotonic
+
+    assert DEFAULT_MODEL_PACING[("groq", "qwen/qwen3.8-27b")] >= 2.0
+    assert DEFAULT_MODEL_RPM_CAPS[("groq", "qwen/qwen3.8-27b")] == 20
+    assert 20 <= _cooldown_seconds("rate_limit", 429, 1, provider="groq", model="qwen/qwen3.8-27b") <= 22
+    assert _cooldown_seconds("rate_limit", 429, 6, provider="groq", model="qwen/qwen3.8-27b") <= 182
+
+    # 1. Per-model pacing is isolated from unrelated Groq models.
+    router = AIRouter(
+        Providers(),
+        pacing_seconds={"groq": 0.0},
+        model_pacing_seconds={("groq", "qwen/qwen3.8-27b"): 0.25},
+        model_rpm_caps={("groq", "qwen/qwen3.8-27b"): 2},
+    )
+
+    async def _run_pacing():
+        t0 = monotonic()
+        done = {}
+
+        async def _call(tag, model):
+            await router._pace("groq", model)
+            done[tag] = monotonic() - t0
+
+        await asyncio.gather(
+            _call("q1", "qwen/qwen3.8-27b"),
+            _call("q2", "qwen/qwen3.8-27b"),
+            _call("other", "openai/gpt-oss-20b"),
+        )
+        return done
+
+    timings = asyncio.run(_run_pacing())
+    assert timings["q2"] - timings["q1"] >= 0.20
+    assert timings["other"] < 0.15
+
+    # 2. Local 60s RPM cap suppresses burst dispatches in ranked() and begin().
+    store = Store(tmp_path / "rpm_cap.sqlite")
+    qwen = ModelProfile(provider="groq", model="qwen/qwen3.8-27b", enabled=True, tier="free", complex=True, json_mode=True, daily_requests=100)
+    other = ModelProfile(provider="groq", model="openai/gpt-oss-20b", enabled=True, tier="free", complex=True, json_mode=True, daily_requests=100)
+    store.set_setting("ai_router", RouterSettings(profiles=[qwen, other]).model_dump_json())
+    store.set_setting("ai_provider:groq", ProviderConfig(enabled=True, free_tier_confirmed=True).model_dump_json())
+
+    now = int(time())
+    with store.connect() as conn:
+        # One stale attempt (>60s old) must not count toward RPM cap; one recent counts as 1/2.
+        conn.execute(
+            "INSERT INTO ai_router_attempts(created,day,provider,model,agent,work,status) VALUES(?,?,?,?,?,?,?)",
+            (now - 120, "2026-12-28", "groq", "qwen/qwen3.8-27b", "Critical Review", "w-old", "VALID"),
+        )
+        conn.execute(
+            "INSERT INTO ai_router_attempts(created,day,provider,model,agent,work,status) VALUES(?,?,?,?,?,?,?)",
+            (now - 10, "2026-12-28", "groq", "qwen/qwen3.8-27b", "Critical Review", "w-1", "VALID"),
+        )
+
+    routes = router.ranked(store, "Critical Review", 500)
+    qwen_route = next(r for r in routes if r.profile.model == "qwen/qwen3.8-27b")
+    assert router.begin(store, qwen_route, "Critical Review", "w-2") is not None
+
+    # Now at 2/2 recent attempts within 60s -> blocked in both ranked() and begin().
+    rejections = []
+    routes_after = router.ranked(store, "Critical Review", 500, rejections=rejections)
+    assert [(r.profile.provider, r.profile.model) for r in routes_after] == [("groq", "openai/gpt-oss-20b")]
+    assert any(
+        ident == "groq/qwen/qwen3.8-27b" and "RPM cap" in reason
+        for ident, reason in rejections
+    )
+    assert router.begin(store, qwen_route, "Critical Review", "w-3") is None

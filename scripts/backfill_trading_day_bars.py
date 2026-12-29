@@ -132,6 +132,54 @@ def _insert_bars_ignore(
     return inserted
 
 
+def synthesize_daily_bar_from_5m(target_date: date, bars_5m: list[dict]) -> dict | None:
+    """Synthesize a single 1d OHLCV bar for target_date from 5m bars."""
+    iso_day = target_date.isoformat()
+    day_bars = [b for b in bars_5m if day_key(int(b["time"])) == iso_day]
+    if not day_bars:
+        return None
+    sorted_bars = sorted(day_bars, key=lambda b: int(b["time"]))
+    return {
+        "time": int(datetime.combine(target_date, dt_time.min, tzinfo=IST).timestamp()),
+        "open": float(sorted_bars[0]["open"]),
+        "high": max(float(b["high"]) for b in sorted_bars),
+        "low": min(float(b["low"]) for b in sorted_bars),
+        "close": float(sorted_bars[-1]["close"]),
+        "volume": sum(int(b["volume"]) for b in sorted_bars),
+    }
+
+
+def _load_cached_5m_bars(conn: sqlite3.Connection, instrument_key: str, iso_day: str) -> list[dict]:
+    if not _table_exists(conn, "candle_cache_bars"):
+        return []
+    rows = conn.execute(
+        """SELECT time, open, high, low, close, volume
+             FROM candle_cache_bars
+            WHERE instrument_key=? AND interval='5m' AND trade_date=?
+            ORDER BY time""",
+        (instrument_key, iso_day),
+    ).fetchall()
+    return [
+        {
+            "time": int(r[0]),
+            "open": float(r[1]),
+            "high": float(r[2]),
+            "low": float(r[3]),
+            "close": float(r[4]),
+            "volume": int(r[5]),
+        }
+        for r in rows
+    ]
+
+
+def _filter_completed_day_bars(rows: list[dict], iso_day: str, now_ts: int, bar_seconds: int = 300) -> list[dict]:
+    return [
+        b
+        for b in rows
+        if day_key(int(b["time"])) == iso_day and int(b["time"]) + bar_seconds <= now_ts
+    ]
+
+
 def run_backfill(
     *,
     db_path: str,
@@ -140,6 +188,7 @@ def run_backfill(
     intervals: tuple[str, ...] = ("5m", "1d"),
     market: UpstoxMarket | None = None,
     sleep_fn=time.sleep,
+    now_fn=None,
 ) -> dict:
     """Run read-only Upstox historical backfill into candle_cache_bars (INSERT OR IGNORE only)."""
     store = Store(db_path)
@@ -148,13 +197,23 @@ def run_backfill(
     status = mkt.status(settings)
     token_status = status.get("token_status", "UNKNOWN")
 
+    now_dt = now_fn() if now_fn else datetime.now(IST)
+    if now_dt.tzinfo is not None:
+        now_dt = now_dt.astimezone(IST)
+    today_ist = now_dt.date()
+    now_ts = int(now_dt.timestamp())
+    target_iso = target_date.isoformat()
+    ordered_intervals = sorted(intervals, key=lambda x: 0 if x == "5m" else (1 if x == "1d" else 2))
+
     summary: dict = {
-        "date": target_date.isoformat(),
+        "date": target_iso,
         "symbols_attempted": 0,
         "bars_inserted": 0,
         "by_interval": {iv: 0 for iv in intervals},
         "errors": [],
         "token_status": token_status,
+        "fallback_5m_symbols": 0,
+        "synthesized_1d_bars": 0,
     }
 
     if token_status in {"EXPIRED", "AUTH_FAILED"}:
@@ -179,9 +238,44 @@ def run_backfill(
                 break
             continue
 
-        for iv in intervals:
+        cached_5m: list[dict] | None = None
+        for iv in ordered_intervals:
             try:
                 rows = mkt.candles(settings, symbol, iv, target_date, target_date)
+                rows = [b for b in rows if day_key(int(b["time"])) == target_iso]
+
+                if iv == "5m":
+                    if not rows and target_date == today_ist:
+                        intraday_rows = mkt.candles(settings, symbol, "5m", None, None)
+                        completed_rows = _filter_completed_day_bars(intraday_rows, target_iso, now_ts, 300)
+                        if completed_rows:
+                            rows = completed_rows
+                            cached_5m = rows
+                            summary["fallback_5m_symbols"] += 1
+                    elif rows:
+                        completed_hist = _filter_completed_day_bars(rows, target_iso, now_ts, 300)
+                        if completed_hist:
+                            cached_5m = completed_hist
+
+                elif iv == "1d":
+                    if not rows and target_date == today_ist and now_dt.time() >= dt_time(15, 30):
+                        bars_5m = cached_5m
+                        if not bars_5m:
+                            with store.connect() as conn:
+                                bars_5m = _filter_completed_day_bars(
+                                    _load_cached_5m_bars(conn, key, target_iso),
+                                    target_iso,
+                                    now_ts,
+                                    300,
+                                )
+                        if not bars_5m:
+                            intraday_rows = mkt.candles(settings, symbol, "5m", None, None)
+                            bars_5m = _filter_completed_day_bars(intraday_rows, target_iso, now_ts, 300)
+                        synth = synthesize_daily_bar_from_5m(target_date, bars_5m)
+                        if synth is not None:
+                            rows = [synth]
+                            summary["synthesized_1d_bars"] += 1
+
                 with store.connect() as conn:
                     added = _insert_bars_ignore(conn, key, iv, rows)
                 summary["bars_inserted"] += added

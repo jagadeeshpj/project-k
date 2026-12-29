@@ -893,6 +893,35 @@ def commit_paper_fill(store, c, symbol, side, quantity, ticks, request_id, *, ma
                     ).fetchone()
                     if prior_dec:
                         linked_decision = prior_dec[0]
+                # Pro-rate BUY-leg entry fees for the closed shares from the currently open lot
+                # (replay prior FILLED orders for symbol so earlier flat cycles never leak in).
+                prior_orders = c.execute(
+                    """SELECT side, quantity, fee_paise FROM orders
+                       WHERE symbol=? AND status='FILLED' AND id<?
+                       ORDER BY id ASC""",
+                    (symbol, order_id),
+                ).fetchall()
+                open_qty = 0
+                open_fee_paise = 0
+                for p_side, p_qty, p_fee in prior_orders:
+                    p_qty_i = int(p_qty or 0)
+                    p_fee_i = int(p_fee or 0)
+                    if p_side == "BUY" and p_qty_i > 0:
+                        open_qty += p_qty_i
+                        open_fee_paise += p_fee_i
+                    elif p_side == "SELL" and p_qty_i > 0 and open_qty > 0:
+                        consumed = min(p_qty_i, open_qty)
+                        if consumed >= open_qty:
+                            open_qty = 0
+                            open_fee_paise = 0
+                        else:
+                            open_fee_paise -= round_div(open_fee_paise * consumed, open_qty)
+                            open_qty -= consumed
+                entry_fee_paise = (
+                    round_div(open_fee_paise * min(quantity, open_qty), open_qty)
+                    if open_qty > 0
+                    else 0
+                )
                 outcome_labeler.record_trade_close_outcome(
                     c,
                     symbol=symbol,
@@ -900,8 +929,8 @@ def commit_paper_fill(store, c, symbol, side, quantity, ticks, request_id, *, ma
                     decision_id=linked_decision,
                     opportunity_id=tracking,
                     exit_price=price,
-                    total_charges_paise=charge,
-                    net_pnl_paise=realized,
+                    total_charges_paise=charge + entry_fee_paise,
+                    net_pnl_paise=realized - entry_fee_paise,
                     net_risk_paise=net_risk_paise,
                     reference_price=(old[1] / old[0] / 100) if old[0] > 0 else None,
                     horizon="intraday",

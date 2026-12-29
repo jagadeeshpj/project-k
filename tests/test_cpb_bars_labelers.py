@@ -9,8 +9,8 @@ from pathlib import Path
 import pytest
 
 from backend import core, outcome_labeler
-from backend.cash_equity_costs import compute_r_multiple
-from backend.lifecycle import IST, day_key
+from backend.cash_equity_costs import BASIC, PaperTerms, compute_r_multiple
+from backend.lifecycle import IST, day_key, paise, round_div
 from backend.upstox import MarketError, MarketSettings, UpstoxMarket, store_settings
 from scripts import backfill_trading_day_bars
 
@@ -83,17 +83,154 @@ def test_record_trade_close_outcome_on_sell_close(tmp_path: Path, monkeypatch):
             "SELECT * FROM candidate_outcomes WHERE candidate_id=? AND symbol=?",
             (f"order:{sell['id']}", "TCS"),
         ).fetchone()
-        order_row = conn.execute("SELECT realized_paise, fee_paise FROM orders WHERE id=?", (sell["id"],)).fetchone()
+        buy_row = conn.execute("SELECT fee_paise FROM orders WHERE id=?", (buy["id"],)).fetchone()
+        sell_row = conn.execute("SELECT realized_paise, fee_paise FROM orders WHERE id=?", (sell["id"],)).fetchone()
+
+    expected_charges = buy_row["fee_paise"] + sell_row["fee_paise"]
+    expected_net_pnl = sell_row["realized_paise"] - buy_row["fee_paise"]
 
     assert row is not None
     assert row["order_id"] == sell["id"]
     assert row["decision_id"] == dec_id
     assert row["exit_price"] == pytest.approx(1050.0)
-    assert row["total_charges_paise"] == order_row["fee_paise"]
-    assert row["net_pnl_paise"] == order_row["realized_paise"]
+    assert row["total_charges_paise"] == expected_charges
+    assert row["net_pnl_paise"] == expected_net_pnl
     assert row["net_risk_paise"] == 5000
-    assert row["r_multiple"] == compute_r_multiple(order_row["realized_paise"], 5000)
+    assert row["r_multiple"] == compute_r_multiple(expected_net_pnl, 5000)
     assert row["data_source"] == "PAPER_CLOSE"
+
+
+def test_round_trip_buy_sell_fees_and_partial_proration(tmp_path: Path, monkeypatch):
+    _bypass_investor_gate(monkeypatch)
+    db = tmp_path / "round_trip.db"
+    store = core.Store(str(db))
+
+    # Reproduce today's 3 real intraday NSE trades with exact fees and R-multiples.
+    cases = [
+        ("SYNCOMF", "INE312C01025", 65, 32.17, 31.52, 260, 300, -4525, 4980, -0.96),
+        ("ARIHANTCAP", "INE420B01036", 13, 58.94, 59.37, 95, 112, 447, 1895, 0.19),
+        ("TIMEX", "INE064A01026", 1, 758.26, 757.85, 94, 111, -152, 1813, -0.14),
+    ]
+    terms_by_symbol = {
+        sym: PaperTerms(exchange="NSE", isin=isin, product="intraday", plan=BASIC)
+        for sym, isin, *_ in cases
+    }
+    monkeypatch.setattr(
+        core,
+        "paper_order_terms",
+        lambda c, symbol, instrument, **kw: terms_by_symbol.get(symbol),
+    )
+
+    with store.connect() as conn:
+        start_cash = paise(conn.execute("SELECT value FROM settings WHERE key='cash'").fetchone()[0])
+
+    expected_cash = start_cash
+    expected_day_realized = 0
+    for sym, _isin, qty, buy_px, sell_px, exp_buy_fee, exp_sell_fee, exp_sell_realized, net_risk, exp_r in cases:
+        buy = core.execute(store, sym, "BUY", qty, buy_px)
+        with store.connect() as conn:
+            conn.execute(
+                "INSERT INTO paper_order_sizing(order_id, details) VALUES (?, ?)",
+                (buy["id"], json.dumps({"net_risk_paise": net_risk})),
+            )
+        sell = core.execute(store, sym, "SELL", qty, sell_px)
+
+        with store.connect() as conn:
+            buy_row = conn.execute("SELECT fee_paise, realized_paise FROM orders WHERE id=?", (buy["id"],)).fetchone()
+            sell_row = conn.execute("SELECT fee_paise, realized_paise, trading_day FROM orders WHERE id=?", (sell["id"],)).fetchone()
+            co = conn.execute(
+                "SELECT total_charges_paise, net_pnl_paise, net_risk_paise, r_multiple FROM candidate_outcomes WHERE candidate_id=?",
+                (f"order:{sell['id']}",),
+            ).fetchone()
+
+        # Ledger accounting stays strictly unchanged (single-leg fees on each order row).
+        assert buy_row["fee_paise"] == exp_buy_fee
+        assert buy_row["realized_paise"] == -exp_buy_fee
+        assert sell_row["fee_paise"] == exp_sell_fee
+        assert sell_row["realized_paise"] == exp_sell_realized
+
+        expected_cash -= qty * paise(buy_px) + exp_buy_fee
+        expected_cash += qty * paise(sell_px) - exp_sell_fee
+        expected_day_realized += buy_row["realized_paise"] + sell_row["realized_paise"]
+
+        # candidate_outcomes includes BOTH BUY and SELL fees.
+        assert co["total_charges_paise"] == exp_buy_fee + exp_sell_fee
+        assert co["net_pnl_paise"] == exp_sell_realized - exp_buy_fee
+        assert co["net_risk_paise"] == net_risk
+        assert co["r_multiple"] == exp_r
+        assert co["r_multiple"] == compute_r_multiple(co["net_pnl_paise"], net_risk)
+
+    with store.connect() as conn:
+        end_cash = paise(conn.execute("SELECT value FROM settings WHERE key='cash'").fetchone()[0])
+        total_realized = conn.execute("SELECT SUM(realized_paise) FROM orders WHERE status='FILLED'").fetchone()[0]
+    assert end_cash == expected_cash
+    assert total_realized == expected_day_realized
+
+    # Partial-sell pro-rata + multi-BUY add-on + prior flat round-trip isolation.
+    # Cycle 1: full BUY->SELL close (fees must NOT leak into Cycle 2).
+    c1_buy = core.execute(store, "INFY", "BUY", 5, 100.0)
+    c1_sell = core.execute(store, "INFY", "SELL", 5, 110.0)
+    # Cycle 2: two BUYs adding to the open lot (total 10 shares), then partial SELL 3 and final SELL 7.
+    c2_buy1 = core.execute(store, "INFY", "BUY", 4, 100.0)
+    c2_buy2 = core.execute(store, "INFY", "BUY", 6, 100.0)
+    with store.connect() as conn:
+        conn.execute(
+            "INSERT INTO paper_order_sizing(order_id, details) VALUES (?, ?)",
+            (c2_buy2["id"], json.dumps({"net_risk_paise": 2000})),
+        )
+    c2_sell_part = core.execute(store, "INFY", "SELL", 3, 105.0)
+    c2_sell_rest = core.execute(store, "INFY", "SELL", 7, 108.0)
+
+    with store.connect() as conn:
+        fees = {
+            r["id"]: r["fee_paise"]
+            for r in conn.execute(
+                "SELECT id, fee_paise FROM orders WHERE id IN (?,?,?,?,?,?)",
+                (c1_buy["id"], c1_sell["id"], c2_buy1["id"], c2_buy2["id"], c2_sell_part["id"], c2_sell_rest["id"]),
+            ).fetchall()
+        }
+        s_realized = {
+            r["id"]: r["realized_paise"]
+            for r in conn.execute(
+                "SELECT id, realized_paise FROM orders WHERE id IN (?,?)",
+                (c2_sell_part["id"], c2_sell_rest["id"]),
+            ).fetchall()
+        }
+        co_part = conn.execute(
+            "SELECT total_charges_paise, net_pnl_paise, r_multiple FROM candidate_outcomes WHERE candidate_id=?",
+            (f"order:{c2_sell_part['id']}",),
+        ).fetchone()
+        co_rest = conn.execute(
+            "SELECT total_charges_paise, net_pnl_paise, r_multiple FROM candidate_outcomes WHERE candidate_id=?",
+            (f"order:{c2_sell_rest['id']}",),
+        ).fetchone()
+        final_cash = paise(conn.execute("SELECT value FROM settings WHERE key='cash'").fetchone()[0])
+
+    lot_buy_fee = fees[c2_buy1["id"]] + fees[c2_buy2["id"]]
+    exp_part_entry_fee = round_div(lot_buy_fee * 3, 10)
+    exp_rest_entry_fee = lot_buy_fee - exp_part_entry_fee
+
+    assert co_part["total_charges_paise"] == fees[c2_sell_part["id"]] + exp_part_entry_fee
+    assert co_part["net_pnl_paise"] == s_realized[c2_sell_part["id"]] - exp_part_entry_fee
+    assert co_part["r_multiple"] == compute_r_multiple(co_part["net_pnl_paise"], 2000)
+
+    assert co_rest["total_charges_paise"] == fees[c2_sell_rest["id"]] + exp_rest_entry_fee
+    assert co_rest["net_pnl_paise"] == s_realized[c2_sell_rest["id"]] - exp_rest_entry_fee
+    assert co_rest["r_multiple"] == compute_r_multiple(co_rest["net_pnl_paise"], 2000)
+    # Exact paise conservation across partial closes with zero leak from Cycle 1.
+    assert exp_part_entry_fee + exp_rest_entry_fee == lot_buy_fee
+
+    # Verify cash ledger unaffected across Cycle 1 and Cycle 2.
+    expected_cash_infy = (
+        expected_cash
+        - (5 * paise(100.0) + fees[c1_buy["id"]])
+        + (5 * paise(110.0) - fees[c1_sell["id"]])
+        - (4 * paise(100.0) + fees[c2_buy1["id"]])
+        - (6 * paise(100.0) + fees[c2_buy2["id"]])
+        + (3 * paise(105.0) - fees[c2_sell_part["id"]])
+        + (7 * paise(108.0) - fees[c2_sell_rest["id"]])
+    )
+    assert final_cash == expected_cash_infy
 
 
 def test_label_eod_outcomes_zero_lookahead_and_mfe_mae(tmp_path: Path):
