@@ -283,3 +283,42 @@ def test_emergency_stop_blocks_llm_and_real_orders_locked(tmp_path, monkeypatch)
     assert providers.paid_called is False
     assert r.json()["result"]["ai"]["reason"] == "Emergency Stop"
     assert REAL_ORDERS_PERMITTED is False
+
+
+def test_ask_and_analyse_both_use_v2_and_never_call_paid_gemini(tmp_path, monkeypatch):
+    from pathlib import Path
+    drawer_js = (Path(__file__).resolve().parent.parent / "backend" / "static" / "ws" / "buddy-drawer.js").read_text(encoding="utf-8")
+    assert "/api/buddy-v2/chats/" in drawer_js
+    assert "/api/buddy-analysis" not in drawer_js
+    assert 'id: "bd-analyse"' in drawer_js
+
+    store, client, chat, providers, _ = _make_app(
+        tmp_path,
+        monkeypatch,
+        quotes={"TATAPOWER": {"price": 412.50, "change_pct": 0.9, "source": "LIVE"}},
+        reply="### TATAPOWER — **BUY**\nGrounded free/local response at ₹412.50.",
+    )
+    _seed_candles(store, "NSE_EQ|INE245A01021", [400.0 + i * 0.5 for i in range(25)])
+    seed_pass(store, "TATAPOWER")
+    _enable_free_groq(store)
+
+    # Conversational Ask (open_data=False)
+    r_ask = client.post(
+        f"/api/buddy-v2/chats/{chat}/ask",
+        json={"id": str(uuid4()), "question": "tell me about tata power", "symbol": "", "open_data": False},
+    )
+    assert r_ask.status_code == 201
+    assert providers.paid_called is False
+    assert r_ask.json()["result"]["ai"]["tier"] == "free"
+
+    # #bd-analyse click path (open_data=True)
+    r_ana = client.post(
+        f"/api/buddy-v2/chats/{chat}/ask",
+        json={"id": str(uuid4()), "question": "Analyse TATAPOWER", "symbol": "TATAPOWER", "open_data": True},
+    )
+    assert r_ana.status_code == 201
+    assert providers.paid_called is False
+    assert r_ana.json()["result"]["ai"]["tier"] == "free"
+    assert r_ana.json()["result"]["open_data"] is True
+    assert len(providers.calls) == 2
+
