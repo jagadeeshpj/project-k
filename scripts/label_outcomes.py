@@ -394,11 +394,19 @@ def _label_candidates(conn: sqlite3.Connection, *, apply: bool, now_ts: int) -> 
     has_outcomes = _table_exists(conn, "candidate_outcomes")
 
     existing: set[tuple[str, str]] = set()
+    existing_opp_ids: set[str] = set()
     if has_outcomes:
         existing = {
             (str(r[0]), str(r[1]))
             for r in conn.execute("SELECT candidate_id, symbol FROM candidate_outcomes")
         }
+        if "opportunity_id" in _table_columns(conn, "candidate_outcomes"):
+            existing_opp_ids = {
+                str(r[0])
+                for r in conn.execute(
+                    "SELECT opportunity_id FROM candidate_outcomes WHERE opportunity_id IS NOT NULL"
+                )
+            }
 
     if has_tasks:
         query = """
@@ -425,7 +433,7 @@ def _label_candidates(conn: sqlite3.Connection, *, apply: bool, now_ts: int) -> 
     for row in conn.execute(query).fetchall():
         cid = str(row["id"])
         symbol = str(row["symbol"])
-        if (cid, symbol) in existing:
+        if (cid, symbol) in existing or cid in existing_opp_ids:
             already_labeled += 1
             skipped += 1
             skipped_reasons["already_labeled"] = skipped_reasons.get("already_labeled", 0) + 1
@@ -527,7 +535,7 @@ def _label_candidates(conn: sqlite3.Connection, *, apply: bool, now_ts: int) -> 
             ret_1d_pct=ret_1d,
         )
         net_ret_1d = _round_pct(ret_1d - cost_pct) if ret_1d is not None else None
-        data_source = "+".join(dict.fromkeys(sources)) if sources else "NONE"
+        data_source = "SHADOW_" + "+".join(dict.fromkeys(sources)) if sources else "NONE"
 
         to_insert.append(
             (
