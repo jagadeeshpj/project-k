@@ -15,7 +15,7 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS paper_position_strategy (
 class Strategy(BaseModel):
     model_config = ConfigDict(extra="forbid")
     authorized: bool = False
-    capital_rupees: int = Field(1000, ge=0, le=10000)
+    capital_rupees: int | None = Field(1000, ge=0)
     max_positions: int = Field(1, ge=0, le=3)  # core's global cap of 3 autonomous positions still applies
     max_trade_risk_rupees: int = Field(50, ge=1, le=250)
     min_hold_days: int = Field(0, ge=0, le=3650)
@@ -95,7 +95,7 @@ def guard(conn, horizon: str, total_paise: int, *, risk_paise: int = 0, except_r
     count, cost = _book_use(conn, horizon, except_rotation, ignore_symbol)
     if count >= s.max_positions:
         raise ValueError(f"Strategy {horizon} position limit reached")
-    if cost + total_paise > s.capital_rupees * 100:
+    if s.capital_rupees is not None and cost + total_paise > s.capital_rupees * 100:
         raise ValueError(f"Strategy {horizon} capital allocation reached")
     if risk_paise > s.max_trade_risk_rupees * 100:
         raise ValueError(f"Strategy {horizon} per-trade risk limit exceeded")
@@ -104,6 +104,10 @@ def guard(conn, horizon: str, total_paise: int, *, risk_paise: int = 0, except_r
 
 def capital_room(conn, horizon: str, except_rotation=None) -> int:
     s = load(conn).strategies[horizon]
+    if s.capital_rupees is None:
+        from backend.lifecycle import paise
+        row = conn.execute("SELECT value FROM settings WHERE key='cash'").fetchone()
+        return max(0, paise(row[0])) if row and row[0] is not None else 0
     return max(0, s.capital_rupees * 100 - _book_use(conn, horizon, except_rotation)[1])
 
 

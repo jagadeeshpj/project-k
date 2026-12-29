@@ -123,6 +123,7 @@ async function sessionView(fill) {
     const settings = view.defaults;
     for (const field of [...inputs, ...selectors]) {
       if (settings[field] != null) $("session-" + field).value = settings[field];
+      else if (field === "capital_rupees") $("session-" + field).value = "";
     }
     for (const field of manualPermissions) $("session-" + field).checked = settings[field] === true;
     $("session-symbols").value = settings.symbols.join(", ");
@@ -140,7 +141,10 @@ $("sessions-form").addEventListener("submit", async (event) => {
   busy = true;
   $("sessions-start").disabled = true;
   text("sessions-message", "Checking market data, ledger and AI providers…");
-  const config = Object.fromEntries(inputs.map((field) => [field, $("session-" + field).valueAsNumber]));
+  const config = Object.fromEntries(inputs.map((field) => {
+    const el = $("session-" + field);
+    return [field, el.value === "" ? null : el.valueAsNumber];
+  }));
   for (const field of selectors) config[field] = $("session-" + field).value || null;
   for (const field of manualPermissions) config[field] = config.mode === "paper" && $("session-" + field).checked;
   config.symbols = $("session-symbols").value.split(",").map((symbol) => symbol.trim().toUpperCase()).filter(Boolean);

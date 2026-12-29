@@ -435,8 +435,10 @@ def run_rotation(store, market, rotation, identifier, candidate, evidence, volum
                 gross, fee = conn.execute("SELECT price_paise*quantity,fee_paise FROM orders WHERE id=?", (fill["id"],)).fetchone()
                 proceeds = gross - fee
                 committed = conn.execute("SELECT COALESCE(SUM(cost_paise),0) FROM positions").fetchone()[0]
+                session_room = (proceeds if config.capital_rupees is None
+                                else config.capital_rupees * 100 - committed - cash_reserved(conn))
                 reserve_paise = max(0, min(proceeds, PAPER_BUY_CAP * 100,
-                                           config.capital_rupees * 100 - committed - cash_reserved(conn),
+                                           session_room,
                                            strategy_book.capital_room(conn, current["capital_sleeve"])))
                 rotation = dict(update(store, conn, current, "PROCEEDS_RESERVED", now, exit_order=fill["id"],
                                        candidate=identifier, proceeds=proceeds, reserved=reserve_paise, comparison=comparison))

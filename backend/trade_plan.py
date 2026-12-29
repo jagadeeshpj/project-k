@@ -92,7 +92,9 @@ def assess(conn, plan, symbol, tick, terms, setup, now, buy_cap, issuer=None):
     cost = entry * quantity + first.total
     committed = conn.execute("SELECT COALESCE(SUM(cost_paise),0) FROM positions").fetchone()[0]
     reserved = cash_reserved(conn) + pending_reserved_paise(conn)
-    available = min(cash - reserved, buy_cap, settings.capital_rupees * 100 - committed - reserved) if settings else 0
+    session_cap = ((cash - reserved) if settings.capital_rupees is None
+                   else settings.capital_rupees * 100 - committed - reserved) if settings else 0
+    available = min(cash - reserved, buy_cap, session_cap) if settings else 0
     size_ok = quantity <= held[0] if closing else side == "BUY" and cost <= available and settings and risk <= settings.max_position_risk_rupees * 100
     check("Capital and position size", size_ok, True, f"Settlement {money(cost)} · Available {money(max(0, available))}", "Reduce quantity or review the active session caps.")
     loss = daily_loss.check_buy(conn, "paper", now, marks={symbol: entry}, record=False)  # display only: never records a breach
