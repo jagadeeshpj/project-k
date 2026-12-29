@@ -575,6 +575,7 @@ class AIRouter:
         if not any(profile.enabled and profile.provider in local and profile.complex for profile in config.profiles):
             readiness.append("Restricted specialist reviews require an enabled, complex-capable local model through Ollama or a loopback-compatible endpoint.")
         return {"settings": config, "history": history, "circuits": cooldown, "usage": usage, "readiness": readiness,
-                "health": dict(self.providers.health), "assignments": dict(self.assignments),
+                "health": dict(self.providers.health),
+                "assignments": {k: v for k, v in self.assignments.items() if isinstance(k, str)},
                 "rate_limits": {f"{p}/{m}": v for (p, m), v in getattr(self.providers, "rate_limits", {}).items()},
                 "providers": {name: self.providers.usage(store, name) for name in ENDPOINTS}}

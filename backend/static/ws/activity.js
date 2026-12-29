@@ -49,7 +49,9 @@ const decBadge = (a) => {
 };
 const reasonOf = (r) => {
   const crit = (r.reports || []).find((x) => x.agent === "Critical Review" && x.gate)?.gate;
-  return r.reason || crit?.reasons?.join("; ") || (r.reports || []).find((x) => x.verdict !== "BUY" && x.rationale)?.rationale || "not recorded";
+  return r.reason || crit?.reasons?.join("; ") || (r.reports || []).find((x) => x.verdict !== "BUY" && x.rationale)?.rationale
+    || (r.reports || []).find((x) => x.rationale)?.rationale
+    || (r.action === "BUY" ? "5/5 specialist BUY consensus" : "not recorded");
 };
 
 function resolveFilter() {

@@ -601,7 +601,7 @@ class Engine:
                 "last_shortlist_pass": self.last_scan, "heartbeat": self.last_tick, "next_scan": self.next_scan,
                 "scheduler_heartbeat_age_seconds": round(monotonic() - self.scheduler_heartbeat, 1) if self.scheduler_heartbeat else None,
                 "admission": self.admission,
-                "error": self.error, "active": {role: symbol for role, symbol in self.active.items() if not role.startswith("research:")},
+                "error": self.error, "active": {role: symbol for role, symbol in self.active.items() if isinstance(role, str) and not role.startswith("research:")},
                 "queue": pending,
                 "market": self.market.connection, "roles": list(ROLES), "monitored": monitored,
                 "fresh": sum(row["source"] == "LIVE" for symbol, row in quotes.items() if symbol not in INDEX_KEYS),

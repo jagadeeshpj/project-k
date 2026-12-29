@@ -702,8 +702,7 @@ function paintNews(activity, risks) {
   }
   ui.newsBox.replaceChildren(
     risks == null ? stateMsg("unavailable", "News risks unavailable.")
-      : h("p", { class: "mission-note news-tiers" }, "Open news risks: ", byTier.map(([l, n]) => `${l} ${n}`).join(" · "), ` · ${fmtUpdated(newsAt || Date.now(), "Checked")} `,
-          h("a", { href: "#decisions/holds" }, "Holds and blocks")),
+      : h("p", { class: "mission-note news-tiers" }, "Open news risks: ", byTier.map(([l, n]) => `${l} ${n}`).join(" · "), ` · ${fmtUpdated(newsAt || Date.now(), "Checked")}`),
     rows.length ? h("ul", { class: "mission-list news-list" }, rows.map((s) => {
       const decision = s.steps.risk ?? s.steps.reeval ?? s.steps.research ?? "No AI decision yet";
       return h("li", {}, badge(s.symbol || "market", "info"),
