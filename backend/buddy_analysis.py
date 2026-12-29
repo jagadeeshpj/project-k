@@ -60,6 +60,96 @@ def failed(error, section):
     return unavailable(f"{section} data could not be loaded")
 
 
+_POS_TERMS = re.compile(
+    r"\b(dividend|bullish|breakout|buyback|order win|wins? (?:contract|order)|contract award|upgrade|rally|surge|"
+    r"record (?:profit|revenue|high)|outperform|expansion|darling|darlings|beat(?:s|ing)? estimate|strong quarter|bonus issue)\b",
+    re.I,
+)
+_NEG_TERMS = re.compile(
+    r"\b(fraud|probe|penalty|sebi|default|loss|downgrade|resign|resignation|lawsuit|pledge|warning|slump|fall|falls|"
+    r"decline|risk|ban|fine|fined|raid|insolvency|bankruptcy|recall|delay|miss|investigation|alleged|notice|litigation)\b",
+    re.I,
+)
+
+
+def is_positive_event(title: str) -> bool:
+    """True when an event title is clearly positive/bullish without negative risk keywords."""
+    text = str(title or "")
+    return bool(_POS_TERMS.search(text)) and not bool(_NEG_TERMS.search(text))
+
+
+def is_negative_event(title: str) -> bool:
+    """True when an event title contains explicit downside/risk language."""
+    return bool(_NEG_TERMS.search(str(title or "")))
+
+
+def _stored_close_fallback(store, symbol: str, market=None) -> dict | None:
+    """Fall back to latest stored candle close (or historical_screen close) when live quote is absent."""
+    bare = symbol.rpartition(":")[2].upper()
+    keys = [symbol, f"NSE_EQ|{bare}", f"BSE_EQ|{bare}"]
+    if market is not None:
+        try:
+            cfg = load_settings(store).model_copy(update={"enabled": True})
+            resolved = market.symbol_key(cfg, symbol)
+            if resolved:
+                keys.insert(0, resolved)
+        except Exception:
+            pass
+    try:
+        with store.connect() as conn:
+            try:
+                for (dk,) in conn.execute(
+                    "SELECT instrument_key FROM discovery_catalog WHERE symbol IN (?,?) AND instrument_key IS NOT NULL",
+                    (symbol, bare),
+                ):
+                    if dk not in keys:
+                        keys.append(dk)
+            except Exception:
+                pass
+            if market is not None and hasattr(market, "catalog"):
+                entry = (market.catalog or {}).get(symbol) or (market.catalog or {}).get(bare)
+                if isinstance(entry, dict) and entry.get("instrument_key") and entry["instrument_key"] not in keys:
+                    keys.insert(0, entry["instrument_key"])
+            placeholders = ",".join("?" for _ in keys)
+            rows = conn.execute(
+                f"""SELECT close, time, trade_date FROM candle_cache_bars
+                    WHERE interval='1d' AND (instrument_key IN ({placeholders}) OR instrument_key LIKE ?)
+                    ORDER BY time DESC LIMIT 2""",
+                (*keys, f"%|{bare}"),
+            ).fetchall()
+            if rows and rows[0][0] is not None and float(rows[0][0]) > 0:
+                latest = float(rows[0][0])
+                chg = None
+                if len(rows) > 1 and rows[1][0] is not None and float(rows[1][0]) > 0:
+                    prev = float(rows[1][0])
+                    chg = round((latest - prev) / prev * 100.0, 2)
+                return {
+                    "value": latest,
+                    "change_pct": chg,
+                    "source": f"Last close ({rows[0][2]})" if rows[0][2] else "Last close (stored daily candle)",
+                    "at": rows[0][1],
+                }
+            hs = conn.execute(
+                """SELECT metrics FROM historical_screen
+                   WHERE (symbol=? OR symbol=?) AND metrics IS NOT NULL
+                   ORDER BY at DESC LIMIT 1""",
+                (symbol, bare),
+            ).fetchone()
+            if hs and hs[0]:
+                metrics = json.loads(hs[0])
+                close = metrics.get("close")
+                if close is not None and float(close) > 0:
+                    return {
+                        "value": float(close),
+                        "change_pct": metrics.get("daily_change_pct"),
+                        "source": f"Last close ({metrics.get('session_date') or 'stored screen'})",
+                        "at": metrics.get("candle_time"),
+                    }
+    except Exception as error:
+        log.warning("buddy-analysis stored close fallback failed for %s: %r", symbol, error)
+    return None
+
+
 def derive(sections):
     """Rule-based, computed ("C") lists from the real sections; nothing here comes from an LLM."""
     buy, avoid, entry, risk = [], [], [], []
@@ -83,7 +173,11 @@ def derive(sections):
     if price["state"] == "ok" and price.get("change_pct") is not None and price["change_pct"] < -2:
         risk.append(f"Down {abs(price['change_pct']):.2f}% on the latest session")
     if intel["state"] == "ok":
-        risk.extend(f"Corporate event: {e['title']}" for e in intel["events"] if e["materiality"] >= 3)
+        risk.extend(
+            f"Corporate event: {e['title']}"
+            for e in intel["events"]
+            if e["materiality"] >= 3 and not is_positive_event(e.get("title", ""))
+        )
         if not intel["events"]:
             risk.append("No corporate intelligence events on file; absence of evidence is not safety")
     if sections["financials"]["state"] != "ok":
@@ -137,7 +231,9 @@ def buddy_analysis_router(current_store, market, providers, fixture_mode, ai_rou
             else:
                 row = market.quote_snapshot([symbol])[0].get(symbol)
                 quote = row and {"value": row.get("price") or row.get("ltp"), "change_pct": row.get("change_pct"), "source": row.get("source", "LIVE")}
-            out["price"] = {"state": "ok", **quote, "provenance": "V"} if quote else unavailable("no quote for this symbol")
+                if not quote or quote.get("value") is None:
+                    quote = _stored_close_fallback(store, symbol, market)
+            out["price"] = {"state": "ok", **quote, "provenance": "V"} if quote and quote.get("value") is not None else unavailable("no quote or stored close for this symbol")
         except Exception as error:
             out["price"] = failed(error, "price")
         with store.connect() as conn:
@@ -177,7 +273,7 @@ def buddy_analysis_router(current_store, market, providers, fixture_mode, ai_rou
         try:
             stories = [{**x, "link": public_url(x["link"])} for x in news_store.symbol_news(store, symbol, hours=168, limit=10)]
             out["news"] = {"state": "ok", "stories": stories, "provenance": "V"}
-            out["catalysts"] = [x for x in stories if x["stance"] == "positive"]
+            out["catalysts"] = [x for x in stories if (x.get("stance") == "positive" or is_positive_event(x.get("title", ""))) and not is_negative_event(x.get("title", ""))]
         except Exception as error:
             out["news"], out["catalysts"] = failed(error, "news"), []
         try:
