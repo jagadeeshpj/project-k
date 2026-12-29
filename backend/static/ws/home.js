@@ -286,7 +286,7 @@ function paintMetrics() {
   if (!("dash" in last) && !("ws" in last)) return;
   const { dash, ws, dec } = last;
   const sess = ws?.session;
-  const realized = dash ? dash.realized_net_paise / 100 : null;
+  const realized = dash ? (dash.today_realized_net_paise ?? dash.realized_net_paise) / 100 : null;
   const unreal = ws && ws.unrealized_paise != null ? ws.unrealized_paise / 100 : null;
   const pnl = realized == null ? null : realized + (unreal ?? 0);
   const today = new Date().toLocaleDateString("en-CA", { timeZone: IST });

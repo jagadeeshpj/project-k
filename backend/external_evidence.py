@@ -95,7 +95,8 @@ def cloud_bundle(bundle):
     if "market" in source:
         indicators = source["market"].get("indicators", {})
         metrics = numeric(indicators, ("return_pct", "bar_volatility_pct", "relative_volume", "completed_bars",
-                                       "volume_acceleration", "rvol_tod_sessions"))
+                                       "volume_acceleration", "rvol_tod_sessions",
+                                       "today_cum_volume", "adv20_daily", "rvol_cum_tod", "bar_rvol"))
         for rvol_field in ("rvol_tod", "rvol_tod_median"):
             raw_rv = indicators.get(rvol_field) if isinstance(indicators, dict) else None
             if raw_rv == "MISSING":

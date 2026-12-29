@@ -501,7 +501,17 @@ class AIRouter:
                 last_problem = error if isinstance(error, ProviderError) else ProviderError(
                     "Provider queue deadline elapsed" if queue_ms is None else "Provider response timed out", 504)
                 last_route = model
-                code = "INVALID_OUTPUT" if last_problem.status == 422 else "BUDGET_BLOCKED" if "budget" in str(last_problem).lower() else "FAILED"
+                err_lower = str(last_problem).lower()
+                is_local_budget = (
+                    last_problem.status != 429
+                    and getattr(last_problem, "kind", None) != "rate_limit"
+                    and (
+                        getattr(last_problem, "kind", None) in ("budget", "reservation")
+                        or "budget" in err_lower
+                        or "reservation" in err_lower
+                    )
+                )
+                code = "INVALID_OUTPUT" if last_problem.status == 422 else "BUDGET_BLOCKED" if is_local_budget else "FAILED"
                 if request:
                     self.finish(store, request, model, code, round((monotonic() - before) * 1000), last_problem)
                 if (session_id or research_id) and (last_problem.status == 429 or code == "BUDGET_BLOCKED"):
@@ -542,7 +552,7 @@ class AIRouter:
         if not policy_settings.profiles:
             problem = "No model profiles are registered. Add an eligible model in AI Router."
         elif not routes and rejections:
-            problem = "No eligible model. " + ". ".join(f"{label(model)}: {reason}" for model, reason in rejections[:3]) + "."
+            problem = "No eligible model. " + ". ".join(f"{label(model)}: {reason}" for model, reason in rejections[:8]) + "."
         else:
             problem = "The model queue or quota could not supply an eligible route before the deadline."
         if local_only:

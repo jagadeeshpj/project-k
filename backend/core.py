@@ -930,6 +930,8 @@ def snapshot(store: Store, quotes: dict | None = None, *, position_marks: dict |
                   ORDER BY o.id DESC LIMIT 50""")]
         totals = connection.execute("""SELECT COALESCE(SUM(realized_paise),0),COALESCE(SUM(fee_paise),0)
                                     FROM orders WHERE status='FILLED'""").fetchone()
+        today_totals = connection.execute("""SELECT COALESCE(SUM(realized_paise),0),COALESCE(SUM(fee_paise),0)
+                                    FROM orders WHERE status='FILLED' AND trading_day=?""", (day_key(),)).fetchone()
         from backend.paper_execution import pending_reserved_paise
         reserved = cash_reserved(connection) + pending_reserved_paise(connection)
     for order in orders:
@@ -958,5 +960,6 @@ def snapshot(store: Store, quotes: dict | None = None, *, position_marks: dict |
             "market_value": round(market_value, 2) if market_value is not None else None,
             "equity": round(cash + market_value, 2) if market_value is not None else None,
             "realized_net_paise": totals[0], "realized_before_charges_paise": totals[0] + totals[1], "total_fees_paise": totals[1],
+            "today_realized_net_paise": today_totals[0], "today_fees_paise": today_totals[1],
             "emergency_stop": settings["emergency_stop"] == "true",
             "positions": positions, "orders": orders, "quotes": quotes}
