@@ -96,7 +96,8 @@ def cloud_bundle(bundle):
         indicators = source["market"].get("indicators", {})
         metrics = numeric(indicators, ("return_pct", "bar_volatility_pct", "relative_volume", "completed_bars",
                                        "volume_acceleration", "rvol_tod_sessions",
-                                       "today_cum_volume", "adv20_daily", "rvol_cum_tod", "bar_rvol"))
+                                       "today_cum_volume", "adv20_daily", "rvol_cum_tod", "bar_rvol",
+                                       "vwap_distance_pct", "day_move_from_open_pct", "intraday_range_pos_pct"))
         for rvol_field in ("rvol_tod", "rvol_tod_median"):
             raw_rv = indicators.get(rvol_field) if isinstance(indicators, dict) else None
             if raw_rv == "MISSING":
@@ -106,7 +107,8 @@ def cloud_bundle(bundle):
         det_raw = indicators.get("deterministic_metrics") if isinstance(indicators, dict) else None
         if isinstance(det_raw, dict):
             det_clean = {
-                **numeric(det_raw, ("atr_pct", "rs_vs_index_pct", "cost_to_target_pct", "completed_bar_count")),
+                **numeric(det_raw, ("atr_pct", "rs_vs_index_pct", "cost_to_target_pct", "completed_bar_count",
+                                    "vwap_distance_pct", "day_move_from_open_pct", "intraday_range_pos_pct")),
             }
             for field, allowed in (
                 ("trend_state", {"UP", "DOWN", "FLAT"}),
