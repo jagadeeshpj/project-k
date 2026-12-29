@@ -126,15 +126,16 @@ def test_configure_logging_captures_loggers_and_is_idempotent(tmp_path):
         access_tagged = [h for h in logging.getLogger("uvicorn.access").handlers if getattr(h, _HANDLER_TAG, False)]
         assert access_tagged == []
 
-        # Emit INFO from each required logger hierarchy (including uvicorn propagate=False).
+        # Emit INFO from each required logger hierarchy (including uvicorn.error without manual propagate override).
         uvicorn_err = logging.getLogger("uvicorn.error")
         prev_propagate = uvicorn_err.propagate
-        uvicorn_err.propagate = False
         try:
+            assert uvicorn_err.propagate is False
             logging.getLogger("nexus.test").info("nexus-info-marker")
             logging.getLogger("backend.test").info("backend-info-marker")
             logging.getLogger("uvicorn").info("uvicorn-info-marker")
             uvicorn_err.info("uvicorn-error-info-marker")
+            uvicorn_err.info("Application startup complete.")
         finally:
             uvicorn_err.propagate = prev_propagate
 
@@ -148,6 +149,8 @@ def test_configure_logging_captures_loggers_and_is_idempotent(tmp_path):
         assert "backend-info-marker" in text
         assert "uvicorn-info-marker" in text
         assert "uvicorn-error-info-marker" in text
+        startup_lines = [line for line in text.splitlines() if "Application startup complete." in line]
+        assert len(startup_lines) == 1, f"expected 1 uvicorn.error line, got {len(startup_lines)}: {startup_lines}"
     finally:
         closed: set[int] = set()
         for name in TARGET_LOGGERS:

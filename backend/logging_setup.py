@@ -62,6 +62,10 @@ def configure_logging(log_dir: Path | str = "data/app-logs") -> Path:
         if shared_handler not in logger.handlers:
             logger.addHandler(shared_handler)
 
+    # Prevent duplicate lines in nexus.log when uvicorn.error has not yet set propagate=False
+    # (otherwise records hit both uvicorn.error and parent uvicorn).
+    logging.getLogger("uvicorn.error").propagate = False
+
     for old in stale_handlers:
         old.close()
 

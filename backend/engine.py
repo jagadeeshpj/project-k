@@ -545,6 +545,22 @@ class Engine:
                 "concurrent_reviews_peak": self.concurrent_reviews_peak,
                 "protection_wake_count": self.protection_wake_count}
 
+    def _record_pacing_call(self, store, config, session_id, symbol: str, calls: int = 1) -> None:
+        if calls <= 0 or self.pacer is None or not session_id:
+            return
+        cfg = config if config is not None else engine_config(store)
+        if not cfg.budget_pacing_enabled:
+            return
+        with store.connect() as conn:
+            sess = conn.execute("SELECT settings FROM trading_sessions WHERE id=?", (session_id,)).fetchone()
+            if sess is None:
+                return
+            is_held = conn.execute("SELECT 1 FROM managed_positions WHERE symbol=? LIMIT 1", (symbol,)).fetchone() is not None
+        policy = settings_of({"settings": sess["settings"]})
+        if policy.mode != "paper":
+            return
+        self.pacer.record(calls, total_budget_calls=policy.ai_calls, is_held_position=is_held)
+
     async def review(self, store, role, provider, evidence, timeout, model=None, session_id=None, work=None, research_id=None):
         started = monotonic()
         key = activity_key(research_id, role)
@@ -759,6 +775,7 @@ class Engine:
                     "Keep rationale under 400 chars and limitations under 250 chars."
                 )
 
+                self._record_pacing_call(store, policy, session_id, evidence["symbol"], 1)
                 parsed, route_sel = await self.router.complete(store, role, prompt, bundle, validate, timeout=timeout,
                                                        preferred=f"{provider}/{preferred}" if preferred else None,
                                                        work=work, local_only=bool(reason), local_reason=reason,
@@ -779,6 +796,7 @@ class Engine:
                 )
                 async with asyncio.timeout(timeout):
                     options = {"session_id": session_id, "agent": role, "work": work} if session_id else {}
+                    self._record_pacing_call(store, None, session_id, evidence["symbol"], 1)
                     parsed = validate(await self.providers.complete(store, provider, prompt, bundle, 400, model, **options))
             if critical:
                 if review_key is not None:
@@ -1394,6 +1412,7 @@ class Engine:
                     for r in summary
                 ],
             }
+            self._record_pacing_call(store, config, session_id, symbol, 1)
             paid_res = await self.providers.main_agent_paid_complete(
                 store, synth_prompt, synth_payload, max_tokens=220, model="gemini-3.5-flash",
                 timeout=6, expect_json=False, agent="Main Brain",

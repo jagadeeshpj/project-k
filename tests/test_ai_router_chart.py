@@ -141,8 +141,10 @@ def test_free_mode_excludes_paid_and_zero_pricing_does_not_verify_model(tmp_path
 
 def test_all_five_independent_specialists_use_authorized_cloud_when_ollama_is_down(tmp_path, monkeypatch):
     store = Store(tmp_path / "db.sqlite")
+    # context_tokens=3000 fits all 5 projected external_inbound payloads (1939-2479 bytes after prompt
+    # updates in 95363df/fa29c44) while still rejecting raw payloads containing 250 bars (5463-5998 bytes).
     configure(store, [ModelProfile(provider="ollama", model="unavailable", tier="free", complex=True),
-                      ModelProfile(provider="groq", model="fallback", tier="free", complex=True, context_tokens=1800)])
+                      ModelProfile(provider="groq", model="fallback", tier="free", complex=True, context_tokens=3000)])
     research = begin(store, ResearchSettings(mode="individual", symbols=["INFY"], ai_calls=8))
     save_engine(store, EngineConfig(allow_cloud_market_evidence=True, allow_cloud_research_review=True))
     attempted = []
@@ -259,7 +261,7 @@ def test_narrow_cloud_backup_preserves_local_priority_and_limits_projection(tmp_
 
 
 @pytest.mark.parametrize("independent, market_permission, review_permission", [
-    (False, True, True), (True, False, True), (True, True, False),
+    (False, True, False), (False, False, True), (True, False, True), (True, True, False),
 ])
 def test_restricted_evidence_never_uses_cloud(tmp_path, independent, market_permission, review_permission):
     store = Store(tmp_path / "db.sqlite")
@@ -273,6 +275,45 @@ def test_restricted_evidence_never_uses_cloud(tmp_path, independent, market_perm
         "session_id": session}
     result, _, error = asyncio.run(engine.review(store, "Critical Review", "groq", raw, 10, **scope))
     assert result is None and "requires local inference" in error
+    assert not store.orders()
+
+
+def test_session_review_with_both_cloud_flags_sends_only_projected_payload(tmp_path, monkeypatch):
+    # Since commit f34c68ca, local_evidence_required() allows session Critical Review/News on cloud
+    # when BOTH allow_cloud_market_evidence and allow_cloud_research_review are explicitly True,
+    # strictly via cloud_bundle() allowlist projection (never raw evidence).
+    store = Store(tmp_path / "db.sqlite")
+    session = configure(store, [ModelProfile(provider="groq", model="cloud", tier="free", complex=True)])
+    save_engine(store, EngineConfig(allow_cloud_market_evidence=True, allow_cloud_research_review=True,
+                                    research_cloud_backup=False))
+    seen = []
+
+    def upstream(request):
+        body = json.loads(request.content)
+        payload = json.loads(body["messages"][1]["content"])
+        seen.append(payload)
+        answer = json.dumps({"decision": "HOLD", "evidence": ["market"], "rationale": "Projected only",
+                             "limitations": "Incomplete evidence", "objections": []})
+        return httpx2.Response(200, json={"choices": [{"message": {"content": answer}}],
+                                         "usage": {"prompt_tokens": 22, "completion_tokens": 30}})
+
+    providers = Providers(httpx2.MockTransport(upstream))
+    monkeypatch.setattr(providers, "headers", lambda _: {})
+    engine = Engine(None, providers, AIRouter(providers))
+    raw = {"symbol": "INFY", "evidence": {
+        "market": {"indicators": {"relative_volume": 1.5}, "bars": ["raw-candle-secret"]},
+        "news": {"articles": [{"ref": "https://example.org/private-slug", "title": "raw-title-secret",
+                               "summary": "raw-summary-secret", "published_at": "2026-12-05"}]},
+        "fundamental": {"excerpt": '{"revenue": 100, "private_note": "raw-note-secret"}'},
+    }}
+    result, _, error = asyncio.run(engine.review(store, "Critical Review", "groq", raw, 10, session_id=session))
+    assert not error and result is not None and result.decision == "HOLD"
+    assert len(seen) == 1
+    dumped = json.dumps(seen[0])
+    for leak in ("raw-candle-secret", "private-slug", "raw-title-secret", "raw-summary-secret", "raw-note-secret"):
+        assert leak not in dumped
+    assert seen[0]["evidence"]["market"] == {"relative_volume": 1.5}
+    assert seen[0]["evidence"]["fundamental"] == {"revenue": 100}
     assert not store.orders()
 
 

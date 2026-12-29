@@ -150,3 +150,69 @@ def test_session_pacer_hydrates_from_sqlite_across_instances(tmp_path):
     dec = pacer2.evaluate(100, calls_needed=5, is_held_position=False, now=ts)
     assert dec.used_calls == 15
     assert dec.remaining_calls == 85
+
+
+def test_engine_pacer_records_paper_only_and_hydrates_on_restart(tmp_path, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from backend.engine import Engine
+    from backend.lifecycle import SessionSettings
+
+    monkeypatch.setenv("NEXUS_LLM_ENABLED", "true")
+    store = Store(tmp_path / "engine_pacer.sqlite")
+
+    paper_settings = SessionSettings(mode="paper", ai_calls=100).model_dump_json()
+    monitor_settings = SessionSettings(mode="monitor", ai_calls=100).model_dump_json()
+    with store.connect() as conn:
+        conn.execute(
+            "INSERT INTO trading_sessions(id,trading_day,state,started,ends,market_close,settings,opening) VALUES(?,?,?,?,?,?,?,?)",
+            ("sess-paper", "2026-12-28", "ACTIVE", 1, 9999999999, 9999999999, paper_settings, "{}"),
+        )
+
+    class _StubRouter:
+        def __init__(self):
+            self.assignments = {}
+
+        async def complete(self, store, role, prompt, bundle, validate, **kwargs):
+            raw = json.dumps({
+                "decision": "APPROVE",
+                "evidence": ["market"],
+                "rationale": "Strong verified intraday momentum.",
+                "limitations": "Short window.",
+                "objections": [],
+            })
+            return validate(raw), {"provider": "groq", "model": "stub"}
+
+    evidence = {"symbol": "INFY", "evidence": {"market": {"price": 1500.0}}}
+    engine = Engine(market=SimpleNamespace(), providers=Providers(), router=_StubRouter())
+    engine.pacer = SessionPacer(store, held_reserve_pct=20, afternoon_reserve_pct=25)
+
+    # 1. budget_pacing_enabled=False in paper mode must NOT record calls
+    store.set_setting("autonomous_engine", EngineConfig(budget_pacing_enabled=False, allow_cloud_market_evidence=True).model_dump_json())
+    parsed, _, err = asyncio.run(engine.review(store, "Momentum", "groq", evidence, 5, session_id="sess-paper", work="w-off"))
+    assert err is None and parsed is not None
+    with store.connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM pacing_state").fetchone()[0] == 0
+
+    # 2. budget_pacing_enabled=True in monitor mode must NOT record calls
+    with store.connect() as conn:
+        conn.execute("UPDATE trading_sessions SET settings=? WHERE id='sess-paper'", (monitor_settings,))
+    store.set_setting("autonomous_engine", EngineConfig(budget_pacing_enabled=True, allow_cloud_market_evidence=True).model_dump_json())
+    parsed, _, err = asyncio.run(engine.review(store, "Momentum", "groq", evidence, 5, session_id="sess-paper", work="w-mon"))
+    assert err is None and parsed is not None
+    with store.connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM pacing_state").fetchone()[0] == 0
+
+    # 3. budget_pacing_enabled=True in paper mode MUST record calls
+    with store.connect() as conn:
+        conn.execute("UPDATE trading_sessions SET settings=? WHERE id='sess-paper'", (paper_settings,))
+    parsed, _, err = asyncio.run(engine.review(store, "Momentum", "groq", evidence, 5, session_id="sess-paper", work="w-on-1"))
+    assert err is None and parsed is not None
+    parsed, _, err = asyncio.run(engine.review(store, "Momentum", "groq", evidence, 5, session_id="sess-paper", work="w-on-2"))
+    assert err is None and parsed is not None
+
+    # 4. Brand-new SessionPacer(store) after restart hydrates exact used_calls from SQLite
+    restarted_pacer = SessionPacer(store, held_reserve_pct=20, afternoon_reserve_pct=25)
+    dec = restarted_pacer.evaluate(100, calls_needed=5, is_held_position=False)
+    assert dec.used_calls == 2
+    assert dec.remaining_calls == 98
