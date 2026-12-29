@@ -1768,15 +1768,26 @@ class Engine:
                             with store.connect() as conn:
                                 conn.execute("""UPDATE opportunity_records SET state='VALIDATED',execution_check_at=unixepoch(),execution_price_paise=?
                                                 WHERE id=? AND state='APPROVED' AND expires>unixepoch()""", (fill_price, identifier))
-            if rejection or conflicts or not tick or tick["source"] != "LIVE" or abs(tick["price"] / row["price"] - 1) > .005 or not all(
-                    bar["volume"] > 0 for bar in bars) or bars[-2]["close"] <= bars[0]["close"]:
-                rejection = rejection or ("Conflicting public evidence" if conflicts else "Price, freshness or trend gate")
+            if not rejection:
+                if conflicts:
+                    rejection = "Conflicting public evidence"
+                elif not tick or tick["source"] != "LIVE":
+                    rejection = "Quote stale or unavailable"
+                elif abs(tick["price"] / row["price"] - 1) > .005:
+                    rejection = "Price moved >0.5% during review"
+                elif not bars or bars[-1]["volume"] <= 0 or sum(1 for bar in bars if bar["volume"] > 0) < max(1, len(bars) - 1):
+                    rejection = "Insufficient bar volume in trend window"
+                elif bars[-1]["close"] <= bars[0]["close"]:
+                    rejection = "Recent 5m trend not positive"
+            if rejection:
+                pass
             else:
                 price = execution_price
                 try:
                     with store.connect() as conn:
                         record_stage(conn, identifier, "RISK_VALIDATION", execution_quote or tick)
-                    sizing_volume = int(min(bar["volume"] for bar in bars[-3:]))
+                    pos_vols = [bar["volume"] for bar in bars[-3:] if bar["volume"] > 0]
+                    sizing_volume = int(min(pos_vols)) if pos_vols else 0
                     instrument = self.market.fee_instrument(symbol, tick) if self.discovery else None
                     catalog = getattr(self.market, "catalog", None) if self.market is not None else None
                     entry = catalog.get(symbol) if isinstance(catalog, dict) else None
@@ -2108,7 +2119,9 @@ class Engine:
                     fresh.sort(key=lambda row: row["symbol"] not in hints)
                     pacing_decision = None
                     if config.budget_pacing_enabled and self.pacer is not None:
-                        pacing_decision = self.pacer.evaluate(policy.ai_calls, calls_needed=REVIEW_REQUEST_SLOTS)
+                        pacing_decision = self.pacer.evaluate(
+                            policy.ai_calls, calls_needed=REVIEW_REQUEST_SLOTS, used_calls_override=calls
+                        )
                         if not pacing_decision.allowed:
                             for row in fresh:
                                 record_drop(row["symbol"], pacing_decision.state)
@@ -2256,7 +2269,8 @@ class Engine:
                             held = [row[0] for row in conn.execute(
                                 "SELECT symbol FROM positions WHERE quantity > 0 UNION SELECT symbol FROM managed_positions"
                             )]
-                        self.market.prioritize([*held, *hints, *rotations, *universe, *[row["symbol"] for row in self.queue], *[row["symbol"] for row in ranked[:40]]])
+                        active_syms = [sym for sym in self.active.values() if isinstance(sym, str)]
+                        self.market.prioritize([*held, *active_syms, *hints, *rotations, *universe, *[row["symbol"] for row in self.queue], *[row["symbol"] for row in ranked[:40]]])
                     available = max(0, capacity - len(self.queue))
                     if available and self.discovery and policy.mode == "paper":
                         passing = []

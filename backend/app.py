@@ -1073,7 +1073,12 @@ def system_lifecycle(request: Request):
             "next_window_at": None,
         }
     else:
-        pacing = session_pacer.snapshot(ai_cap)
+        with store.connect() as conn:
+            sess_calls = conn.execute(
+                "SELECT COUNT(*) FROM ai_requests WHERE session_id=?",
+                (policy["id"],),
+            ).fetchone()[0] if policy is not None else 0
+        pacing = session_pacer.snapshot(ai_cap, used_calls_override=sess_calls)
     return {
         "drain": drain_controller.status(),
         "startup": startup_machine.status(),
