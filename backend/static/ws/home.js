@@ -103,6 +103,57 @@ function buildSessionDrawer() {
   f.customWrap = field("Custom minutes", f.custom_minutes, "hs-custom-wrap");
   f.winddown_minutes = h("input", { id: "hs-winddown_minutes", type: "number", min: 0, max: 30, required: true, placeholder: "Server default" });
   f.capital_rupees = h("input", { id: "hs-capital_rupees", type: "number", min: 100, placeholder: "Uncapped (uses available cash)" });
+  f.walletCash = null;
+  f.walletNote = h("span", { id: "hs-wallet-note", class: "hsd-note" }, "");
+  f.fundWalletBtn = h("button", {
+    type: "button",
+    id: "hs-fund-wallet-btn",
+    class: "ws-btn",
+    hidden: true,
+    onclick: async () => {
+      const cap = Number(f.capital_rupees.value);
+      if (!Number.isFinite(cap) || cap < 100) return;
+      f.fundWalletBtn.disabled = true;
+      f.msg.className = "hsd-msg";
+      f.msg.textContent = "Updating paper wallet balance…";
+      try {
+        const res = await post("paper/capital", { cash_rupees: cap });
+        f.walletCash = Number(res.cash);
+        const msg = `Paper wallet set to ${rupees(res.cash)} (PAPER ONLY).`;
+        f.msg.textContent = msg;
+        say(msg);
+        syncWalletNote();
+        await refresh(true);
+      } catch (err) {
+        f.msg.className = "hsd-msg bad";
+        f.msg.textContent = err.message;
+        say(err.message, true);
+      } finally {
+        f.fundWalletBtn.disabled = false;
+      }
+    },
+  }, "Fund paper wallet to match cap (PAPER ONLY)");
+  f.walletRow = h("div", { id: "hs-wallet-row", style: "display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:2px" },
+    f.walletNote, f.fundWalletBtn);
+  const syncWalletNote = () => {
+    const wc = f.walletCash;
+    const cap = f.capital_rupees.value === "" ? null : Number(f.capital_rupees.value);
+    if (wc == null || !Number.isFinite(wc)) {
+      f.walletNote.textContent = "";
+      f.fundWalletBtn.hidden = true;
+      return;
+    }
+    if (cap != null && Number.isFinite(cap) && cap > wc + 0.01) {
+      f.walletNote.textContent = `Paper wallet cash is ${rupees(wc)}. Capital cap only limits spend — it does not add wallet cash.`;
+      f.fundWalletBtn.textContent = `Fund paper wallet to ${rupees(cap)} (PAPER ONLY)`;
+      f.fundWalletBtn.hidden = false;
+    } else {
+      f.walletNote.textContent = `Paper wallet cash: ${rupees(wc)} (available for this session).`;
+      f.fundWalletBtn.hidden = true;
+    }
+  };
+  f.syncWalletNote = syncWalletNote;
+  f.capital_rupees.addEventListener("input", syncWalletNote);
   f.max_daily_loss_rupees = h("input", { id: "hs-max_daily_loss_rupees", type: "number", min: 1, max: 2500, required: true, placeholder: "Server default" });
   f.strategy = h("select", { id: "hs-strategy" }, h("option", { value: "verified-momentum" }, "Verified momentum"));
   f.strategyNote = h("p", { id: "hs-strategy-note", class: "hsd-note" }, "");
@@ -184,6 +235,7 @@ function buildSessionDrawer() {
         field("Strategy", f.strategy),
         field("At session end", f.end_policy)),
       f.manualSet,
+      f.walletRow,
       f.strategyNote,
       f.advanced,
       h("p", { class: "hsd-note" }, "Every session enforces existing backend authorization gates, capital/loss caps, and stops at verified market close. Real broker execution remains permanently locked."),
@@ -206,10 +258,14 @@ async function openSessionDrawer() {
   drawerFields.msg.textContent = "Loading session defaults…";
   if (!dlg.open) dlg.showModal();
   try {
-    const [viewRes, stratRes] = await Promise.allSettled([
+    const [viewRes, stratRes, dashRes] = await Promise.allSettled([
       fetch("/api/sessions", { cache: "no-store" }).then((r) => r.json()),
       fetch("/api/strategies", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)),
+      fetch("/api/dashboard", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)),
     ]);
+    if (dashRes.status === "fulfilled" && dashRes.value?.cash != null) {
+      drawerFields.walletCash = Number(dashRes.value.cash);
+    }
     if (stratRes.status === "fulfilled" && stratRes.value?.strategies) {
       const raw = stratRes.value.strategies;
       const list = Array.isArray(raw) ? raw : Object.entries(raw || {}).map(([horizon, s]) => ({ horizon, ...s }));
@@ -235,6 +291,7 @@ async function openSessionDrawer() {
       for (const k of MANUAL_PERMS) drawerFields[k].checked = d[k] === true;
       drawerFields.symbols.value = Array.isArray(d.symbols) ? d.symbols.join(", ") : "";
       syncDrawerMode();
+      drawerFields.syncWalletNote?.();
       drawerFields.msg.textContent = "";
     } else {
       drawerFields.msg.textContent = "Could not load server session defaults. Reload before starting a session.";

@@ -992,3 +992,57 @@ def snapshot(store: Store, quotes: dict | None = None, *, position_marks: dict |
             "today_realized_net_paise": today_totals[0], "today_fees_paise": today_totals[1],
             "emergency_stop": settings["emergency_stop"] == "true",
             "positions": positions, "orders": orders, "quotes": quotes}
+
+
+def starting_capital_paise(conn: sqlite3.Connection) -> int:
+    """Return configured paper starting capital in integer paise (fallback: STARTING_CAPITAL * 100)."""
+    row = conn.execute("SELECT value FROM settings WHERE key='starting_capital_paise'").fetchone()
+    if row and row[0] is not None:
+        try:
+            val = int(row[0])
+            if val > 0:
+                return val
+        except (TypeError, ValueError):
+            pass
+    return STARTING_CAPITAL * 100
+
+
+def set_paper_capital(store: Store, target_cash_rupees: float | int, *, actor: str = "user") -> dict:
+    """Atomically set paper wallet cash and shift starting_capital_paise by the exact delta."""
+    target = float(target_cash_rupees)
+    if not isfinite(target) or target < 100 or target > 10_000_000:
+        raise ValueError("Paper wallet capital must be between ₹100 and ₹1,00,00,000")
+    target_paise = paise(target)
+    with store.connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        running = conn.execute(
+            "SELECT id, state FROM trading_sessions WHERE state IN ('ACTIVE','PAUSED','ENDING') LIMIT 1"
+        ).fetchone()
+        if running is not None:
+            raise ValueError("Stop the active session before adjusting paper wallet capital")
+        rec = reconcile(conn)
+        if rec["unresolved"]:
+            raise ValueError(f"Paper ledger reconciliation is blocked ({rec['unresolved']} unresolved issue(s))")
+        if target_paise < rec["reserved_cash_paise"]:
+            raise ValueError("Paper wallet capital cannot be less than reserved cash")
+        current_paise = paise(conn.execute("SELECT value FROM settings WHERE key='cash'").fetchone()[0])
+        prev_start_paise = starting_capital_paise(conn)
+        delta_paise = target_paise - current_paise
+        new_start_paise = max(1, prev_start_paise + delta_paise)
+        conn.execute(
+            "INSERT OR REPLACE INTO settings(key,value) VALUES('cash',?)",
+            (f"{target_paise // 100}.{target_paise % 100:02d}",),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO settings(key,value) VALUES('starting_capital_paise',?)",
+            (str(new_start_paise),),
+        )
+        result = {
+            "cash": round(target_paise / 100, 2),
+            "cash_paise": target_paise,
+            "previous_cash_paise": current_paise,
+            "delta_paise": delta_paise,
+            "starting_capital_paise": new_start_paise,
+        }
+        store.audit("paper_capital_adjusted", result, conn, actor=actor)
+    return result

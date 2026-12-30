@@ -6,7 +6,7 @@ from fastapi import APIRouter, Request
 
 from backend import daily_loss, paper_execution
 from backend.cash_equity_costs import compute_r_multiple
-from backend.core import STARTING_CAPITAL, snapshot, verify_audit_chain
+from backend.core import snapshot, starting_capital_paise, verify_audit_chain
 from backend.lifecycle import day_key, paise, reconcile
 from backend.upstox import load_settings as load_market_settings
 from backend.upstox_routes import localhost_settings
@@ -194,9 +194,9 @@ def guardian_router(current_store, market):
                 pass
             rejected.sort(key=lambda x: x.get("at") or 0, reverse=True)
             rec = reconcile(conn)
+            start_cap = starting_capital_paise(conn)
         unrl_out = unrealized_total if all_marked else (0 if not rows else None)
         net_pnl = (account["realized_net_paise"] + unrl_out) if unrl_out is not None else None
-        start_cap = STARTING_CAPITAL * 100
         overall_ret = round(100 * net_pnl / start_cap, 2) if net_pnl is not None and start_cap else None
         closed_today = [t for t in today_rows if t.get("side") == "SELL"]
         wins_today = sum(1 for t in closed_today if (t.get("realized_paise") or 0) > 0)

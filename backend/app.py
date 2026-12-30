@@ -27,8 +27,8 @@ from backend.activity_routes import activity_router, activity_worker
 from backend.market_intelligence import MarketDiscovery
 from backend.market_board import board_router
 from backend.walkforward import strategy_router
-from backend.core import (FEE_RATE, INSTRUMENTS, PAPER_BUY_CAP, STARTING_CAPITAL, EmergencyStopConfirmRequired, Store, consensus,
-                          execute, paper_order_terms, snapshot, utcnow)
+from backend.core import (FEE_RATE, INSTRUMENTS, PAPER_BUY_CAP, EmergencyStopConfirmRequired, Store, consensus,
+                          execute, paper_order_terms, set_paper_capital, snapshot, starting_capital_paise, utcnow)
 from backend.terminal import INTERVALS, Preferences, candles, disk_status, preference_history, preferences, save_preferences, scanner_rows
 from backend.upstox import INDEX_KEYS, MarketError, MarketSettings, UpstoxMarket, load_settings
 from backend.upstox_routes import algo_data_router, localhost_settings, upstox_router
@@ -688,12 +688,28 @@ def dashboard_data():
             else:
                 manual = {"buy": config.manual_buy, "sell": config.manual_sell, "symbols": config.symbols,
                           "cutoff": entry_cutoff(row), "session_id": row["id"]}
+    with store.connect() as conn:
+        start_cap_rupees = round(starting_capital_paise(conn) / 100, 2)
     return {**account, "quote_source": source, "buy_cap": PAPER_BUY_CAP, "fee_rate": FEE_RATE,
-            "starting_capital": STARTING_CAPITAL, "upstox_state": status["websocket"],
+            "starting_capital": start_cap_rupees, "upstox_state": status["websocket"],
             "market_session": status["segments"].get("NSE_EQ") or status["segments"].get("BSE_EQ"),
             "breadth": {"advancing": sum(change > 0 for change in changes), "declining": sum(change < 0 for change in changes),
                         "unchanged": sum(change == 0 for change in changes), "coverage": len(changes)},
             "indices": {symbol: row for symbol, row in ticks if symbol in INDEX_KEYS}, "manual_orders": manual}
+
+
+class PaperCapitalUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    cash_rupees: float = Field(..., ge=100, le=10_000_000, allow_inf_nan=False)
+
+
+@app.post("/api/paper/capital")
+def update_paper_capital(request: Request, body: PaperCapitalUpdate):
+    localhost_settings(request)
+    try:
+        return set_paper_capital(store, body.cash_rupees, actor="user")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
 
 class ClientTiming(BaseModel):
     model_config = ConfigDict(extra="forbid")
