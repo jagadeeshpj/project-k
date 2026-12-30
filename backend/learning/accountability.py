@@ -38,8 +38,10 @@ _HORIZON_NAMED_SECONDS: dict[str, int] = {
     "intraday": 6 * 3600,
     "day": 86400,
     "swing": 5 * 86400,
+    "short_term": 20 * 86400,
     "positional": 20 * 86400,
     "long_term": 90 * 86400,
+    "multibagger": 365 * 86400,
 }
 _HORIZON_DURATION_RE = re.compile(r"(?:^|[_\-\s])(\d+)\s*([mhdw])(?:$|[_\-\s])", re.IGNORECASE)
 _PREDICTION_TRACE_COLUMNS: tuple[tuple[str, str], ...] = (
@@ -975,4 +977,160 @@ def verify_prediction_flag_invariance(recorded_cases: list[dict[str, Any]]) -> d
         "valid_off": valid_off,
         "valid_on": valid_on,
         "invariant": mismatches == 0 and valid_off == total and valid_on == total,
+    }
+
+
+def compute_strategy_performance(
+    conn: sqlite3.Connection,
+    *,
+    data_source: str | None = None,
+) -> dict[str, Any]:
+    """Compute strategy-scoped performance, drawdown, prediction accuracy & calibration metrics.
+
+    Strictly excludes synthetic/fixture/legacy/test/mock/demo rows and never claims profitability.
+    Normalizes `positional` -> `short_term` so Positional maps cleanly onto `HORIZONS`.
+    """
+    from backend.learning.provenance import is_excluded_source
+    from backend.shortlist_types import HORIZONS
+    from backend.strategy_book import canonical_horizon, display_name
+
+    def _safe_fetchall(sql: str, params: tuple = ()) -> list[dict[str, Any]]:
+        try:
+            cur = conn.execute(sql, params)
+            cols = [d[0] for d in cur.description or ()]
+            return [dict(zip(cols, row)) for row in cur.fetchall()]
+        except sqlite3.OperationalError:
+            return []
+
+    norm_filter = normalize_data_source(data_source) if data_source else None
+
+    # 1. Outcomes by strategy horizon
+    outcome_rows = _safe_fetchall(
+        """SELECT horizon, ret_1d_pct, net_ret_1d_pct, r_multiple, data_source, labeled_at
+           FROM candidate_outcomes
+           ORDER BY labeled_at ASC"""
+    )
+    outcomes_by_h: dict[str, list[dict[str, Any]]] = {hz: [] for hz in HORIZONS}
+    for r in outcome_rows:
+        src = normalize_data_source(r.get("data_source"))
+        if is_excluded_source(src):
+            continue
+        if norm_filter and src != norm_filter:
+            continue
+        hz = canonical_horizon(r.get("horizon") or "intraday")
+        if hz not in outcomes_by_h:
+            continue
+        outcomes_by_h[hz].append(r)
+
+    # 2. Predictions by strategy horizon
+    pred_rows = _safe_fetchall(
+        """SELECT horizon, direction, probability, abstain, realized_outcome, brier_score, scored_at, data_source
+           FROM learning_agent_predictions"""
+    )
+    preds_by_h: dict[str, list[dict[str, Any]]] = {hz: [] for hz in HORIZONS}
+    for r in pred_rows:
+        src = normalize_data_source(r.get("data_source"))
+        if is_excluded_source(src):
+            continue
+        if norm_filter and src != norm_filter:
+            continue
+        hz = canonical_horizon(r.get("horizon") or "intraday")
+        if hz not in preds_by_h:
+            continue
+        preds_by_h[hz].append(r)
+
+    # 3. Active lessons per strategy horizon
+    lesson_rows = _safe_fetchall(
+        """SELECT horizon, COUNT(*) AS cnt FROM learning_lessons
+           WHERE state IN ('VALIDATED', 'ACTIVE')
+           GROUP BY horizon"""
+    )
+    lessons_by_h: dict[str, int] = {}
+    for r in lesson_rows:
+        hz = canonical_horizon(r.get("horizon") or "")
+        if hz:
+            lessons_by_h[hz] = lessons_by_h.get(hz, 0) + int(r.get("cnt") or 0)
+
+    # 4. Active registry version per strategy horizon (optional)
+    version_rows = _safe_fetchall(
+        """SELECT strategy_id, version FROM learning_strategy_versions
+           WHERE status IN ('ACTIVE', 'MONITOR')
+           ORDER BY created_at DESC"""
+    )
+    version_by_h: dict[str, str] = {}
+    for r in version_rows:
+        hz = canonical_horizon(r.get("strategy_id") or "")
+        if hz and hz not in version_by_h:
+            version_by_h[hz] = str(r.get("version"))
+
+    strategies_out: dict[str, dict[str, Any]] = {}
+    for hz in HORIZONS:
+        o_rows = outcomes_by_h[hz]
+        returns: list[float] = []
+        r_mults: list[float] = []
+        for r in o_rows:
+            val = r.get("net_ret_1d_pct") if r.get("net_ret_1d_pct") is not None else r.get("ret_1d_pct")
+            if isinstance(val, (int, float)) and not isinstance(val, bool):
+                returns.append(float(val))
+            rm = r.get("r_multiple")
+            if isinstance(rm, (int, float)) and not isinstance(rm, bool):
+                r_mults.append(float(rm))
+
+        n = len(returns)
+        wins = [x for x in returns if x > 0]
+        win_rate = round(len(wins) / n, 4) if n > 0 else None
+        avg_ret = round(sum(returns) / n, 4) if n > 0 else None
+        expectancy = round(sum(r_mults) / len(r_mults), 4) if r_mults else avg_ret
+
+        # Simple cumulative equity drawdown over ordered chronological returns (%)
+        peak = eq = max_dd = 0.0
+        for ret in returns:
+            eq += ret
+            if eq > peak:
+                peak = eq
+            if peak - eq > max_dd:
+                max_dd = peak - eq
+
+        p_rows = preds_by_h[hz]
+        scored = hits = abstained = 0
+        probs: list[float] = []
+        briers: list[float] = []
+        for p in p_rows:
+            if _is_abstain_row(p):
+                abstained += 1
+                continue
+            if p.get("probability") is not None:
+                probs.append(float(p["probability"]))
+            if p.get("brier_score") is not None:
+                briers.append(float(p["brier_score"]))
+            hit = _infer_hit_binary(p)
+            if hit is not None:
+                scored += 1
+                hits += hit
+        pred_acc = round(hits / scored, 4) if scored > 0 else None
+        avg_prob = round(sum(probs) / len(probs), 4) if probs else None
+        avg_brier = round(sum(briers) / len(briers), 4) if briers else None
+        cal_gap = round(avg_prob - pred_acc, 4) if (avg_prob is not None and pred_acc is not None) else None
+
+        strategies_out[hz] = {
+            "display_name": display_name(hz),
+            "sample_count": n,
+            "win_rate": win_rate,
+            "expectancy": expectancy,
+            "avg_return_pct": avg_ret,
+            "max_drawdown_pct": round(max_dd, 4) if n > 0 else 0.0,
+            "predictions_total": len(p_rows),
+            "predictions_abstained": abstained,
+            "predictions_scored": scored,
+            "prediction_accuracy": pred_acc,
+            "avg_brier": avg_brier,
+            "calibration_gap": cal_gap,
+            "active_lessons_count": lessons_by_h.get(hz, 0),
+            "active_version_id": version_by_h.get(hz),
+        }
+
+    return {
+        "data_source": norm_filter,
+        "data_notice": "No profitability claimed; advisory memory and validation remain strictly out-of-sample.",
+        "strategies": strategies_out,
     }

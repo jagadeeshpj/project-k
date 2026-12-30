@@ -22,7 +22,10 @@
 .news-err { color: var(--neg); }
 /* Autonomous paper strategies: strat-* share the news-sources row styles */
 .strategy-field { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); }
-.strategy-field input { width: 7em; }
+.strategy-field input[type="number"], .strategy-field input[type="text"], .strategy-field select { width: 7.5em; }
+.strategy-presets { gap: 6px; }
+.strategy-history { padding: 8px 12px; border-top: 1px solid var(--line); }
+.strat-history-list { display: grid; gap: 4px; margin-top: 6px; }
 /* Trading mode: mode-* mirror the strat-* section look */
 .mode-sources { border: 1px solid var(--line); border-radius: var(--radius-lg); margin: var(--gap, 8px); overflow: hidden; }
 .mode-sources > h3 { margin: 0; padding: 8px 12px; font-size: 12px; letter-spacing: .06em; text-transform: uppercase; color: var(--accent); background: var(--raised); border-bottom: 1px solid var(--line-strong); }

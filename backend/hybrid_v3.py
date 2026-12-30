@@ -403,6 +403,28 @@ def rank_capital_allocation(candidates: list[dict], *, available_cash: float,
     return sorted(ranked, key=lambda x: (-x["net_allocation_score"], x["symbol"]))
 
 
+def rank_multi_strategy_opportunities(
+    opportunities: list[dict],
+    *,
+    available_cash_paise: int,
+    portfolio_equity_paise: int,
+    existing_positions: list[dict] | None = None,
+    max_sector_pct: float = 30.0,
+    max_portfolio_exposure_pct: float = 60.0,
+) -> list[dict]:
+    """Delegate cross-symbol, multi-strategy ranking to central strategy_arbitration."""
+    from backend.strategy_arbitration import rank_competing_opportunities
+
+    return rank_competing_opportunities(
+        opportunities,
+        available_cash_paise=available_cash_paise,
+        portfolio_equity_paise=portfolio_equity_paise,
+        existing_positions=existing_positions,
+        max_sector_pct=max_sector_pct,
+        max_portfolio_exposure_pct=max_portfolio_exposure_pct,
+    )
+
+
 def revalidate_manual_proposal(proposal: dict, *, live_price: float, quote_age_s: float,
                                available_cash: float, emergency_stop: bool,
                                max_quote_age_s: float = 15.0, now: float | None = None) -> tuple[bool, list[str]]:

@@ -181,7 +181,8 @@ def create_candidate_lesson(
 
     norm_symbol = _normalize_symbol(symbol)
     norm_source = assert_learning_eligible(data_source, norm_symbol)
-    norm_horizon = horizon.strip().lower() if isinstance(horizon, str) and horizon.strip() else None
+    from backend.strategy_book import canonical_horizon
+    norm_horizon = canonical_horizon(horizon) if isinstance(horizon, str) and horizon.strip() else None
 
     if expiry_days is not None and int(expiry_days) < 1:
         raise ValueError("expiry_days must be >= 1")
@@ -559,7 +560,8 @@ def retrieve_advisory_lessons(
         clauses.append("(UPPER(symbol) = ? OR symbol IS NULL)")
         params.append(norm_symbol)
 
-    norm_horizon = horizon.strip().lower() if isinstance(horizon, str) and horizon.strip() else None
+    from backend.strategy_book import canonical_horizon
+    norm_horizon = canonical_horizon(horizon) if isinstance(horizon, str) and horizon.strip() else None
     if norm_horizon is not None:
         clauses.append("(LOWER(horizon) = ? OR horizon IS NULL)")
         params.append(norm_horizon)

@@ -1442,14 +1442,21 @@ class Engine:
             except (ValueError, KeyError, TypeError):
                 cost_feas = None
         early_cost_skip = bool(not blocked and config.cost_feasibility_prescreen and cost_feas is not None and not cost_feas["feasible"])
+        if not blocked and plan_for_feas and getattr(plan_for_feas, "research_only", False):
+            blocked = True
+            store.audit("risk_rejected", {"symbol": symbol, "candidate": identifier,
+                                          "reason": f"Strategy {horizon} is research-only (speculative ideas cannot execute)"})
         early_anti_chase_code = None
         early_anti_chase_reason = None
         if not blocked and not early_cost_skip:
             mkt_ind = (evidence.get("evidence") or {}).get("market", {}).get("indicators") if isinstance(evidence.get("evidence"), dict) else None
+            effective_cfg = config
+            if horizon == "intraday" and plan_for_feas and getattr(plan_for_feas, "entry_cutoff_hhmm", None):
+                effective_cfg = config.model_copy(update={"intraday_entry_cutoff_hhmm": plan_for_feas.entry_cutoff_hhmm})
             ac_ok, ac_code, ac_reason = intraday_entry_guard(
                 horizon,
                 mkt_ind,
-                config=config,
+                config=effective_cfg,
                 now_ist=datetime.now(IST),
                 live_session=bool(self.discovery and session_id),
             )

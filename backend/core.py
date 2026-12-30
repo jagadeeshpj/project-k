@@ -17,7 +17,7 @@ from uuid import uuid4
 
 from backend.intelligence import SCHEMA as INTEL_SCHEMA, held as intelligence_hold
 from backend.activity import SCHEMA as ACTIVITY_SCHEMA, SECRET, project_audit
-from backend.cash_equity_costs import (LEGACY_FEE_RATE, SCHEMA as FILL_COST_SCHEMA, Charges, PaperTerms, affordable_shares,
+from backend.cash_equity_costs import (LEGACY_FEE_RATE, SCHEMA as FILL_COST_SCHEMA, PaperTerms,
                                        brokerage_for, legacy_charges, paper_charges, record_paper_cost, stored_terms, target_envelope)
 from backend.execution_trace import SCHEMA as TRACE_SCHEMA, managed_candidate, record_stage
 from backend.lifecycle import (SCHEMA as LIFECYCLE_SCHEMA, active as open_session, day_key,
@@ -515,16 +515,33 @@ def pre_trade_buy_guard(conn: sqlite3.Connection, symbol: str, *, now: int, pric
     return accepted_plan
 
 
+def _correlated_exposure_paise(conn, symbol: str) -> int:
+    """Sum open cost_paise in the same sector as symbol when sector metadata is available."""
+    try:
+        row = conn.execute("SELECT sector FROM market_instruments WHERE symbol=? AND sector IS NOT NULL LIMIT 1", (symbol,)).fetchone()
+        if not row or not row[0]:
+            return 0
+        sector = row[0]
+        total = conn.execute(
+            """SELECT COALESCE(SUM(p.cost_paise), 0)
+               FROM positions p
+               JOIN market_instruments m ON m.symbol = p.symbol
+               WHERE m.sector = ? AND p.symbol != ?""",
+            (sector, symbol),
+        ).fetchone()[0]
+        return int(total or 0)
+    except sqlite3.OperationalError:
+        return 0
+
+
 def size_managed_buy(conn, session, config, ticks, stop_ticks, volume, terms, day, *, rotation=None, requested=None,
-                     strategy=None, marks=None):
+                     strategy=None, marks=None, symbol=None, atr_pct=None, adv_shares=None):
+    from backend.position_sizing import compute_dynamic_position_size
     from backend.rotation import cash_reserved
 
-    if type(volume) is not int or volume <= 0:
-        raise ValueError("Verified intraday volume is required for position sizing")
-    if not 0 < stop_ticks < ticks:
-        raise ValueError("No valid protective stop for position sizing")
     cash = paise(conn.execute("SELECT value FROM settings WHERE key='cash'").fetchone()[0])
     committed = conn.execute("SELECT COALESCE(SUM(cost_paise),0) FROM positions").fetchone()[0]
+    portfolio_equity = cash + committed
     # realized + unrealized - charges for the IST day; held symbols without a mark stay at their day basis
     day_pnl = daily_loss.daily_pnl(conn, "paper", day, marks)["total"]
     open_loss = 0
@@ -539,34 +556,53 @@ def size_managed_buy(conn, session, config, ticks, stop_ticks, volume, terms, da
     available = cap_budget - reserved
     if rotation:
         available = min(available, rotation["reserved_paise"])
-    risk_cap = config.max_position_risk_rupees * 100
-    if strategy:  # per-strategy capital and per-trade risk only narrow the session limits
-        available = min(available, strategy_book.capital_room(conn, strategy))
-        risk_cap = min(risk_cap, strategy_book.load(conn).strategies[strategy].max_trade_risk_rupees * 100)
-    buying_power = min(available, PAPER_BUY_CAP * 100)
+    strat_cfg = None
+    strategy_ceiling = None
+    if strategy:
+        canon = strategy_book.canonical_horizon(strategy)
+        strat_cfg = strategy_book.load(conn).strategies[canon]
+        if strat_cfg.capital_rupees is not None:
+            strategy_ceiling = strategy_book.capital_room(conn, canon)
     daily_headroom = max(0, config.max_daily_loss_rupees * 100 + min(day_pnl, 0) - open_loss)
-    loss_budget = min(risk_cap, daily_headroom, available // 100)
-    maximum = min(volume // 1000, 10_000)
-    safe_cap = affordable_shares(buying_power, ticks, lambda gross: paper_charges(conn, terms, day, "BUY", gross), maximum=maximum)
-    # Treat entry and stop-side fees as an additional use of the same loss budget.
-    def stop_fees(gross):
-        units = gross // (ticks - stop_ticks)
-        entry = paper_charges(conn, terms, day, "BUY", units * ticks)
-        exit_fee = paper_charges(conn, terms, day, "SELL", units * stop_ticks)
-        return Charges(legacy=entry.total + exit_fee.total)
-    quantity = affordable_shares(loss_budget, ticks - stop_ticks, stop_fees, maximum=safe_cap)
-    if quantity < 1:
-        raise ValueError("One share exceeds the remaining capital, stop-risk or participation limit")
-    if requested is not None:
-        if not 1 <= requested <= quantity:
-            raise ValueError("Rotation quantities exceed independently calculated protection or capital limits")
-        quantity = requested
-    settlement = ticks * quantity
-    distance = ticks - stop_ticks
-    return {"sizing_method": "risk_based", "entry_paise": ticks, "stop_paise": stop_ticks,
-            "stop_distance_paise": distance, "estimated_stop_loss_paise": quantity * distance + stop_fees(quantity * distance).total,
-            "loss_budget_paise": loss_budget, "quantity": quantity, "gross_paise": settlement,
-            "settlement_paise": settlement + paper_charges(conn, terms, day, "BUY", settlement).total}
+    correlated = _correlated_exposure_paise(conn, symbol) if symbol else 0
+
+    sized = compute_dynamic_position_size(
+        available_cash_paise=available,
+        portfolio_equity_paise=portfolio_equity,
+        existing_exposure_paise=committed,
+        entry_paise=ticks,
+        stop_paise=stop_ticks,
+        volume=volume,
+        strategy_config=strat_cfg,
+        session_max_risk_paise=config.max_position_risk_rupees * 100,
+        daily_loss_headroom_paise=daily_headroom,
+        max_order_value_paise=PAPER_BUY_CAP * 100,
+        buy_fee_fn=lambda gross: paper_charges(conn, terms, day, "BUY", gross),
+        sell_fee_fn=lambda gross: paper_charges(conn, terms, day, "SELL", gross),
+        atr_pct=atr_pct,
+        adv_shares=adv_shares,
+        correlated_exposure_paise=correlated,
+        strategy_ceiling_paise=strategy_ceiling,
+        requested_quantity=requested,
+    )
+    if sized["status"] != "OK":
+        raise ValueError(sized["reason"])
+    return {
+        "sizing_method": sized["sizing_method"],
+        "entry_paise": sized["entry_paise"],
+        "stop_paise": sized["stop_paise"],
+        "stop_distance_paise": sized["stop_distance_paise"],
+        "estimated_stop_loss_paise": sized["estimated_stop_loss_paise"],
+        "loss_budget_paise": sized["loss_budget_paise"],
+        "quantity": sized["quantity"],
+        "gross_paise": sized["gross_paise"],
+        "settlement_paise": sized["settlement_paise"],
+        "buying_power_paise": sized["buying_power_paise"],
+        "volatility_factor": sized["volatility_factor"],
+        "liquidity_cap_qty": sized["liquidity_cap_qty"],
+        "binding_constraint": sized["binding_constraint"],
+        "caps_applied": sized["caps_applied"],
+    }
 
 
 def paper_order_terms(conn, symbol, instrument, *, managed=False, session=None, strategy=None):
@@ -729,7 +765,7 @@ def commit_paper_fill(store, c, symbol, side, quantity, ticks, request_id, *, ma
             stop = adverse_price(stop, "SELL", **friction)
         held_marks = {**daily_loss.marks_for_holdings(c, "paper", now)[0], symbol: ticks}  # unrealized loss on every holding
         sizing = size_managed_buy(c, session, config, ticks, stop, sizing_volume, terms, day,
-                                  rotation=rotation, requested=quantity, strategy=strategy, marks=held_marks)
+                                  rotation=rotation, requested=quantity, strategy=strategy, marks=held_marks, symbol=symbol)
         quantity = sizing["quantity"]
         if execution_book is not None:
             from backend.trade_plan import price_economics
@@ -753,7 +789,7 @@ def commit_paper_fill(store, c, symbol, side, quantity, ticks, request_id, *, ma
             raise ValueError("Corporate intelligence compliance hold pending review")
         guard_entry(c, session_id, symbol, gross + charge, now=now, rotation_id=rotation["id"] if rotation else None)
         if strategy is not None:
-            limits = strategy_book.guard(c, strategy, gross + charge)
+            limits = strategy_book.guard(c, strategy, gross + charge, _defer_research_only=True)
             if quantity * (ticks - paise(managed[0])) > limits.max_trade_risk_rupees * 100:
                 raise ValueError(f"Strategy {strategy} per-trade risk limit exceeded")
         task = c.execute("SELECT session_id,state,expires,lease_until FROM research_tasks WHERE id=?", (task_id,)).fetchone()
@@ -796,6 +832,8 @@ def commit_paper_fill(store, c, symbol, side, quantity, ticks, request_id, *, ma
                                        emergency_exit=bool(exit_held), exempt_pending_id=exempt_pending_id)
     if not ok:
         raise ValueError(reason)
+    if managed and strategy is not None:
+        strategy_book.guard(c, strategy, gross + charge)
     guard_book(store, c, symbol, side, quantity, gross + charge, now, protective=protective, rotation=rotation,
                exempt_pending_id=exempt_pending_id)
     cash = paise(c.execute("SELECT value FROM settings WHERE key='cash'").fetchone()[0])

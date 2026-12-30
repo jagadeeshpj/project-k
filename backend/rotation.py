@@ -332,7 +332,16 @@ def values(conn, rotation, terms, old_terms, config, ticks, books, samples, now,
     units = affordable_shares(budget, buy, lambda gross: paper_charges(conn, terms, day, "BUY", gross),
                               maximum=min(volume // 1000, new.get("ask_quantity") or 0, 10_000))
     stop, target_price = buy * 98 // 100, (buy * 104 + 99) // 100
-    risk_budget = min(config.max_position_risk_rupees * 100, budget // 100)
+    sleeve = rotation["capital_sleeve"] if "capital_sleeve" in rotation.keys() else "intraday"
+    strat_cfg = strategy_book.load(conn).strategies.get(strategy_book.canonical_horizon(sleeve or "intraday"))
+    cash_row = conn.execute("SELECT value FROM settings WHERE key='cash'").fetchone()
+    committed_row = conn.execute("SELECT COALESCE(SUM(cost_paise),0) FROM positions").fetchone()
+    equity_paise = (paise(cash_row[0]) if cash_row else 0) + int(committed_row[0] or 0)
+    if strat_cfg is not None and equity_paise > 0:
+        pct_risk = int(equity_paise * (strat_cfg.risk_per_trade_pct / 100.0))
+        risk_budget = min(config.max_position_risk_rupees * 100, pct_risk)
+    else:
+        risk_budget = config.max_position_risk_rupees * 100
     distance = buy - stop
 
     def stop_fees(loss):

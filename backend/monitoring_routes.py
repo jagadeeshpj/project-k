@@ -236,12 +236,15 @@ def monitoring_router(current_store, localhost_settings, *, app_state=None, perf
         now = int(time())
         store = current_store()
         with store.connect() as conn:
+            from backend.learning.accountability import compute_strategy_performance
+
             payload = {
                 "worker_health": worker_health,
                 "provider_health": _provider_health(conn, now),
                 "scanner_funnel": _scanner_funnel(conn),
                 "agent_accuracy": _agent_accuracy(conn),
                 "learning_validations": _learning_validations(conn),
+                "strategy_metrics": compute_strategy_performance(conn),
                 "latency_percentiles": latency_percentiles(log_dir=perf_dir),
             }
         return JSONResponse(payload, headers={"Cache-Control": "no-store"})
