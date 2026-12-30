@@ -345,18 +345,14 @@ def test_research_paid_candidates_require_router_permission_and_explicit_caps(tm
     router = AIRouter(providers)
 
     async def run():
-        for config in [RouterSettings(profiles=[profile], paid_authorized=True), RouterSettings(profiles=[profile], mode="balanced")]:
+        for config in [RouterSettings(profiles=[profile], paid_authorized=True), RouterSettings(profiles=[profile], mode="balanced"), RouterSettings(profiles=[profile], mode="balanced", paid_authorized=True)]:
             store.set_setting("ai_router", config.model_dump_json())
             with pytest.raises(ProviderError, match="No eligible model"):
                 await router.complete(store, "Momentum", "Review", {"symbol": "INFY"}, json.loads, research_id=identifier)
-        store.set_setting("ai_router", RouterSettings(profiles=[profile], mode="balanced", paid_authorized=True).model_dump_json())
-        result, _ = await router.complete(store, "Momentum", "Review", {"symbol": "INFY"}, json.loads, research_id=identifier)
-        assert result["analysis"] == "complete"
 
     asyncio.run(run())
-    assert len(transmitted) == 1
-    with store.connect() as conn:
-        assert conn.execute("SELECT estimated_microusd FROM research_ai_requests").fetchone()[0] == 15
+    # FREE_ONLY enforced globally: zero paid HTTP requests even when mode="balanced" and paid_authorized=True.
+    assert len(transmitted) == 0
 
 
 def test_workers_clear_wake_before_scanning():

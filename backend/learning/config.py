@@ -26,7 +26,8 @@ class LearningSettings(BaseModel):
     downgrade_lcb_floor_r: float = Field(0.0, ge=-5.0, le=2.0)
     random_control_percentile: float = Field(95.0, ge=50.0, le=99.9)
     bootstrap_resamples: int = Field(500, ge=100, le=5000)
-    learning_ai_daily_calls: int = Field(20, ge=0, le=100)
+    learning_ai_daily_calls: int = Field(100, ge=0, le=5000)
+    use_full_verified_free_capacity: bool = True
     max_advisory_note_chars: int = Field(220, ge=40, le=220)
     slippage_stress_multipliers: list[float] = Field(default_factory=lambda: [1.0, 1.5, 2.0])
 
@@ -79,3 +80,40 @@ def save_learning_settings(
         )
         store.audit("learning_settings_updated", validated.model_dump(), c, actor=actor)
     return validated
+
+
+def enable_advisory_learning_flags(
+    store,
+    *,
+    advisory_notes_enabled: bool = True,
+    agent_predictions_enabled: bool = True,
+    actor: str = "operator",
+) -> dict[str, bool]:
+    """Explicitly opt in to specialist prediction recording and advisory note retrieval.
+
+    Preserves safe Pydantic defaults (False) while enabling both flags through the
+    existing audited settings mechanisms for learning_loop_v2 and engine settings.
+    """
+    from backend.engine import engine_config, save_engine
+
+    with store.connect() as conn:
+        current = load_learning_settings(conn)
+    updated_learning = current.model_copy(
+        update={
+            "advisory_notes_enabled": bool(advisory_notes_enabled),
+            "agent_predictions_enabled": bool(agent_predictions_enabled),
+        }
+    )
+    save_learning_settings(store, updated_learning, actor=actor)
+
+    eng_cfg = engine_config(store).model_copy(
+        update={
+            "learning_advisory_notes_enabled": bool(advisory_notes_enabled),
+            "agent_predictions_enabled": bool(agent_predictions_enabled),
+        }
+    )
+    save_engine(store, eng_cfg)
+    return {
+        "advisory_notes_enabled": bool(advisory_notes_enabled),
+        "agent_predictions_enabled": bool(agent_predictions_enabled),
+    }

@@ -103,6 +103,57 @@ function buildSessionDrawer() {
   f.customWrap = field("Custom minutes", f.custom_minutes, "hs-custom-wrap");
   f.winddown_minutes = h("input", { id: "hs-winddown_minutes", type: "number", min: 0, max: 30, required: true, placeholder: "Server default" });
   f.capital_rupees = h("input", { id: "hs-capital_rupees", type: "number", min: 100, placeholder: "Uncapped (uses available cash)" });
+  f.walletCash = null;
+  f.walletNote = h("span", { id: "hs-wallet-note", class: "hsd-note" }, "");
+  f.fundWalletBtn = h("button", {
+    type: "button",
+    id: "hs-fund-wallet-btn",
+    class: "ws-btn",
+    hidden: true,
+    onclick: async () => {
+      const cap = Number(f.capital_rupees.value);
+      if (!Number.isFinite(cap) || cap < 100) return;
+      f.fundWalletBtn.disabled = true;
+      f.msg.className = "hsd-msg";
+      f.msg.textContent = "Updating paper wallet balance…";
+      try {
+        const res = await post("paper/capital", { cash_rupees: cap });
+        f.walletCash = Number(res.cash);
+        const msg = `Paper wallet set to ${rupees(res.cash)} (PAPER ONLY).`;
+        f.msg.textContent = msg;
+        say(msg);
+        syncWalletNote();
+        await refresh(true);
+      } catch (err) {
+        f.msg.className = "hsd-msg bad";
+        f.msg.textContent = err.message;
+        say(err.message, true);
+      } finally {
+        f.fundWalletBtn.disabled = false;
+      }
+    },
+  }, "Fund paper wallet to match cap (PAPER ONLY)");
+  f.walletRow = h("div", { id: "hs-wallet-row", style: "display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:2px" },
+    f.walletNote, f.fundWalletBtn);
+  const syncWalletNote = () => {
+    const wc = f.walletCash;
+    const cap = f.capital_rupees.value === "" ? null : Number(f.capital_rupees.value);
+    if (wc == null || !Number.isFinite(wc)) {
+      f.walletNote.textContent = "";
+      f.fundWalletBtn.hidden = true;
+      return;
+    }
+    if (cap != null && Number.isFinite(cap) && cap > wc + 0.01) {
+      f.walletNote.textContent = `Paper wallet cash is ${rupees(wc)}. Capital cap only limits spend — it does not add wallet cash.`;
+      f.fundWalletBtn.textContent = `Fund paper wallet to ${rupees(cap)} (PAPER ONLY)`;
+      f.fundWalletBtn.hidden = false;
+    } else {
+      f.walletNote.textContent = `Paper wallet cash: ${rupees(wc)} (available for this session).`;
+      f.fundWalletBtn.hidden = true;
+    }
+  };
+  f.syncWalletNote = syncWalletNote;
+  f.capital_rupees.addEventListener("input", syncWalletNote);
   f.max_daily_loss_rupees = h("input", { id: "hs-max_daily_loss_rupees", type: "number", min: 1, max: 2500, required: true, placeholder: "Server default" });
   f.strategy = h("select", { id: "hs-strategy" }, h("option", { value: "verified-momentum" }, "Verified momentum"));
   f.strategyNote = h("p", { id: "hs-strategy-note", class: "hsd-note" }, "");
@@ -184,6 +235,7 @@ function buildSessionDrawer() {
         field("Strategy", f.strategy),
         field("At session end", f.end_policy)),
       f.manualSet,
+      f.walletRow,
       f.strategyNote,
       f.advanced,
       h("p", { class: "hsd-note" }, "Every session enforces existing backend authorization gates, capital/loss caps, and stops at verified market close. Real broker execution remains permanently locked."),
@@ -206,10 +258,14 @@ async function openSessionDrawer() {
   drawerFields.msg.textContent = "Loading session defaults…";
   if (!dlg.open) dlg.showModal();
   try {
-    const [viewRes, stratRes] = await Promise.allSettled([
+    const [viewRes, stratRes, dashRes] = await Promise.allSettled([
       fetch("/api/sessions", { cache: "no-store" }).then((r) => r.json()),
       fetch("/api/strategies", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)),
+      fetch("/api/dashboard", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)),
     ]);
+    if (dashRes.status === "fulfilled" && dashRes.value?.cash != null) {
+      drawerFields.walletCash = Number(dashRes.value.cash);
+    }
     if (stratRes.status === "fulfilled" && stratRes.value?.strategies) {
       const raw = stratRes.value.strategies;
       const list = Array.isArray(raw) ? raw : Object.entries(raw || {}).map(([horizon, s]) => ({ horizon, ...s }));
@@ -235,6 +291,7 @@ async function openSessionDrawer() {
       for (const k of MANUAL_PERMS) drawerFields[k].checked = d[k] === true;
       drawerFields.symbols.value = Array.isArray(d.symbols) ? d.symbols.join(", ") : "";
       syncDrawerMode();
+      drawerFields.syncWalletNote?.();
       drawerFields.msg.textContent = "";
     } else {
       drawerFields.msg.textContent = "Could not load server session defaults. Reload before starting a session.";
@@ -296,9 +353,25 @@ function paintMetrics() {
   const tasks = agentsBusy == null && jobs == null ? null : (agentsBusy ?? 0) + (jobs ?? 0);
   const adm = last.eng?.admission ?? ws?.admission;
   const pacing = last.lc?.pacing;
-  const paced = tasks === 0 && (adm?.reason_code === "WINDOW_PACED" || pacing?.state === "WINDOW_PACED");
-  const aiLabel = tasks == null ? "—" : tasks > 0 ? `ACTIVE (${int(tasks)})` : paced ? "PACED" : pretty(sess?.state ?? "IDLE");
-  const aiNote = paced ? (adm?.reason || pacing?.reason || "Budget paced for current window") : `${int(agentsBusy)} specialists · ${int(jobs)} runs · ${int(todays)} decisions today`;
+  const fp = last.lc?.free_providers ?? last.eng?.free_providers_summary;
+  const freeRem = fp?.total_remaining_quota ?? null;
+  const freeAvail = fp?.eligible_count ?? null;
+  const freeFailed = fp?.total_failed_today ?? 0;
+  const queuedTotal = (fp?.queued_learning_jobs ?? 0) + (fp?.queued_review_jobs ?? 0);
+  // Never show misleading "PACED" while verified free capacity remains available.
+  const trulyExhausted = freeRem != null && freeRem <= 0 && freeAvail === 0;
+  const paced = tasks === 0 && trulyExhausted;
+  const aiLabel = tasks == null ? "—"
+    : tasks > 0 ? `ACTIVE (${int(tasks)})`
+    : trulyExhausted ? "QUOTA_WAIT"
+    : paced ? "QUOTA_WAIT"
+    : freeAvail != null && freeAvail > 0 ? `READY (${freeAvail} free)`
+    : pretty(sess?.state ?? "IDLE");
+  const aiNote = trulyExhausted
+    ? (fp?.deferral_reason || adm?.reason || pacing?.reason || "All free providers exhausted")
+    : freeAvail != null
+      ? `${int(freeAvail)} free ready · ${int(freeRem)} calls left · ${int(freeFailed)} failed · ${int(queuedTotal)} queued`
+      : `${int(agentsBusy)} specialists · ${int(jobs)} runs · ${int(todays)} decisions today`;
   const closedMkt = /CLOSED|CLOSING_END|WEEKEND|HOLIDAY|OVERNIGHT|AFTER_HOURS/i.test(String(dash?.market_session || ""));
   const mktLabel = closedMkt && dash?.quote_source === "STALE"
     ? "CLOSED (Last close)"
@@ -540,14 +613,21 @@ function paintLearningBadge() {
     label = `Learning: Waiting for data (${labeled}/${needed})`;
     kind = "warn";
   } else if (st === "IDLE") {
-    label = "Learning: IDLE";
+    const cyc = Number(s.advisory_cycles_today || 0);
+    const val = Number((s.validated_lessons || 0) + (s.active_lessons || 0));
+    const aiC = Number(s.ai_calls_today || 0);
+    label = cyc > 0
+      ? `Learning: IDLE (${cyc} cycle${cyc === 1 ? "" : "s"} · ${aiC} AI · ${val} lessons)`
+      : "Learning: IDLE";
     kind = "pos";
   }
   const pending = Number(s.pending_approvals || 0);
   if (pending > 0) {
     label += ` · ${pending} pending approval(s)`;
   }
-  const titleBase = "Offline learning layer — zero authority over live trades; no profitability claimed";
+  const titleBase = s.state_reason
+    ? `${s.state_reason} — zero authority over live trades; no profitability claimed`
+    : "Offline learning layer — zero authority over live trades; no profitability claimed";
   ui.learningBadge.title = s.data_notice ? `${titleBase}. ${s.data_notice}` : titleBase;
   ui.learningBadge.replaceChildren(
     h("span", { class: `home-telemetry-pill ${kind}` }, label),
@@ -564,25 +644,26 @@ function paintAlertsBanner() {
   const drainState = last.lc?.drain?.state || last.eng?.drain_state;
   if (drainState === "DRAINING" || drainState === "DRAINED") msgs.push(`System ${drainState} — new reviews and entries stopped; protection remains active.`);
   else if (engState === "CAP_REACHED" || last.eng?.cap_reached) msgs.push("CAP_REACHED — daily review/AI-call budget reached.");
-  if (last.ready?.paid_budget_locked) msgs.push("BUDGET LOCKED — paid Gemini cap reached; falling back to free/deterministic.");
-  if (last.ready?.shared_key_warning) msgs.push("SHARED KEY WARNING — paid and free Gemini keys appear identical.");
   const us = last.ready?.unified_spend;
+  const freeOnlyGlobal = (us && us.free_only_enforced !== false && !us.paid_active) || Boolean(last.ready?.split_key_routing?.free_only_enforced);
+  const paidCapReached = !freeOnlyGlobal && Boolean(last.ready?.paid_cap_reached ?? last.ready?.paid_budget_locked);
+  if (paidCapReached) msgs.push("BUDGET LOCKED — paid Gemini cap reached; falling back to free/deterministic.");
+  if (last.ready?.shared_key_warning) msgs.push("SHARED KEY WARNING — paid and free Gemini keys appear identical.");
   if (ui.rcStatusStrip) {
     const parts = [];
     if (drainState === "DRAINING" || drainState === "DRAINED") parts.push(badge(drainState, "warn"));
-    if (last.ready?.paid_budget_locked) parts.push(badge("BUDGET LOCKED", "warn"));
+    if (paidCapReached) parts.push(badge("BUDGET LOCKED", "warn"));
     if (last.ready?.shared_key_warning) parts.push(badge("SHARED KEY WARNING", "neg"));
     if (us) {
-      const inr = Number(us.paid_monthly_inr || 0);
+      const inr = Number(us.historical_paid_monthly_inr ?? us.paid_monthly_inr ?? 0);
       const usd = Number(us.usd || 0);
-      const cap = Number(us.paid_monthly_cap_inr || 0);
-      const nearCap = Boolean(last.ready?.paid_budget_locked) || (cap > 0 && inr >= cap * 0.8);
-      const spendLabel = us.paid_active
-        ? (cap > 0
-            ? `Spend: $${usd.toFixed(2)} USD + ₹${inr.toFixed(2)} / ₹${cap.toFixed(0)} INR (Paid Main Brain)`
-            : `Spend: $${usd.toFixed(2)} USD + ₹${inr.toFixed(2)} INR (Paid Main Brain)`)
-        : `Spend: $${usd.toFixed(2)} USD (Free tier)`;
-      parts.push(h("span", { class: `home-telemetry-pill ${nearCap ? "warn" : "pos"}`, "data-testid": "home-unified-spend" }, spendLabel));
+      const freeOnly = us.free_only_enforced !== false && !us.paid_active;
+      const spendLabel = freeOnly
+        ? `FREE_ONLY enforced · Today: $0.00 / ₹0.00 (Historical paid: ₹${inr.toFixed(2)} INR)`
+        : (Number(us.paid_monthly_cap_inr || 0) > 0
+            ? `Spend: $${usd.toFixed(2)} USD + ₹${inr.toFixed(2)} / ₹${Number(us.paid_monthly_cap_inr).toFixed(0)} INR (Paid Main Brain)`
+            : `Spend: $${usd.toFixed(2)} USD + ₹${inr.toFixed(2)} INR (Paid Main Brain)`);
+      parts.push(h("span", { class: `home-telemetry-pill ${freeOnly ? "pos" : "warn"}`, "data-testid": "home-unified-spend" }, spendLabel));
     }
     ui.rcStatusStrip.replaceChildren(...parts);
     ui.rcStatusStrip.hidden = !parts.length;
@@ -796,17 +877,21 @@ async function paintResearchHealth() {
     }
     const sk = hy?.split_key_routing || r?.split_key_routing;
     if (sk) {
-      const mbLabel = sk.main_brain_tier === "paid_tier_1" ? "Paid Tier 1"
-        : sk.main_brain_tier === "free" ? "Free Tier" : "Deterministic";
+      const mbLabel = sk.free_only_enforced
+        ? "Free Only (Paid Blocked)"
+        : (sk.main_brain_tier === "paid_tier_1" ? "Paid Tier 1"
+            : sk.main_brain_tier === "free" ? "Free Tier" : "Deterministic");
       const spLabel = sk.specialists_tier === "free_tier" ? "Free Tier"
         : sk.specialists_tier === "paid_allowed" ? "Paid Allowed" : "Deterministic";
       const pills = [
         h("span", { class: "home-telemetry-pill info" }, `Main Brain: ${mbLabel}`),
         h("span", { class: "home-telemetry-pill pos" }, `Specialists: ${spLabel}`),
         h("span", { class: "home-telemetry-pill" },
-          `Paid spend: ₹${Number(sk.paid_daily_inr || 0).toFixed(2)}/₹${sk.paid_daily_cap_inr ?? 45} daily · ₹${Number(sk.paid_monthly_inr || 0).toFixed(2)}/₹${sk.paid_monthly_cap_inr ?? 800} monthly`),
+          sk.free_only_enforced
+            ? `Historical paid spend: ₹${Number(sk.historical_paid_daily_inr ?? sk.paid_daily_inr ?? 0).toFixed(2)} daily · ₹${Number(sk.historical_paid_monthly_inr ?? sk.paid_monthly_inr ?? 0).toFixed(2)} monthly (locked)`
+            : `Paid spend: ₹${Number(sk.paid_daily_inr || 0).toFixed(2)}/₹${sk.paid_daily_cap_inr ?? 45} daily · ₹${Number(sk.paid_monthly_inr || 0).toFixed(2)}/₹${sk.paid_monthly_cap_inr ?? 800} monthly`),
       ];
-      if (sk.paid_budget_locked) pills.push(h("span", { class: "home-telemetry-pill warn" }, "BUDGET LOCKED"));
+      if (sk.paid_budget_locked && !sk.free_only_enforced) pills.push(h("span", { class: "home-telemetry-pill warn" }, "BUDGET LOCKED"));
       if (sk.shared_key_warning) pills.push(h("span", { class: "home-telemetry-pill neg" }, "SHARED KEY WARNING"));
       if (hy?.nse_mcp) {
         const nm = hy.nse_mcp;

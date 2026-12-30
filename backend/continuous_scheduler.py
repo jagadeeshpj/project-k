@@ -40,8 +40,8 @@ class SchedulerSettings(BaseModel):
     lease_seconds: int = Field(120, ge=15, le=600)
     held_priority: int = Field(100, ge=50, le=1000)
     candidate_priority: int = Field(10, ge=1, le=49)
-    held_reserve_pct: int = Field(20, ge=0, le=60)
-    afternoon_reserve_pct: int = Field(25, ge=0, le=60)
+    held_reserve_pct: int = Field(0, ge=0, le=60)
+    afternoon_reserve_pct: int = Field(0, ge=0, le=60)
     two_wave_enabled: bool = False
     two_wave_full_sample_pct: int = Field(20, ge=0, le=100)
 
@@ -195,9 +195,71 @@ class PriorityReviewQueue:
             out["payload"] = json.loads(out["payload"] or "{}")
             return out
 
+    def heartbeat_lease(self, idempotency_key: str, owner: str, now: int | None = None) -> bool:
+        """Extend lease_until only if the item is currently LEASED by owner and not yet past expires_at."""
+        ts = int(time() if now is None else now)
+        lease_until = ts + int(self.settings.lease_seconds)
+        with self.store.connect() as conn:
+            ensure_schema(conn)
+            conn.execute("BEGIN IMMEDIATE")
+            cur = conn.execute(
+                """UPDATE scheduler_review_queue
+                   SET lease_until=?
+                   WHERE idempotency_key=? AND state='LEASED' AND lease_owner=? AND expires_at > ?""",
+                (lease_until, idempotency_key, owner, ts),
+            )
+            return bool(cur.rowcount and cur.rowcount > 0)
+
+    def recover_expired_leases(self, now: int | None = None) -> int:
+        """Return expired LEASED items still within trading_day & expires_at back to QUEUED with audit."""
+        ts = int(time() if now is None else now)
+        day = _day_str(ts)
+        with self.store.connect() as conn:
+            ensure_schema(conn)
+            conn.execute("BEGIN IMMEDIATE")
+            cur = conn.execute(
+                """UPDATE scheduler_review_queue
+                   SET state='QUEUED', lease_owner=NULL, lease_until=NULL
+                   WHERE state='LEASED' AND lease_until IS NOT NULL AND lease_until <= ?
+                     AND expires_at > ? AND trading_day >= ?""",
+                (ts, ts, day),
+            )
+            count = int(cur.rowcount or 0)
+            if count > 0:
+                self.store.audit(
+                    "scheduler_leases_recovered",
+                    {"count": count, "trading_day": day, "now": ts},
+                    conn,
+                )
+            return count
+
+    def graceful_shutdown(self, owner: str | None = None) -> int:
+        """Release active LEASED items back to QUEUED cleanly inside BEGIN IMMEDIATE with audit."""
+        with self.store.connect() as conn:
+            ensure_schema(conn)
+            conn.execute("BEGIN IMMEDIATE")
+            if owner:
+                cur = conn.execute(
+                    "UPDATE scheduler_review_queue SET state='QUEUED', lease_owner=NULL, lease_until=NULL WHERE state='LEASED' AND lease_owner=?",
+                    (owner,),
+                )
+            else:
+                cur = conn.execute(
+                    "UPDATE scheduler_review_queue SET state='QUEUED', lease_owner=NULL, lease_until=NULL WHERE state='LEASED'"
+                )
+            count = int(cur.rowcount or 0)
+            if count > 0:
+                self.store.audit(
+                    "scheduler_graceful_shutdown",
+                    {"released": count, "owner": owner},
+                    conn,
+                )
+            return count
+
     def complete(self, idempotency_key: str) -> None:
         with self.store.connect() as conn:
             ensure_schema(conn)
+            conn.execute("BEGIN IMMEDIATE")
             conn.execute(
                 "UPDATE scheduler_review_queue SET state='DONE', lease_owner=NULL, lease_until=NULL WHERE idempotency_key=?",
                 (idempotency_key,),
@@ -207,6 +269,7 @@ class PriorityReviewQueue:
         """Return LEASED items to QUEUED so a graceful restart resumes cleanly without duplicates."""
         with self.store.connect() as conn:
             ensure_schema(conn)
+            conn.execute("BEGIN IMMEDIATE")
             if owner:
                 cur = conn.execute(
                     "UPDATE scheduler_review_queue SET state='QUEUED', lease_owner=NULL, lease_until=NULL WHERE state='LEASED' AND lease_owner=?",

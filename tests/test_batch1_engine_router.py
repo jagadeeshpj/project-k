@@ -266,7 +266,7 @@ def test_qwen38_per_model_pacing_isolated_and_rpm_cap_enforced(tmp_path):
     from time import monotonic
 
     assert DEFAULT_MODEL_PACING[("groq", "qwen/qwen3.8-27b")] >= 2.0
-    assert DEFAULT_MODEL_RPM_CAPS[("groq", "qwen/qwen3.8-27b")] == 20
+    assert DEFAULT_MODEL_RPM_CAPS[("groq", "qwen/qwen3.8-27b")] == 12
     assert 20 <= _cooldown_seconds("rate_limit", 429, 1, provider="groq", model="qwen/qwen3.8-27b") <= 22
     assert _cooldown_seconds("rate_limit", 429, 6, provider="groq", model="qwen/qwen3.8-27b") <= 182
 

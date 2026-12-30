@@ -258,7 +258,9 @@ function navigate() {
   if (["recovery", "settings", "system"].includes(page) || page.startsWith("settings") || recVisible) {
     Promise.all([recoveryView(), memoryView()]).catch((error) => text("recovery-message", error.message));
   }
-  if (["usage", "ai-router"].includes(page)) usageView().catch((error) => text("usage-results", error.message));
+  if (["usage", "ai-router", "providers", "settings"].includes(page) || location.hash.startsWith("#settings")) {
+    usageView().catch((error) => text("usage-results", error.message));
+  }
 }
 
 async function refreshAIReadiness() {

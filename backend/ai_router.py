@@ -12,7 +12,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from backend.ai_providers import ENDPOINTS, ProviderError, config_for, load_rate_limits, local_inference
+from backend.ai_providers import ENDPOINTS, ProviderError, config_for, is_free_only_enforced, load_rate_limits, local_inference
 from backend.activity import SECRET, label, publish
 from backend.lifecycle import active_session, day_key, entry_cutoff, settings_of
 from backend.research_state import activity_key
@@ -100,8 +100,176 @@ def settings_for(store):
     return RouterSettings.model_validate_json(row[0]) if row else RouterSettings()
 
 
-def circuits(conn):
+def circuits(conn, *, prune_expired: bool = False, now: int | None = None):
+    if prune_expired:
+        ts = int(time() if now is None else now)
+        # Keep recently expired rows so ranked() can mark retry_ready=True and probe recovered models;
+        # prune only stale entries older than 24 hours.
+        try:
+            conn.execute("DELETE FROM ai_router_circuits WHERE blocked_until <= ?", (ts - 86400,))
+        except Exception:
+            pass
     return {(row["provider"], row["model"]): dict(row) for row in conn.execute("SELECT * FROM ai_router_circuits")}
+
+
+CONTEXT_CEILING_TOKENS = 128_000
+NEUTRAL_JSON_RELIABILITY = 0.75
+NEUTRAL_LATENCY_SCORE = 0.5
+NEUTRAL_HISTORICAL_ACCURACY = 0.5
+LATENCY_HALF_SCORE_MS = 3500.0
+
+COMPLEX_CAPABILITY_WEIGHTS = {
+    "json_reliability": 0.25,
+    "reasoning_quality": 0.25,
+    "historical_accuracy": 0.20,
+    "provider_health": 0.15,
+    "context_capacity": 0.10,
+    "latency_score": 0.05,
+}
+ROUTINE_CAPABILITY_WEIGHTS = {
+    "json_reliability": 0.20,
+    "latency_score": 0.25,
+    "provider_health": 0.20,
+    "reasoning_quality": 0.10,
+    "historical_accuracy": 0.15,
+    "context_capacity": 0.10,
+}
+
+
+def _clamp01(value: float) -> float:
+    return max(0.0, min(1.0, float(value)))
+
+
+def _load_attempt_stats(conn, day: str, now: int) -> dict[tuple[str, str], dict]:
+    rows = conn.execute(
+        """SELECT provider, model,
+                  SUM(CASE WHEN day=? THEN 1 ELSE 0 END) AS issued,
+                  COUNT(*) AS attempts,
+                  SUM(CASE WHEN status='FAILED' THEN 1 ELSE 0 END) AS failed,
+                  AVG(CASE WHEN status='VALID' THEN latency_ms END) AS latency,
+                  AVG(CASE WHEN status='VALID' THEN 1.0 WHEN status='INVALID_OUTPUT' THEN 0.0 END) AS reliability
+             FROM ai_router_attempts
+            WHERE created>=?
+            GROUP BY provider, model""",
+        (day, now - 7 * 86400),
+    ).fetchall()
+    return {(row["provider"], row["model"]): dict(row) for row in rows}
+
+
+def _load_historical_accuracy(conn) -> dict[tuple[str, str], tuple[float, int]]:
+    """Aggregate resolved prediction accuracy per (provider, model).
+
+    Gracefully returns an empty dict when learning_agent_predictions is missing or empty.
+    """
+    exists = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='learning_agent_predictions'"
+    ).fetchone()
+    if not exists:
+        return {}
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(learning_agent_predictions)")}
+    if {"provider", "model"} <= cols:
+        rows = conn.execute(
+            """SELECT id, provider, model, brier_score, risk_materialized
+                 FROM learning_agent_predictions
+                WHERE scored_at IS NOT NULL
+                  AND COALESCE(abstain, 0) = 0
+                  AND provider IS NOT NULL
+                  AND model IS NOT NULL"""
+        ).fetchall()
+    else:
+        has_rd = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='research_decisions'"
+        ).fetchone()
+        if not has_rd:
+            return {}
+        rows = conn.execute(
+            """SELECT DISTINCT p.id, a.provider, a.model, p.brier_score, p.risk_materialized
+                 FROM learning_agent_predictions p
+                 JOIN research_decisions rd ON rd.decision_id = p.decision_id
+                 JOIN ai_router_attempts a
+                   ON a.work = rd.candidate AND a.agent = p.agent AND a.status = 'VALID'
+                WHERE p.scored_at IS NOT NULL
+                  AND COALESCE(p.abstain, 0) = 0"""
+        ).fetchall()
+    buckets: dict[tuple[str, str], list[float]] = defaultdict(list)
+    for row in rows:
+        provider, model, brier, risk_mat = row[1], row[2], row[3], row[4]
+        if brier is not None:
+            score = 1.0 - _clamp01(float(brier))
+        elif risk_mat is not None:
+            score = 1.0 if risk_mat else 0.0
+        else:
+            continue
+        buckets[(str(provider), str(model))].append(score)
+    return {key: (sum(vals) / len(vals), len(vals)) for key, vals in buckets.items() if vals}
+
+
+def _compute_provider_health(
+    provider: str,
+    model: str,
+    states: dict,
+    rate_limits: dict,
+    stats_row: dict | None,
+    now: int,
+) -> float:
+    prov_state = states.get((provider, ""), {})
+    model_state = states.get((provider, model), {})
+    blocked_until = max(
+        int(prov_state.get("blocked_until") or 0),
+        int(model_state.get("blocked_until") or 0),
+    )
+    if blocked_until > now:
+        return 0.0
+    health = 1.0
+    circuit_failures = int(prov_state.get("failures") or 0) + int(model_state.get("failures") or 0)
+    if circuit_failures > 0:
+        health -= min(0.5, 0.1 * circuit_failures)
+    if stats_row is not None:
+        attempts = int(stats_row.get("attempts") or 0)
+        failed = int(stats_row.get("failed") or 0)
+        if attempts > 0 and failed > 0:
+            health = min(health, 1.0 - 0.4 * (failed / attempts))
+    rl = rate_limits.get((provider, model))
+    if rl:
+        remaining = rl.get("remaining_requests")
+        limit = rl.get("limit_requests")
+        reset_at = rl.get("reset_requests_at")
+        if (reset_at is None or reset_at > now) and remaining is not None:
+            if remaining <= 0:
+                return 0.0
+            if limit and limit > 0:
+                health = min(health, _clamp01(float(remaining) / float(limit)))
+    return round(_clamp01(health), 4)
+
+
+@dataclass(frozen=True)
+class ModelCapabilityProfile:
+    provider: str
+    model: str
+    json_reliability: float
+    reasoning_quality: float
+    latency_score: float
+    context_capacity: float
+    provider_health: float
+    historical_accuracy: float
+    composite_score: float
+    attempts: int = 0
+    labelled_predictions: int = 0
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "provider": self.provider,
+            "model": self.model,
+            "json_reliability": self.json_reliability,
+            "reasoning_quality": self.reasoning_quality,
+            "latency_score": self.latency_score,
+            "context_capacity": self.context_capacity,
+            "provider_health": self.provider_health,
+            "historical_accuracy": self.historical_accuracy,
+            "composite_score": self.composite_score,
+            "attempts": self.attempts,
+            "labelled_predictions": self.labelled_predictions,
+        }
 
 
 @dataclass(frozen=True)
@@ -112,12 +280,17 @@ class Route:
     latency: float | None
     ratio: float | None
     retry_ready: bool
+    capability: ModelCapabilityProfile | None = None
 
 
-DEFAULT_PROVIDER_CONCURRENCY = {"gemini": 2, "groq": 2, "openrouter": 2}
-DEFAULT_PROVIDER_PACING = {"gemini": 0.25, "groq": 0.3, "openrouter": 0.4}
-DEFAULT_MODEL_PACING: dict[tuple[str, str], float] = {("groq", "qwen/qwen3.8-27b"): 2.5}
-DEFAULT_MODEL_RPM_CAPS: dict[tuple[str, str], int] = {("groq", "qwen/qwen3.8-27b"): 20}
+DEFAULT_PROVIDER_CONCURRENCY = {"gemini": 2, "groq": 1, "openrouter": 2}
+DEFAULT_PROVIDER_PACING = {"gemini": 0.25, "groq": 1.5, "openrouter": 0.4}
+DEFAULT_MODEL_PACING: dict[tuple[str, str], float] = {("groq", "qwen/qwen3.8-27b"): 4.5}
+DEFAULT_MODEL_RPM_CAPS: dict[tuple[str, str], int] = {
+    ("groq", "qwen/qwen3.8-27b"): 12,
+    ("groq", "openai/gpt-oss-120b"): 15,
+    ("groq", "openai/gpt-oss-20b"): 15,
+}
 ROLE_MODEL_EXCLUSIONS: dict[str, set[tuple[str, str]]] = {
     "critical review": {("groq", "openai/gpt-oss-120b")},
 }
@@ -236,6 +409,107 @@ class AIRouter:
                 self.local_active -= 1
                 self.local_slot.notify_all()
 
+    def _effective_rate_limits(self, store, now: int) -> dict:
+        effective_rl = {**load_rate_limits(store, now)}
+        live_rl = getattr(self.providers, "rate_limits", {})
+        for key, snap in live_rl.items():
+            prev = effective_rl.get(key)
+            if prev is None or (snap.get("observed_at") or 0) >= (prev.get("observed_at") or 0):
+                effective_rl[key] = snap
+        return effective_rl
+
+    def _build_capability_profile(
+        self,
+        profile: ModelProfile,
+        *,
+        agent: str | None,
+        states: dict,
+        rate_limits: dict,
+        stats: dict,
+        hist_accuracy: dict[tuple[str, str], tuple[float, int]],
+        now: int,
+    ) -> ModelCapabilityProfile:
+        key = (profile.provider, profile.model)
+        row = stats.get(key)
+        row_dict = dict(row) if row is not None and not isinstance(row, dict) else row
+        attempts = int((row_dict or {}).get("attempts") or 0)
+        reliability = (row_dict or {}).get("reliability")
+        latency = (row_dict or {}).get("latency")
+        if latency is None and row_dict is not None:
+            latency = row_dict.get("latency_ms")
+
+        json_reliability = _clamp01(float(reliability)) if reliability is not None else NEUTRAL_JSON_RELIABILITY
+        context_capacity = _clamp01(profile.context_tokens / CONTEXT_CEILING_TOKENS)
+        reasoning_quality = _clamp01(
+            0.35
+            + (0.35 if profile.complex else 0.0)
+            + (0.15 if profile.json_mode else 0.0)
+            + (0.15 * context_capacity)
+        )
+        if latency is None:
+            latency_score = NEUTRAL_LATENCY_SCORE
+        else:
+            latency_score = _clamp01(1.0 / (1.0 + max(0.0, float(latency)) / LATENCY_HALF_SCORE_MS))
+        provider_health = _compute_provider_health(
+            profile.provider, profile.model, states, rate_limits, row_dict, now
+        )
+        hist_entry = hist_accuracy.get(key)
+        if hist_entry is not None:
+            historical_accuracy, labelled_predictions = _clamp01(hist_entry[0]), int(hist_entry[1])
+        else:
+            historical_accuracy, labelled_predictions = NEUTRAL_HISTORICAL_ACCURACY, 0
+
+        weights = COMPLEX_CAPABILITY_WEIGHTS if agent in COMPLEX else ROUTINE_CAPABILITY_WEIGHTS
+        composite = _clamp01(
+            weights["json_reliability"] * json_reliability
+            + weights["reasoning_quality"] * reasoning_quality
+            + weights["latency_score"] * latency_score
+            + weights["context_capacity"] * context_capacity
+            + weights["provider_health"] * provider_health
+            + weights["historical_accuracy"] * historical_accuracy
+        )
+        return ModelCapabilityProfile(
+            provider=profile.provider,
+            model=profile.model,
+            json_reliability=round(json_reliability, 4),
+            reasoning_quality=round(reasoning_quality, 4),
+            latency_score=round(latency_score, 4),
+            context_capacity=round(context_capacity, 4),
+            provider_health=round(provider_health, 4),
+            historical_accuracy=round(historical_accuracy, 4),
+            composite_score=round(composite, 4),
+            attempts=attempts,
+            labelled_predictions=labelled_predictions,
+        )
+
+    def capability_profile(
+        self,
+        store,
+        profile: ModelProfile,
+        *,
+        agent=None,
+        states=None,
+        rate_limits=None,
+        stats=None,
+        now=None,
+    ) -> ModelCapabilityProfile:
+        now_i = int(time() if now is None else now)
+        day = day_key(now_i)
+        with store.connect() as conn:
+            eff_states = circuits(conn) if states is None else states
+            eff_stats = _load_attempt_stats(conn, day, now_i) if stats is None else stats
+            hist_accuracy = _load_historical_accuracy(conn)
+        eff_rl = self._effective_rate_limits(store, now_i) if rate_limits is None else rate_limits
+        return self._build_capability_profile(
+            profile,
+            agent=agent,
+            states=eff_states,
+            rate_limits=eff_rl,
+            stats=eff_stats,
+            hist_accuracy=hist_accuracy,
+            now=now_i,
+        )
+
     def ranked(self, store, agent, inbound, *, session=None, policy=None, preferred=None, exclude=None, diagnostic=False, only=None,
                local_only=False, rejections=None, external_inbound=None, free_backup_only=False):
         config = settings_for(store)
@@ -245,11 +519,9 @@ class AIRouter:
         complex_task = agent in COMPLEX
         agent_norm = str(agent or "").strip().lower().replace("_", " ")
         with store.connect() as conn:
-            states = circuits(conn)
-            stats = {(row["provider"], row["model"]): row for row in conn.execute("""SELECT provider,model,
-                SUM(CASE WHEN day=? THEN 1 ELSE 0 END) AS issued, AVG(CASE WHEN status='VALID' THEN latency_ms END) AS latency,
-                AVG(CASE WHEN status='VALID' THEN 1.0 WHEN status='INVALID_OUTPUT' THEN 0.0 END) AS reliability
-                FROM ai_router_attempts WHERE created>=? GROUP BY provider,model""", (day, now - 7 * 86400))}
+            states = circuits(conn, prune_expired=True, now=now)
+            stats = _load_attempt_stats(conn, day, now)
+            hist_accuracy = _load_historical_accuracy(conn)
             rpm_counts = {(row["provider"], row["model"]): row["cnt"] for row in conn.execute(
                 "SELECT provider,model,COUNT(*) AS cnt FROM ai_router_attempts WHERE created>=? GROUP BY provider,model",
                 (now - 60,),
@@ -257,13 +529,7 @@ class AIRouter:
         preferred = config.preferences.get(agent) or preferred
         routes = []
         provider_configs = {name: config_for(store, name) for name in PRIORITY}
-        persisted_rl = load_rate_limits(store, now)
-        live_rl = getattr(self.providers, "rate_limits", {})
-        effective_rl = {**persisted_rl}
-        for key, snap in live_rl.items():
-            prev = effective_rl.get(key)
-            if prev is None or (snap.get("observed_at") or 0) >= (prev.get("observed_at") or 0):
-                effective_rl[key] = snap
+        effective_rl = self._effective_rate_limits(store, now)
         for profile in config.profiles:
             provider, model = profile.provider, profile.model
             identifier = provider + "/" + model
@@ -291,6 +557,8 @@ class AIRouter:
                 problem = "only a loopback compatible endpoint can use a local free profile"
             elif local and (profile.input_rate or profile.output_rate):
                 problem = "a loopback inference endpoint requires zero token rates"
+            elif not local and (profile.tier == "paid" or provider == "gemini_paid" or profile.input_rate > 0 or profile.output_rate > 0) and is_free_only_enforced(store):
+                problem = "FREE_ONLY enforced: paid profiles are blocked"
             elif not local and profile.tier != "free" and not (profile.tier == "paid" and config.mode != "free"
                     and config.paid_authorized and effective and min(effective.ai_paid_usd, effective.ai_daily_usd,
                                                                    effective.ai_monthly_usd) > 0 and not diagnostic):
@@ -335,14 +603,24 @@ class AIRouter:
                 if rejections is not None:
                     rejections.append((identifier, "configured token budget exceeded"))
                 continue
-            routes.append(Route(profile, current, issued, latency, ratio, state > 0))
+            capability = self._build_capability_profile(
+                profile,
+                agent=agent,
+                states=states,
+                rate_limits=effective_rl,
+                stats=stats,
+                hist_accuracy=hist_accuracy,
+                now=now,
+            )
+            routes.append(Route(profile, current, issued, latency, ratio, state > 0, capability))
 
         def rank(route):
             profile = route.profile
             identifier = profile.provider + "/" + profile.model
             latency = route.latency or 3500
             ratio = route.ratio if route.ratio is not None else .75
-            quality = (-ratio, not profile.json_mode, -profile.context_tokens)
+            cap_score = route.capability.composite_score if route.capability is not None else 0.0
+            quality = (-round(cap_score, 6), -ratio, not profile.json_mode, -profile.context_tokens)
             tier = profile.tier == "paid"
             if config.mode == "quality":
                 return (identifier != preferred, *quality, latency, tier, config.priority.index(profile.provider), profile.model)
@@ -350,7 +628,7 @@ class AIRouter:
             fast_local = not complex_task and profile.provider == "ollama" and route.latency is not None and latency < 1500 and ratio >= .9
             ordering = -1 if fast_local else config.priority.index(profile.provider)
             busy = self._active_by_provider.get(profile.provider, 0) if (config.automatic and not preferred) else 0
-            per_model = quality if complex_task else (profile.complex, latency, -ratio, not profile.json_mode)
+            per_model = quality if complex_task else (profile.complex, -round(cap_score, 6), latency, -ratio, not profile.json_mode)
             return (tier, identifier != preferred, busy, ordering, not route.retry_ready, *per_model,
                     route.issued / profile.daily_requests, profile.model)
 
@@ -603,13 +881,59 @@ class AIRouter:
         raise ProviderError(problem)
 
     def status(self, store):
-        day = day_key()
+        now = int(time())
+        day = day_key(now)
         config = settings_for(store)
         with store.connect() as conn:
             history = [dict(row) for row in conn.execute("SELECT * FROM ai_router_attempts ORDER BY id DESC LIMIT 50")]
-            cooldown = list(circuits(conn).values())
+            states = circuits(conn)
+            cooldown = list(states.values())
             usage = [dict(row) for row in conn.execute("""SELECT provider,model,COUNT(*) AS requests,
                 AVG(latency_ms) AS latency_ms FROM ai_router_attempts WHERE day=? GROUP BY provider,model""", (day,))]
+            stats = _load_attempt_stats(conn, day, now)
+            hist_accuracy = _load_historical_accuracy(conn)
+        effective_rl = self._effective_rate_limits(store, now)
+        cap_profiles = [
+            self._build_capability_profile(
+                profile,
+                agent=None,
+                states=states,
+                rate_limits=effective_rl,
+                stats=stats,
+                hist_accuracy=hist_accuracy,
+                now=now,
+            )
+            for profile in config.profiles
+        ]
+        capabilities = [cap.to_dict() for cap in cap_profiles]
+        by_provider_caps: dict[str, list[ModelCapabilityProfile]] = defaultdict(list)
+        for cap in cap_profiles:
+            by_provider_caps[cap.provider].append(cap)
+        provider_names = sorted(set(ENDPOINTS) | {p.provider for p in config.profiles} | {p for p, _ in states})
+        provider_health_summary = {}
+        for name in provider_names:
+            prov_circuits = [row for (prov, _), row in states.items() if prov == name]
+            active_cooldowns = sum(1 for row in prov_circuits if int(row.get("blocked_until") or 0) > now)
+            expired_cooldowns = sum(1 for row in prov_circuits if 0 < int(row.get("blocked_until") or 0) <= now)
+            failures = sum(int(row.get("failures") or 0) for row in prov_circuits)
+            max_blocked_until = max((int(row.get("blocked_until") or 0) for row in prov_circuits), default=0)
+            provider_cooldown_active = int(states.get((name, ""), {}).get("blocked_until") or 0) > now
+            model_caps = by_provider_caps.get(name, [])
+            if model_caps:
+                health_score = round(sum(c.provider_health for c in model_caps) / len(model_caps), 4)
+            elif active_cooldowns > 0:
+                health_score = 0.0
+            else:
+                health_score = round(max(0.5, 1.0 - 0.1 * failures), 4)
+            provider_health_summary[name] = {
+                "active_cooldowns": active_cooldowns,
+                "expired_cooldowns": expired_cooldowns,
+                "failures": failures,
+                "max_blocked_until": max_blocked_until,
+                "in_cooldown": active_cooldowns > 0,
+                "provider_cooldown_active": provider_cooldown_active,
+                "health_score": health_score,
+            }
         readiness = []
         if not config.profiles:
             readiness.append("No model profiles are registered. Discover models, then save an eligible profile.")
@@ -621,4 +945,6 @@ class AIRouter:
                 "health": dict(self.providers.health),
                 "assignments": {k: v for k, v in self.assignments.items() if isinstance(k, str)},
                 "rate_limits": {f"{p}/{m}": v for (p, m), v in getattr(self.providers, "rate_limits", {}).items()},
-                "providers": {name: self.providers.usage(store, name) for name in ENDPOINTS}}
+                "providers": {name: self.providers.usage(store, name) for name in ENDPOINTS},
+                "capabilities": capabilities,
+                "provider_health_summary": provider_health_summary}

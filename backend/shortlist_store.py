@@ -1,6 +1,7 @@
 """Persistence for the shortlist pipeline: gaps, cycles, published rows, snapshots, heartbeat."""
 import json
 import os
+import sqlite3
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
@@ -102,6 +103,24 @@ def last_cycle_stats(conn, window: str | None = None) -> dict:
         sql, args = sql + " WHERE window=?", (window,)
     row = conn.execute(sql + " ORDER BY started DESC, rowid DESC LIMIT 1", args).fetchone()
     return json.loads(row[0] or "{}") if row else {}
+
+
+def latest_horizon_coverage(conn) -> dict:
+    """Return the most recent shortlist_cycles.stats['horizon_coverage'], or {} safely if none."""
+    try:
+        row = conn.execute("SELECT stats FROM shortlist_cycles ORDER BY started DESC, rowid DESC LIMIT 1").fetchone()
+    except sqlite3.OperationalError:
+        return {}
+    if not row:
+        return {}
+    try:
+        stats = json.loads(row[0] or "{}")
+    except (TypeError, ValueError):
+        return {}
+    if not isinstance(stats, dict):
+        return {}
+    cov = stats.get("horizon_coverage")
+    return cov if isinstance(cov, dict) else {}
 
 
 def _revision(conn) -> int:

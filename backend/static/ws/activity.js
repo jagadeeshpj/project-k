@@ -158,8 +158,12 @@ async function fetchForFilter() {
     const items = [];
     for (const t of pRes.data?.today_trades || []) items.push({ id: `t-${t.id || Math.random()}`, ts: t.executed_at || Date.now() / 1000, symbol: t.symbol, title: `FILL ${t.side} ${t.quantity}`, status: "SIMULATED FILL", subtitle: `₹${fmtNum(t.price)} · Fees ${fmtMoney(paise(t.fee_paise))}`, severity: 1, raw: t });
     for (const o of pRes.data?.pending_orders || []) items.push({ id: `p-${o.id}`, ts: o.created_at || Date.now() / 1000, symbol: o.symbol, title: `PENDING ${o.side} ${o.quantity}`, status: o.state, subtitle: o.order_type, severity: 2, raw: o });
-    for (const o of pRes.data?.rejected_orders || []) items.push({ id: `r-${o.id}`, ts: o.created_at || Date.now() / 1000, symbol: o.symbol, title: `REJECTED ${o.side} ${o.quantity}`, status: "REJECTED", subtitle: o.reason, severity: 3, raw: o });
-    for (const x of (jRes.data || []).slice(-30)) items.push({ id: `j-${x.record_id || Math.random()}`, ts: Date.parse(x.date) / 1000 || 0, symbol: x.symbol, title: `${x.record_type} ${x.side}`, status: x.outcome || "RECORD", subtitle: x.net_pnl_paise != null ? `Net ${fmtMoney(paise(x.net_pnl_paise))}` : (x.trade_reason || ""), severity: 1, raw: x });
+    for (const o of pRes.data?.rejected_orders || []) items.push({ id: `r-${o.id}`, ts: o.at || o.created_at || 0, symbol: o.symbol, title: `REJECTED ${o.side} ${o.quantity}`, status: "REJECTED", subtitle: o.reason, severity: 3, raw: o });
+    for (const x of (jRes.data || []).slice(-30)) {
+      const istIso = x.date && x.time_ist ? `${x.date}T${String(x.time_ist).trim()}+05:30` : null;
+      const parsedTs = istIso ? Date.parse(istIso) : Date.parse(x.date);
+      items.push({ id: `j-${x.record_id || Math.random()}`, ts: Number.isFinite(parsedTs) ? parsedTs / 1000 : 0, symbol: x.symbol, title: `${x.record_type} ${x.side}`, status: x.outcome || "RECORD", subtitle: x.net_pnl_paise != null ? `Net ${fmtMoney(paise(x.net_pnl_paise))}` : (x.trade_reason || ""), severity: 1, raw: x });
+    }
     return { items };
   }
   if (S.filter === "sessions") {

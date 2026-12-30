@@ -105,50 +105,306 @@ window.addEventListener("nexus:view", load);
 window.addEventListener("hashchange", load);
 load();
 
-// Autonomous paper strategies (user decision 1). Backend validates and enforces everything; this only edits the book.
+// Main Brain dynamic strategy controller. Recommends dynamic risk budgets & configs; never silently authorizes strategies.
+const mbHost = h("section", { class: "strat-sources main-brain-book", "aria-labelledby": "main-brain-h" });
+const tradingRiskSec = document.querySelector('section[data-views="risk"]') || document.querySelector('section[data-views="settings"]');
+tradingRiskSec?.append(mbHost);
+
+const fmtRs = (v) => (v == null || Number.isNaN(Number(v)) ? "--" : `₹${Number(v).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`);
+const fmtTs = (ts) => (ts ? new Date(Number(ts) * 1000).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }) : "never");
+
+async function loadMainBrain() {
+  if (location.hash.split("/")[0] !== "#settings") return;
+  const head = h("h3", { id: "main-brain-h" }, "Main Brain Dynamic Strategy Controller");
+  let st;
+  try {
+    const res = await fetch("/api/main-brain/state", { cache: "no-store" });
+    if (!res.ok) throw new Error(detail(await res.json().catch(() => null)));
+    st = await res.json();
+  } catch (e) { mbHost.replaceChildren(head, stateMsg("error", `Main Brain unavailable: ${e.message}`)); return; }
+
+  const msg = h("span", { class: "strat-msg", role: "status" });
+  const isManaged = st.control?.mode === "main_brain_managed";
+  const budget = st.shared_risk_budget || {};
+  const cal = st.confidence_calibration || {};
+  const corr = st.correlation_report || {};
+  const bCalc = st.budget_calculations || {};
+  const cBreak = st.calculation_breakdown || {};
+  const inp = st.inputs_summary || {};
+  const pending = st.pending_approval;
+  const displayNames = st.display_names || STRAT_DISPLAY;
+
+  const act = async (url, opts, label) => {
+    msg.textContent = `${label}...`;
+    try {
+      const res = await fetch(url, { cache: "no-store", ...opts });
+      if (!res.ok) throw new Error(detail(await res.json().catch(() => null)));
+      await Promise.all([loadMainBrain(), loadStrategies()]);
+    } catch (e) { msg.textContent = e.message; }
+  };
+
+  const calBadgeTone = cal.calibration_status === "DEGRADED_NEGATIVE_EDGE" || cal.calibration_status === "STALE_EVIDENCE" ? "neg" : (cal.calibration_status === "INSUFFICIENT_SAMPLE" ? "warn" : "pos");
+  const controlsRow = h("div", { class: "strat-row" },
+    h("div", { class: "strat-head" },
+      badge(isManaged ? "MAIN BRAIN MANAGED" : "MANUAL OVERRIDE", isManaged ? "pos" : "warn"),
+      badge(`Calibrated Confidence ${Math.round((st.confidence || 0) * 100)}% (${cal.calibration_status || "PRIOR"}, n=${cal.sample_size ?? 0})`, calBadgeTone),
+      h("span", { class: "news-meta" }, `Last updated: ${fmtTs(st.last_updated)} IST`),
+      h("button", { type: "button", class: "mb-refresh", onclick: () => act("/api/main-brain/recommend", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }, "Refreshing") }, "Refresh Recommendation"),
+      isManaged
+        ? h("button", { type: "button", class: "mb-override", onclick: () => act("/api/main-brain/mode", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode: "manual_override", reason: "ui_manual_override" }) }, "Switching to manual") }, "Manual Override")
+        : h("button", { type: "button", class: "mb-restore", onclick: () => act("/api/main-brain/restore", { method: "POST" }, "Restoring Main Brain") }, "Restore to Main Brain"),
+      msg));
+
+  const budgetRow = h("div", { class: "strat-row mb-budget" },
+    h("div", { class: "strat-line" },
+      h("span", { class: "mb-kpi" }, `Shared Risk Budget: ${fmtRs(budget.portfolio_risk_rupees)} (${budget.portfolio_risk_pct ?? 0}%)`),
+      h("span", { class: "mb-kpi" }, `Allocated Risk (Open): ${fmtRs(budget.allocated_risk_rupees)}`),
+      h("span", { class: "mb-kpi" }, `Pending Order Risk: ${fmtRs(budget.pending_order_risk_rupees)}`),
+      h("span", { class: "mb-kpi" }, `Remaining Risk: ${fmtRs(budget.remaining_risk_rupees)}`),
+      h("span", { class: "mb-kpi" }, `Risk After Proposed: ${fmtRs(budget.risk_after_proposed_entries_rupees)}`),
+      h("span", { class: "mb-kpi" }, `Equity: ${fmtRs(budget.equity_rupees)}`),
+      h("span", { class: "mb-kpi" }, `Available Cash: ${fmtRs(budget.available_cash_rupees)}`),
+      h("span", { class: "mb-kpi" }, `Daily Loss Headroom: ${fmtRs(budget.daily_loss_headroom_rupees)}`),
+      h("span", { class: "mb-kpi" }, `Stop-Gap Buffer: +${budget.stop_gap_buffer_pct ?? 15}%`),
+      h("span", { class: "mb-kpi" }, `Regime: ${inp.market_regime || "NORMAL"}`),
+      h("span", { class: "mb-kpi" }, `ATR: ${inp.atr_pct ?? "--"}% · Spread: ${inp.spread_bps ?? "--"} bps`)),
+    h("p", { class: "strat-note" }, "Per-strategy max risk figures are ceilings within the shared risk budget — NOT additive capital allocations. Confidence is calibrated strictly from historical recommendation accuracy, never self-reported LLM confidence."),
+    h("p", { class: "strat-note" }, st.explanation || ""),
+    (st.safety_clamps && st.safety_clamps.length)
+      ? h("div", { class: "news-meta mb-clamps" }, `Safety clamps: ${st.safety_clamps.join(" | ")}`)
+      : null);
+
+  const overlapBanner = (corr.warnings && corr.warnings.length)
+    ? h("div", { class: "strat-row mb-overlap", role: "alert" },
+      h("div", { class: "strat-head" },
+        badge("CORRELATED EXPOSURE WARNING", "warn"),
+        h("span", { class: "news-meta" }, `Cluster risk penalty: +${fmtRs(corr.correlated_risk_penalty_rupees)}`)),
+      h("ul", { class: "mb-diff-list" }, corr.warnings.map((w) => h("li", {}, w))))
+    : null;
+
+  const pendingBlock = pending ? h("div", { class: "strat-row mb-pending", role: "region", "aria-label": "Pending Main Brain Approval" },
+    h("div", { class: "strat-head" },
+      badge("PENDING APPROVAL", "warn"),
+      h("code", {}, pending.proposal_id),
+      h("span", { class: "news-meta" }, `Calibrated Confidence ${Math.round((pending.confidence || 0) * 100)}%`)),
+    h("p", { class: "strat-note" }, pending.explanation || ""),
+    (pending.auth_changes && pending.auth_changes.length)
+      ? h("ul", { class: "mb-diff-list" }, pending.auth_changes.map((ch) =>
+        h("li", {}, `${ch.display_name || ch.horizon}: ${ch.from ? "AUTHORIZED" : "OFF"} → ${ch.to ? "AUTHORIZED" : "OFF"} — ${ch.reason}`)))
+      : null,
+    h("div", { class: "strat-line" },
+      h("button", { type: "button", class: "mb-approve", onclick: () => act(`/api/main-brain/proposals/${encodeURIComponent(pending.proposal_id)}/approve`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ reason: "ui_approved" }) }, "Approving") }, "Approve Proposal"),
+      h("button", { type: "button", class: "mb-reject", onclick: () => act(`/api/main-brain/proposals/${encodeURIComponent(pending.proposal_id)}/reject`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ reason: "ui_rejected" }) }, "Rejecting") }, "Reject"))) : null;
+
+  const curMap = (st.current_config && st.current_config.strategies) || {};
+  const recMap = (st.recommended_config && st.recommended_config.strategies) || {};
+  const expMap = st.strategy_explanations || {};
+  const curEffPct = st.current_effective_risk_pct || {};
+
+  const execRows = Object.keys(recMap).filter((hz) => hz !== "multibagger").map((hz) => {
+    const c = curMap[hz] || {};
+    const r = recMap[hz] || {};
+    const cState = c.authorized ? "AUTHORIZED" : "OFF";
+    const rState = r.authorized ? "AUTHORIZED" : "OFF";
+    const shownCurPct = curEffPct[hz] ?? c.risk_per_trade_pct ?? "--";
+    return h("tr", {},
+      h("td", {}, h("strong", {}, displayNames[hz] || hz)),
+      h("td", {}, badge(cState, c.authorized ? "pos" : "warn")),
+      h("td", {}, badge(rState, r.authorized ? "pos" : "warn")),
+      h("td", { class: "perf-num" }, `₹${c.max_trade_risk_rupees ?? "--"} / ${shownCurPct}%`),
+      h("td", { class: "perf-num" }, `₹${r.max_trade_risk_rupees ?? "--"} / ${r.risk_per_trade_pct ?? "--"}%`),
+      h("td", { class: "perf-num" }, `${r.max_positions ?? "--"}`),
+      h("td", { class: "perf-num" }, `${r.min_score ?? "--"} / ${r.min_reward_risk ?? "--"}`),
+      h("td", {}, `${r.stop_policy || "--"} / ${r.exit_policy || "--"}`),
+      h("td", {}, `${r.min_hold_days ?? 0}-${r.max_hold_days ?? 0}d · ${r.eval_interval_seconds ?? "--"}s`),
+      h("td", { class: "news-meta" }, expMap[hz] || ""));
+  });
+
+  const table = h("div", { class: "perf-scroll" },
+    h("table", { class: "perf-table" },
+      h("caption", {}, "Executable Strategies — Per-strategy max risk figures are ceilings inside the shared portfolio risk budget (NOT additive)."),
+      h("thead", {}, h("tr", {},
+        h("th", {}, "Strategy"), h("th", {}, "Current"), h("th", {}, "Recommended"),
+        h("th", {}, "Cur Ceiling"), h("th", {}, "Rec Ceiling"), h("th", {}, "Max Pos"),
+        h("th", {}, "Score / R:R"), h("th", {}, "Stop / Exit"), h("th", {}, "Hold / Eval"), h("th", {}, "Evidence & Explanation"))),
+      h("tbody", {}, ...execRows)));
+
+  const researchCard = h("div", { class: "strat-row mb-research", role: "region", "aria-label": "Research-Only Ideas" },
+    h("div", { class: "strat-head" },
+      h("strong", {}, displayNames.multibagger || "Multibagger Research"),
+      badge("RESEARCH ONLY · ₹0 ORDER RISK", "warn"),
+      h("span", { class: "news-meta" }, "Strictly isolated from executable trading risk — never enters the order path.")),
+    h("p", { class: "strat-note" }, expMap.multibagger || "Research-only by policy: ₹0 order risk; never enters the order path."));
+
+  const calcRows = Object.entries(cBreak).map(([hz, d]) =>
+    h("tr", {},
+      h("td", {}, h("strong", {}, displayNames[hz] || hz)),
+      h("td", { class: "perf-num" }, d.research_only ? "0%" : `${d.base_risk_pct ?? "--"}%`),
+      h("td", { class: "perf-num" }, d.research_only ? "-" : `x${d.combined_mult ?? "--"}`),
+      h("td", { class: "perf-num" }, d.research_only ? "-" : `n=${d.oos_sample_size ?? 0} / E=${d.oos_expectancy ?? "n/a"}`),
+      h("td", { class: "perf-num" }, `₹${d.final_max_trade_risk_rupees ?? 0}`),
+      h("td", { class: "news-meta" }, d.formula || "")));
+
+  const evidencePanel = h("details", { class: "strategy-history mb-evidence" },
+    h("summary", {}, "Evidence & Risk Calculations"),
+    h("p", { class: "strat-note" }, `Portfolio budget: ${bCalc.formula || "n/a"}`),
+    h("p", { class: "strat-note" }, `Confidence calibration: ${cal.formula_summary || "n/a"} (LLM self-report used: ${cal.llm_self_report_used ? "YES" : "NO"})`),
+    h("div", { class: "perf-scroll" },
+      h("table", { class: "perf-table" },
+        h("thead", {}, h("tr", {},
+          h("th", {}, "Strategy"), h("th", {}, "Base %"), h("th", {}, "Mult"),
+          h("th", {}, "OOS Evidence"), h("th", {}, "Final Ceiling"), h("th", {}, "Formula"))),
+        h("tbody", {}, ...calcRows))));
+
+  mbHost.replaceChildren(...[head, controlsRow, budgetRow, overlapBanner, pendingBlock, table, researchCard, evidencePanel].filter(Boolean));
+}
+window.addEventListener("nexus:view", loadMainBrain);
+window.addEventListener("hashchange", loadMainBrain);
+loadMainBrain();
+
+// Autonomous paper strategies (multi-strategy engine + dynamic sizing). Backend validates and enforces everything; this only edits the book.
 const stratHost = h("section", { class: "strat-sources strategy-book", "aria-labelledby": "strategy-book-h" });
-document.querySelector('section[data-views="settings"]')?.append(stratHost);
-const STRAT_FIELDS = [["capital_rupees", "Capital ₹"], ["max_positions", "Max positions"], ["max_trade_risk_rupees", "Risk/trade ₹"],
-  ["min_hold_days", "Min hold days"], ["max_hold_days", "Max hold days"], ["min_score", "Min score"],
-  ["min_reward_risk", "Min reward:risk"], ["stop_pct", "Stop %"], ["target_pct", "Target %"]];
+tradingRiskSec?.append(stratHost);
+const STRAT_DISPLAY = {
+  intraday: "Intraday",
+  swing: "Swing",
+  short_term: "Positional",
+  long_term: "Long-term",
+  multibagger: "Multibagger Research",
+};
+const STRAT_NUM_FIELDS = [
+  ["risk_per_trade_pct", "Risk/trade %", "0.05", 0.05, 5],
+  ["max_trade_risk_rupees", "Max risk/trade ₹", "1", 1, 250],
+  ["max_position_exposure_pct", "Max position %", "0.5", 0.5, 100],
+  ["max_portfolio_exposure_pct", "Max portfolio %", "0.5", 0.5, 100],
+  ["capital_rupees", "Optional cap ₹", "any", 0, null],
+  ["max_positions", "Max positions", "1", 0, 10],
+  ["min_confidence", "Min confidence", "0.01", 0, 1],
+  ["min_score", "Min score", "1", 0, 100],
+  ["min_reward_risk", "Min R:R", "0.1", 1.5, 10],
+  ["stop_pct", "Stop %", "0.1", 0.1, 50],
+  ["target_pct", "Target %", "0.1", 0.1, 500],
+  ["min_hold_days", "Min hold days", "1", 0, 3650],
+  ["max_hold_days", "Max hold days", "1", 0, 3650],
+  ["max_quote_age_seconds", "Max quote age (s)", "1", 1, 86400],
+  ["max_fundamental_age_days", "Max fund age (d)", "1", 1, 730],
+  ["eval_interval_seconds", "Eval interval (s)", "1", 15, 604800],
+];
+const STOP_POLICY_OPTS = ["fixed_pct", "atr", "structure", "trailing", "thesis"];
+const EXIT_POLICY_OPTS = ["same_day_square_off", "trailing_stop", "multi_week_thesis", "thesis_based", "research_only"];
 
 async function loadStrategies() {
   if (location.hash.split("/")[0] !== "#settings") return;
   const head = h("h3", { id: "strategy-book-h" }, "Autonomous paper strategies");
   let book;
+  let presetsPayload = { display_names: STRAT_DISPLAY, presets: {} };
+  let historyItems = [];
   try {
-    const res = await fetch("/api/strategies", { cache: "no-store" });
+    const [res, pRes, hRes] = await Promise.all([
+      fetch("/api/strategies", { cache: "no-store" }),
+      fetch("/api/strategies/presets", { cache: "no-store" }).catch(() => null),
+      fetch("/api/strategies/history?limit=10", { cache: "no-store" }).catch(() => null),
+    ]);
     if (!res.ok) throw new Error(detail(await res.json().catch(() => null)));
     book = await res.json();
+    if (pRes && pRes.ok) presetsPayload = await pRes.json();
+    if (hRes && hRes.ok) historyItems = (await hRes.json()).history || [];
   } catch (e) { stratHost.replaceChildren(head, stateMsg("error", `Strategies unavailable: ${e.message}`)); return; }
+  const displayNames = presetsPayload.display_names || STRAT_DISPLAY;
   const msg = h("span", { class: "strat-msg", role: "status" });
-  const rows = Object.entries(book.strategies).map(([name, s]) => h("div", { class: "strat-row", dataset: { strategy: name } },
-    h("div", { class: "strat-head" }, h("strong", {}, name.replace("_", " ")),
-      h("label", {}, h("input", { type: "checkbox", name: "authorized", checked: s.authorized }), " Authorized"),
-      badge(s.authorized ? "AUTHORIZED" : "OFF", s.authorized ? "pos" : "warn")),
-    // collapsed by default: 45 limit inputs would otherwise sit between the keyboard user and the navigation
-    h("details", { class: "strategy-limits" }, h("summary", {}, "Limits"),
-      h("div", { class: "strat-line" }, STRAT_FIELDS.map(([key, label]) =>
-        h("label", { class: "strategy-field" }, label, " ",
-          h("input", {
-            type: "number",
-            name: key,
-            value: s[key] == null ? "" : s[key],
-            step: "any",
-            min: 0,
-            placeholder: key === "capital_rupees" ? "Uncapped (uses available cash)" : undefined,
-            "aria-label": `${name} ${label}`,
-          })))))));
+
+  const statusBadge = (s) => {
+    if (s.research_only) return badge("RESEARCH ONLY", "warn");
+    return badge(s.authorized ? "AUTHORIZED" : "OFF", s.authorized ? "pos" : "warn");
+  };
+
+  const makeSelect = (name, val, options, aria) => h("select", { name, "aria-label": aria },
+    options.map((opt) => h("option", { value: opt, selected: val === opt }, opt.replace(/_/g, " "))));
+
+  const rows = Object.entries(book.strategies).map(([name, s]) => {
+    const labelName = displayNames[name] || name.replace(/_/g, " ");
+    return h("div", { class: "strat-row", dataset: { strategy: name } },
+      h("div", { class: "strat-head" },
+        h("strong", {}, labelName),
+        h("label", {}, h("input", { type: "checkbox", name: "authorized", checked: !!s.authorized }), " Enabled"),
+        h("label", { class: "strategy-field" }, h("input", { type: "checkbox", name: "research_only", checked: !!s.research_only }), " Research only"),
+        statusBadge(s)),
+      h("details", { class: "strategy-limits" }, h("summary", {}, "Limits & Policy"),
+        h("div", { class: "strat-line" },
+          STRAT_NUM_FIELDS.map(([key, label, step, min, max]) =>
+            h("label", { class: "strategy-field" }, label, " ",
+              h("input", {
+                type: "number",
+                name: key,
+                value: s[key] == null ? "" : s[key],
+                step,
+                min,
+                ...(max != null ? { max } : {}),
+                placeholder: key === "capital_rupees" ? "Dynamic" : undefined,
+                "aria-label": `${labelName} ${label}`,
+              }))),
+          h("label", { class: "strategy-field" }, "Entry cutoff (IST) ",
+            h("input", {
+              type: "text",
+              name: "entry_cutoff_hhmm",
+              value: s.entry_cutoff_hhmm || "",
+              placeholder: "HH:MM",
+              "aria-label": `${labelName} Entry cutoff`,
+            })),
+          h("label", { class: "strategy-field" }, "Stop policy ",
+            makeSelect("stop_policy", s.stop_policy || "fixed_pct", STOP_POLICY_OPTS, `${labelName} Stop policy`)),
+          h("label", { class: "strategy-field" }, "Exit policy ",
+            makeSelect("exit_policy", s.exit_policy || "same_day_square_off", EXIT_POLICY_OPTS, `${labelName} Exit policy`)))));
+  });
+
+  const applyPresetToForm = (presetKey) => {
+    const preset = (presetsPayload.presets || {})[presetKey];
+    if (!preset || !preset.strategies) return;
+    for (const row of rows) {
+      const p = preset.strategies[row.dataset.strategy];
+      if (!p) continue;
+      // Presets NEVER auto-enable any strategy
+      row.querySelector('[name="authorized"]').checked = false;
+      row.querySelector('[name="research_only"]').checked = !!p.research_only;
+      for (const [key] of STRAT_NUM_FIELDS) {
+        const el = row.querySelector(`[name="${key}"]`);
+        if (el) el.value = p[key] == null ? "" : p[key];
+      }
+      const cut = row.querySelector('[name="entry_cutoff_hhmm"]');
+      if (cut) cut.value = p.entry_cutoff_hhmm || "";
+      const sp = row.querySelector('[name="stop_policy"]');
+      if (sp) sp.value = p.stop_policy || "fixed_pct";
+      const ep = row.querySelector('[name="exit_policy"]');
+      if (ep) ep.value = p.exit_policy || "same_day_square_off";
+    }
+    msg.textContent = `Loaded ${preset.label} preset (all strategies kept OFF). Click Save strategies to persist.`;
+  };
+
+  const presetButtons = Object.entries(presetsPayload.presets || {}).map(([key, p]) =>
+    h("button", { type: "button", class: "strategy-preset", onclick: () => applyPresetToForm(key) }, `Load ${p.label} Preset`));
+
   const save = async () => {
     msg.textContent = "Saving...";
     const strategies = {};
     for (const row of rows) {
-      const s = { authorized: row.querySelector('[name="authorized"]').checked };
-      for (const [key] of STRAT_FIELDS) {
+      const keyName = row.dataset.strategy;
+      const orig = book.strategies[keyName] || {};
+      const s = {
+        authorized: row.querySelector('[name="authorized"]').checked,
+        research_only: row.querySelector('[name="research_only"]').checked,
+        entry_cutoff_hhmm: row.querySelector('[name="entry_cutoff_hhmm"]').value.trim() || null,
+        stop_policy: row.querySelector('[name="stop_policy"]').value,
+        exit_policy: row.querySelector('[name="exit_policy"]').value,
+        indicator_requirements: orig.indicator_requirements || {},
+        fundamental_requirements: orig.fundamental_requirements || {},
+        entry_rules: orig.entry_rules || {},
+        exit_rules: orig.exit_rules || {},
+      };
+      for (const [key] of STRAT_NUM_FIELDS) {
         const rawVal = row.querySelector(`[name="${key}"]`).value.trim();
         s[key] = (key === "capital_rupees" && rawVal === "") ? null : Number(rawVal);
       }
-      strategies[row.dataset.strategy] = s;
+      strategies[keyName] = s;
     }
     try {
       const res = await fetch("/api/strategies", { method: "PUT", cache: "no-store", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ strategies }) });
@@ -156,9 +412,30 @@ async function loadStrategies() {
       await loadStrategies();
     } catch (e) { msg.textContent = e.message; }
   };
+
+  const rollbackTo = async (versionId) => {
+    msg.textContent = `Rolling back to ${versionId}...`;
+    try {
+      const res = await fetch(`/api/strategies/rollback/${encodeURIComponent(versionId)}`, { method: "POST", cache: "no-store" });
+      if (!res.ok) throw new Error(detail(await res.json().catch(() => null)));
+      await loadStrategies();
+    } catch (e) { msg.textContent = e.message; }
+  };
+
+  const historyBlock = historyItems.length ? h("details", { class: "strategy-history" },
+    h("summary", {}, `Config history & rollback (${historyItems.length})`),
+    h("div", { class: "strat-history-list" }, historyItems.map((item) =>
+      h("div", { class: "strat-line" },
+        h("code", {}, item.version_id),
+        h("span", { class: "news-meta" }, `${item.reason || "manual"} · enabled: ${(item.enabled_strategies || []).join(", ") || "none"}`),
+        h("button", { type: "button", class: "strategy-rollback", onclick: () => rollbackTo(item.version_id) }, "Rollback"))))) : null;
+
   stratHost.replaceChildren(head,
-    h("p", { class: "strat-note" }, "Paper only. Every strategy is off until you authorize it here; research never authorizes trading. Sessions, the five specialist approvals, investor gates, risk checks and Emergency Stop still apply to every entry."),
-    ...rows, h("div", { class: "strat-row" }, h("div", { class: "strat-line" }, h("button", { type: "button", class: "strategy-save", onclick: save }, "Save strategies"), msg)));
+    h("p", { class: "strat-note" }, "Paper only. Dynamic risk-based sizing replaces rigid strategy capital buckets. Every strategy is independent and stays OFF until you enable it; Multibagger Research defaults to RESEARCH ONLY. Sessions, 5 specialist approvals, investor gates, Risk Guardian, and Emergency Stop always apply."),
+    presetButtons.length ? h("div", { class: "strat-row" }, h("div", { class: "strat-line strategy-presets" }, ...presetButtons)) : null,
+    ...rows,
+    h("div", { class: "strat-row" }, h("div", { class: "strat-line" }, h("button", { type: "button", class: "strategy-save", onclick: save }, "Save strategies"), msg)),
+    historyBlock);
 }
 window.addEventListener("nexus:view", loadStrategies);
 window.addEventListener("hashchange", loadStrategies);
@@ -167,7 +444,7 @@ loadStrategies();
 // Trading mode. The backend owns the lock (code constant); this only displays readiness and relays a mode request. A refused REAL request is shown verbatim, never as a switch.
 const modeHost = h("section", { class: "mode-sources", "aria-labelledby": "trading-mode-h" });
 const brokerHost = h("div", { class: "mode-broker" });
-document.querySelector('section[data-views="settings"]')?.append(modeHost);
+tradingRiskSec?.append(modeHost);
 let brokerMounted = false;
 let modeNote = "";
 
@@ -254,7 +531,7 @@ async function loadPerf() {
 
 // Learning Loop v2 settings (predeclared criteria & budgets). Backend validates and audits every change; localhost-guarded.
 const learningHost = h("section", { class: "strat-sources learning-settings", "aria-labelledby": "learning-settings-h" });
-document.querySelector('section[data-views="settings"]')?.append(learningHost);
+tradingRiskSec?.append(learningHost);
 
 const LEARNING_NUMERIC_FIELDS = [
   { key: "min_total_signals", label: "Min total signals", min: 30, max: 50000, step: 1, hint: "30–50000" },
@@ -270,7 +547,6 @@ const LEARNING_NUMERIC_FIELDS = [
 ];
 
 const LEARNING_CHECKS = [
-  { key: "paused", label: "Pause learning loop" },
   { key: "advisory_notes_enabled", label: "Advisory historical notes (untrusted context only)" },
   { key: "agent_predictions_enabled", label: "Optional specialist falsifiable predictions" },
 ];
@@ -362,6 +638,7 @@ async function loadLearningSettings() {
       if (!form.reportValidity()) return;
       const payload = { ...cfg };
       for (const { key } of LEARNING_CHECKS) payload[key] = checkInputs[key].checked;
+      payload.paused = Boolean(cfg.paused);
       for (const { key } of LEARNING_NUMERIC_FIELDS) payload[key] = Number(numInputs[key].value);
       if (payload.min_holdout_signals >= payload.min_total_signals) {
         statusEl.textContent = "Min holdout signals must be strictly less than min total signals.";

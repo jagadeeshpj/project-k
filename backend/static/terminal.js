@@ -578,7 +578,10 @@ function renderMarketRibbon(data) {
   }
   for (const label of all("[data-index]")) {
     const tick = data.indices[label.dataset.index];
-    const quote = tick ? money(tick.price) + (tick.source === "STALE" ? " · stale" : "") : "—";
+    const formatted = tick && Number.isFinite(Number(tick.price))
+      ? Number(tick.price).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+      : null;
+    const quote = formatted ? formatted + (tick.source === "STALE" ? " · stale" : "") : "—";
     if (label.textContent !== quote) label.textContent = quote;
   }
 }

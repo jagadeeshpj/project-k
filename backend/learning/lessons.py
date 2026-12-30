@@ -15,7 +15,7 @@ import time
 from typing import Any
 
 from backend.learning.config import load_learning_settings
-from backend.learning.provenance import assert_learning_eligible
+from backend.learning.provenance import assert_learning_eligible, is_excluded_source
 from backend.learning.schema import ensure_learning_schema
 
 LESSON_STATES: tuple[str, ...] = (
@@ -181,7 +181,8 @@ def create_candidate_lesson(
 
     norm_symbol = _normalize_symbol(symbol)
     norm_source = assert_learning_eligible(data_source, norm_symbol)
-    norm_horizon = horizon.strip().lower() if isinstance(horizon, str) and horizon.strip() else None
+    from backend.strategy_book import canonical_horizon
+    norm_horizon = canonical_horizon(horizon) if isinstance(horizon, str) and horizon.strip() else None
 
     if expiry_days is not None and int(expiry_days) < 1:
         raise ValueError("expiry_days must be >= 1")
@@ -524,6 +525,162 @@ def get_advisory_notes_for_symbol(
     if len(full) <= cap:
         return full
     return full[:cap].rstrip()
+
+
+def retrieve_advisory_lessons(
+    conn: sqlite3.Connection,
+    *,
+    horizon: str | None = None,
+    symbol: str | None = None,
+    now: int | None = None,
+    require_enabled_flag: bool = True,
+) -> list[dict[str, Any]]:
+    """Retrieve non-expired, validated/active advisory lessons independent of AI provider.
+
+    When ``require_enabled_flag=True`` (default), returns ``[]`` unless the
+    persisted ``advisory_notes_enabled`` learning setting is explicitly ``True``.
+    Never auto-enables the flag, never returns expired/unvalidated/rejected/synthetic
+    lessons, and never relaxes risk limits.
+    """
+    ensure_learning_schema(conn)
+    if require_enabled_flag:
+        settings = load_learning_settings(conn)
+        if not bool(settings.advisory_notes_enabled):
+            return []
+
+    ts = _now_ts(now)
+    clauses: list[str] = [
+        "state IN ('VALIDATED', 'ACTIVE')",
+        "expires_at > ?",
+    ]
+    params: list[Any] = [ts]
+
+    norm_symbol = _normalize_symbol(symbol)
+    if norm_symbol is not None:
+        clauses.append("(UPPER(symbol) = ? OR symbol IS NULL)")
+        params.append(norm_symbol)
+
+    from backend.strategy_book import canonical_horizon
+    norm_horizon = canonical_horizon(horizon) if isinstance(horizon, str) and horizon.strip() else None
+    if norm_horizon is not None:
+        clauses.append("(LOWER(horizon) = ? OR horizon IS NULL)")
+        params.append(norm_horizon)
+
+    rows = conn.execute(
+        f"SELECT {_SELECT_COLS} FROM learning_lessons "
+        f"WHERE {' AND '.join(clauses)} "
+        "ORDER BY CASE state WHEN 'ACTIVE' THEN 0 ELSE 1 END, "
+        "COALESCE(activated_at, validated_at, created_at) DESC, id DESC",
+        params,
+    ).fetchall()
+
+    results: list[dict[str, Any]] = []
+    for row in rows:
+        item = _row_to_dict(row)
+        if is_excluded_source(item.get("data_source"), item.get("symbol")):
+            continue
+        if int(item["expires_at"]) <= ts:
+            continue
+        if item["state"] not in ("VALIDATED", "ACTIVE"):
+            continue
+        stats = item.get("validation_stats")
+        if isinstance(stats, dict) and stats.get("passed") is False:
+            continue
+
+        note_text = _truncate_clean(str(item["lesson_text"]), _HARD_MAX_NOTE_CHARS)
+        bounded_note = f"{_UNTRUSTED_PREFIX}{note_text}"[:_HARD_MAX_NOTE_CHARS].rstrip()
+        results.append(
+            {
+                **item,
+                "source_evidence": list(item["evidence_ids"]),
+                "text": item["lesson_text"],
+                "note": bounded_note,
+                "validation_status": item["state"],
+                "provider_independent": True,
+            }
+        )
+    return results
+
+
+def ensure_lesson_retrieval_schema(conn: sqlite3.Connection) -> None:
+    """Create additive learning_lesson_retrievals table (outside SCHEMA_VERSION / TABLE_NAMES)."""
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS learning_lesson_retrievals (
+               id INTEGER PRIMARY KEY AUTOINCREMENT,
+               retrieved_at INTEGER NOT NULL,
+               consumer TEXT NOT NULL,
+               symbol TEXT,
+               horizon TEXT,
+               decision_id INTEGER,
+               lesson_ids_json TEXT NOT NULL,
+               validated_count INTEGER NOT NULL DEFAULT 0,
+               unverified_count INTEGER NOT NULL DEFAULT 0,
+               outcome_r REAL,
+               improved INTEGER
+           )"""
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_lesson_retrievals_decision ON learning_lesson_retrievals(decision_id)"
+    )
+
+
+def record_lesson_retrieval(
+    conn: sqlite3.Connection,
+    *,
+    consumer: str,
+    symbol: str | None = None,
+    horizon: str | None = None,
+    decision_id: int | None = None,
+    validated_lesson_ids: list[int] | tuple[int, ...] = (),
+    unverified_count: int = 0,
+    now: int | None = None,
+) -> int:
+    """Persist an auditable record of which lessons were retrieved for a review or proposal."""
+    ensure_lesson_retrieval_schema(conn)
+    ids = [int(x) for x in (validated_lesson_ids or ())]
+    cur = conn.execute(
+        """INSERT INTO learning_lesson_retrievals(
+               retrieved_at, consumer, symbol, horizon, decision_id,
+               lesson_ids_json, validated_count, unverified_count
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            _now_ts(now),
+            str(consumer or "unknown")[:64],
+            _normalize_symbol(symbol),
+            str(horizon).strip().lower() if horizon else None,
+            int(decision_id) if decision_id is not None else None,
+            json.dumps(ids),
+            len(ids),
+            max(0, int(unverified_count)),
+        ),
+    )
+    return int(cur.lastrowid)
+
+
+def retrieval_impact_summary(conn: sqlite3.Connection) -> dict[str, Any]:
+    """Summarize lesson retrieval counts and post-retrieval improved outcome rate."""
+    ensure_lesson_retrieval_schema(conn)
+    row = conn.execute(
+        """SELECT COUNT(*),
+                  SUM(CASE WHEN validated_count > 0 THEN 1 ELSE 0 END),
+                  SUM(CASE WHEN improved IS NOT NULL THEN 1 ELSE 0 END),
+                  SUM(CASE WHEN improved = 1 THEN 1 ELSE 0 END),
+                  AVG(CASE WHEN outcome_r IS NOT NULL THEN outcome_r ELSE NULL END)
+           FROM learning_lesson_retrievals"""
+    ).fetchone()
+    total = int(row[0] or 0)
+    with_validated = int(row[1] or 0)
+    attributed = int(row[2] or 0)
+    improved = int(row[3] or 0)
+    avg_r = round(float(row[4]), 4) if row[4] is not None else None
+    return {
+        "total": total,
+        "with_validated_lessons": with_validated,
+        "attributed": attributed,
+        "improved": improved,
+        "improved_rate": round(improved / attributed, 4) if attributed > 0 else None,
+        "avg_outcome_r": avg_r,
+    }
 
 
 def list_lessons(

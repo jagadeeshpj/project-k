@@ -336,8 +336,10 @@ def buddy_analysis_router(current_store, market, providers, fixture_mode, ai_rou
         if not ai_router.ranked(store, "Buddy", size, diagnostic=True, rejections=rejections, external_inbound=len(json.dumps(public)) + 700):
             log.info("buddy-analysis no eligible model: %s", rejections[:3])
             return {**ai, "reason": "No eligible AI model. Register a free or local model in AI Router."}
+        from backend.ai_providers import is_free_only_enforced
         try:
-            if (hasattr(ai_router.providers, "main_agent_paid_complete")
+            if (not is_free_only_enforced(store)
+                    and hasattr(ai_router.providers, "main_agent_paid_complete")
                     and ai_router.providers.key_count(store, "gemini", tier="paid") > 0):
                 paid = await ai_router.providers.main_agent_paid_complete(
                     store, PROMPT, public, max_tokens=700, model="gemini-3.5-flash",

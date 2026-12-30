@@ -78,8 +78,8 @@ def test_split_key_router_status_reports_status_only(tmp_path: Path):
     status = router.status(store)
     assert status["active_in_engine_review"] is False
     assert status["status_only"] is True
-    assert "status-only" in status["note"]
-    assert "Engine.review()" in status["note"]
+    assert status["free_only_enforced"] is True
+    assert "FREE_ONLY" in status["note"]
     assert status["usage_table"] == PAID_USAGE_TABLE
     assert status["usage_currency"] == "INR"
 

@@ -21,7 +21,10 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.learning import scheduler
-from backend.learning.accountability import compute_agent_accountability
+from backend.learning.accountability import (
+    compute_agent_accountability,
+    get_prediction_trace,
+)
 from backend.learning.approval import (
     approve_proposal,
     get_approval_queue,
@@ -43,6 +46,11 @@ from backend.learning.critic import (
     critic_from_candidate_outcomes,
     get_activity_journal,
 )
+from backend.learning.distributed_learning import (
+    distributed_learning_metrics,
+    run_distributed_learning_cycle,
+)
+from backend.learning.distributed_schema import ensure_distributed_learning_schema
 from backend.learning.lessons import (
     LESSON_STATES,
     expire_stale_lessons,
@@ -54,6 +62,7 @@ from backend.learning.mistakes import (
     mistake_counts_by_class,
 )
 from backend.learning.provenance import is_excluded_source, normalize_data_source
+from backend.learning.provider_discovery import discover_free_learning_providers
 from backend.learning.registry import (
     get_active_version,
     list_strategy_versions,
@@ -66,8 +75,45 @@ from backend.learning.schema import ensure_learning_schema
 
 DATA_NOTICE = "No profitability claimed; validation stays INSUFFICIENT_DATA until thresholds are met."
 
+FLAG_METADATA: dict[str, dict[str, Any]] = {
+    "advisory_notes_enabled": {
+        "default": False,
+        "explicit_opt_in_required": True,
+        "auto_enable_allowed": False,
+        "description": (
+            "Opt-in only (default False). When explicitly enabled by the operator, "
+            "non-expired validated or active advisory lessons may be retrieved as "
+            "untrusted context notes. Never auto-enabled and never relaxes risk limits."
+        ),
+    },
+    "agent_predictions_enabled": {
+        "default": False,
+        "explicit_opt_in_required": True,
+        "auto_enable_allowed": False,
+        "description": (
+            "Opt-in only (default False). When explicitly enabled by the operator, "
+            "optional structured agent prediction metadata is parsed and recorded "
+            "for accuracy/Brier accountability without altering verdicts or risk limits."
+        ),
+    },
+}
+
 _PROPOSAL_STATUSES: tuple[str, ...] = ("OPEN", "VALIDATED", "APPROVED", "REJECTED", "EXPIRED")
 _ALLOWED_TRIGGER_JOBS: frozenset[str] = frozenset({"housekeeping"})
+_DISTRIBUTED_QUEUE_STATES: tuple[str, ...] = (
+    "PENDING",
+    "RUNNING",
+    "COMPLETED",
+    "FAILED",
+    "QUEUED_NEXT_WINDOW",
+    "DEDUPED",
+)
+
+
+class _SettingsPutBody(LearningSettings):
+    model_config = ConfigDict(extra="forbid")
+
+    flag_metadata: dict[str, Any] | None = None
 
 
 class PauseBody(BaseModel):
@@ -224,6 +270,8 @@ def learning_router(
     *,
     sessions=None,
     rate_buckets=None,
+    providers=None,
+    ai_router=None,
 ) -> APIRouter:
     """Create the ``/api/learning`` router wired to the active ``Store``."""
     router = APIRouter(prefix="/api/learning", tags=["learning"])
@@ -276,18 +324,83 @@ def learning_router(
             )
             quota_used = scheduler.learning_quota_used_today(conn)
             quota_remaining = scheduler.learning_quota_remaining(conn)
+            # Surface deterministic & distributed advisory activity even when learning_runs is empty.
+            from backend.learning.lessons import ensure_lesson_retrieval_schema, retrieval_impact_summary
+            from backend.lifecycle import day_key
+            ensure_distributed_learning_schema(conn)
+            ensure_lesson_retrieval_schema(conn)
+            today_ist = day_key()
+            last_run_row = conn.execute(
+                "SELECT MAX(COALESCE(finished_at, started_at)) FROM learning_runs"
+            ).fetchone()
+            last_run_at = int(last_run_row[0]) if last_run_row and last_run_row[0] is not None else None
+            last_res_row = conn.execute(
+                "SELECT MAX(created_at), COUNT(DISTINCT created_at) FROM learning_task_results"
+            ).fetchone()
+            last_adv_at = int(last_res_row[0]) if last_res_row and last_res_row[0] is not None else None
+            res_today_rows = conn.execute(
+                "SELECT created_at FROM learning_task_results"
+            ).fetchall()
+            advisory_cycles_today = len({
+                int(r[0]) for r in res_today_rows
+                if r[0] is not None and day_key(float(r[0])) == today_ist
+            })
+            pu_row = conn.execute(
+                "SELECT COUNT(*), SUM(CASE WHEN status='SUCCESS' THEN 1 ELSE 0 END), SUM(CASE WHEN status!='SUCCESS' THEN 1 ELSE 0 END) FROM learning_provider_usage WHERE day_ist=?",
+                (today_ist,),
+            ).fetchone()
+            ai_calls_today = int(pu_row[0] or 0)
+            ai_success_today = int(pu_row[1] or 0)
+            ai_failed_today = int(pu_row[2] or 0)
+            q_counts = {
+                str(r[0]): int(r[1])
+                for r in conn.execute("SELECT state, COUNT(*) FROM learning_task_queue GROUP BY state").fetchall()
+            }
+            p_row = conn.execute(
+                "SELECT COUNT(*), SUM(CASE WHEN scored_at IS NOT NULL THEN 1 ELSE 0 END) FROM learning_agent_predictions"
+            ).fetchone()
+            total_predictions = int(p_row[0] or 0)
+            evaluated_predictions = int(p_row[1] or 0)
+            l_counts = {
+                str(r[0]): int(r[1])
+                for r in conn.execute("SELECT state, COUNT(*) FROM learning_lessons GROUP BY state").fetchall()
+            }
+            ret_summary = retrieval_impact_summary(conn)
 
+        last_cycle_at = max((x for x in (last_run_at, last_adv_at) if x is not None), default=None)
+        if last_cycle_at is None:
+            last_cycle_source = "none"
+        elif last_adv_at is not None and (last_run_at is None or last_adv_at >= last_run_at):
+            last_cycle_source = "advisory_distributed"
+        else:
+            last_cycle_source = "offline_batch"
+
+        offline_blocked = scheduler.is_market_hours_ist()
         if settings.paused:
             state = "PAUSED"
+            state_reason = "Learning loop paused by operator setting."
         elif is_running:
             state = "RUNNING"
+            state_reason = "Offline learning batch job is currently executing."
         elif readiness["labeled_total"] < readiness["min_total_signals"]:
             state = "WAITING_FOR_DATA"
+            state_reason = f"Labeled outcomes {readiness['labeled_total']}/{readiness['min_total_signals']} below threshold."
+        elif advisory_cycles_today > 0:
+            state = "IDLE"
+            state_reason = (
+                f"{advisory_cycles_today} advisory cycle(s) executed today (deterministic/free-only); "
+                f"offline batch {'deferred until 15:30 IST' if offline_blocked else 'ready'}."
+            )
+        elif offline_blocked:
+            state = "IDLE"
+            state_reason = "Advisory learning enabled during market hours; offline heavy batch runs after 15:30 IST."
         else:
             state = "IDLE"
+            state_reason = "Ready for next scheduled advisory or post-close learning cycle."
 
         return {
             "state": state,
+            "state_reason": state_reason,
             "pending_approvals": pending_approvals,
             "active_controls": active_controls,
             "open_bugs": open_bugs,
@@ -297,7 +410,27 @@ def learning_router(
             "progress_pct": readiness["progress_pct"],
             "quota_used": quota_used,
             "quota_remaining": quota_remaining,
-            "market_hours_blocked": scheduler.is_market_hours_ist(),
+            "last_cycle_at": last_cycle_at,
+            "last_cycle_source": last_cycle_source,
+            "advisory_cycles_today": advisory_cycles_today,
+            "ai_calls_today": ai_calls_today,
+            "provider_usage_summary": {
+                "calls": ai_calls_today,
+                "successes": ai_success_today,
+                "failures": ai_failed_today,
+            },
+            "pending_tasks": q_counts.get("PENDING", 0),
+            "queued_next_window_tasks": q_counts.get("QUEUED_NEXT_WINDOW", 0),
+            "total_predictions": total_predictions,
+            "evaluated_predictions": evaluated_predictions,
+            "candidate_lessons": l_counts.get("CANDIDATE", 0),
+            "validated_lessons": l_counts.get("VALIDATED", 0),
+            "active_lessons": l_counts.get("ACTIVE", 0),
+            "lesson_retrievals_total": ret_summary["total"],
+            "lesson_retrieval_improved_rate": ret_summary["improved_rate"],
+            "market_hours_blocked": offline_blocked,
+            "offline_batch_market_hours_blocked": offline_blocked,
+            "advisory_learning_market_hours_allowed": True,
             "paused": bool(settings.paused),
             "data_notice": DATA_NOTICE,
         }
@@ -559,6 +692,17 @@ def learning_router(
         except ValueError as err:
             raise HTTPException(422, str(err)) from None
 
+    @router.get("/trace/{prediction_id}")
+    def learning_trace(request: Request, prediction_id: str):
+        localhost_settings(request)
+        store = current_store()
+        with store.connect() as conn:
+            ensure_learning_schema(conn)
+            trace = get_prediction_trace(conn, prediction_id)
+        if trace is None:
+            raise HTTPException(404, f"Prediction trace {prediction_id!r} not found")
+        return trace
+
     @router.get("/runs")
     def learning_runs(
         request: Request,
@@ -577,17 +721,22 @@ def learning_router(
         store = current_store()
         with store.connect() as conn:
             ensure_learning_schema(conn)
-            return load_learning_settings(conn).model_dump()
+            payload = load_learning_settings(conn).model_dump()
+        payload["flag_metadata"] = FLAG_METADATA
+        return payload
 
     # --- Mutating endpoints (all localhost-guarded and audited) ---
 
     @router.put("/settings")
-    def learning_settings_put(request: Request, settings: LearningSettings):
+    def learning_settings_put(request: Request, settings: _SettingsPutBody):
         localhost_settings(request)
         store = current_store()
         with store.connect() as conn:
             ensure_learning_schema(conn)
-        saved = save_learning_settings(store, settings, actor="operator")
+        clean_settings = LearningSettings.model_validate(
+            settings.model_dump(exclude={"flag_metadata"})
+        )
+        saved = save_learning_settings(store, clean_settings, actor="operator")
         return saved.model_dump()
 
     @router.post("/pause")
@@ -693,5 +842,84 @@ def learning_router(
         if not result.get("ran"):
             raise HTTPException(409, detail=result.get("reason", "LEARNING_JOB_BLOCKED"))
         return result
+
+    # --- Distributed free-tier learning endpoints ---
+
+    @router.get("/distributed/providers")
+    def learning_distributed_providers(request: Request):
+        localhost_settings(request)
+        store = current_store()
+        with store.connect() as conn:
+            ensure_learning_schema(conn)
+            ensure_distributed_learning_schema(conn)
+            return discover_free_learning_providers(conn, rate_buckets=rate_buckets)
+
+    @router.get("/distributed/metrics")
+    def learning_distributed_metrics(request: Request):
+        localhost_settings(request)
+        store = current_store()
+        with store.connect() as conn:
+            ensure_learning_schema(conn)
+            ensure_distributed_learning_schema(conn)
+            return distributed_learning_metrics(conn, rate_buckets=rate_buckets)
+
+    @router.get("/distributed/queue")
+    def learning_distributed_queue(
+        request: Request,
+        state: str | None = Query(None),
+        limit: int = Query(50, ge=1, le=200),
+    ):
+        localhost_settings(request)
+        normalized_state: str | None = None
+        if state is not None and state.strip():
+            normalized_state = state.strip().upper()
+            if normalized_state not in _DISTRIBUTED_QUEUE_STATES:
+                raise HTTPException(
+                    422,
+                    f"Unsupported queue state {state!r}; allowed: {list(_DISTRIBUTED_QUEUE_STATES)}",
+                )
+        store = current_store()
+        with store.connect() as conn:
+            ensure_learning_schema(conn)
+            ensure_distributed_learning_schema(conn)
+            if normalized_state is not None:
+                rows = conn.execute(
+                    """SELECT * FROM learning_task_queue
+                       WHERE state=?
+                       ORDER BY created_at DESC, rowid DESC
+                       LIMIT ?""",
+                    (normalized_state, int(limit)),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """SELECT * FROM learning_task_queue
+                       ORDER BY created_at DESC, rowid DESC
+                       LIMIT ?""",
+                    (int(limit),),
+                ).fetchall()
+        return {"queue": [dict(row) for row in rows]}
+
+    @router.post("/distributed/run")
+    def learning_distributed_run(request: Request):
+        localhost_settings(request)
+        store = current_store()
+        with store.connect() as conn:
+            ensure_learning_schema(conn)
+            ensure_distributed_learning_schema(conn)
+        from backend.learning.ai_invoker import build_free_only_ai_invoker
+        from backend.learning.pipeline_bridge import run_learning_pipeline_bridge
+        invoker = (
+            build_free_only_ai_invoker(store, providers=providers, ai_router=ai_router)
+            if (providers is not None or ai_router is not None)
+            else None
+        )
+        bridge_res = run_learning_pipeline_bridge(store, run_validation=True, limit=200)
+        cycle_res = run_distributed_learning_cycle(
+            store,
+            ai_invoke=invoker,
+            rate_buckets=rate_buckets,
+            advisory_mode=True,
+        )
+        return {**cycle_res, "pipeline_bridge": bridge_res}
 
     return router

@@ -109,9 +109,9 @@ SOURCES = {s.key: s for s in (
           "https://www.business-standard.com/rss/markets-106.rss"),
     _spec("livemint", "Mint markets", "credible_media", ["www.livemint.com", "livemint.com"],
           "https://www.livemint.com/rss/markets"),
-    # Note: business.xml is stale (newest item 2024-04-23) and Moneycontrol RSS returns
-    # Akamai HTTP 403 to non-browser clients; do not spoof a browser UA or swap unverified URLs.
-    _spec("moneycontrol", "Moneycontrol business", "credible_media",
+    # Deprecated: upstream business.xml is stale (newest item 2024-04-23) and Moneycontrol RSS/HTML
+    # blocks non-browser clients (Akamai 403 / unparseable HTML). Keep entry disabled by default.
+    _spec("moneycontrol", "Moneycontrol business (deprecated - upstream blocked)", "credible_media",
           ["www.moneycontrol.com", "moneycontrol.com"], "https://www.moneycontrol.com/rss/business.xml"),
 )}
 
@@ -289,6 +289,12 @@ def verify_source(store, source, fetch, robots_fetch):
         report["reachable"] = code == 200
         if code != 200:
             status = "FAILED:unreachable"
+    if status is None:
+        raw_head = (body[:512] if isinstance(body, (bytes, bytearray)) else str(body)[:512].encode("utf-8", "replace")).lstrip().lower()
+        if source == "moneycontrol" and (raw_head.startswith(b"<!doctype html") or raw_head.startswith(b"<html")):
+            report["parsed"] = False
+            report["parse_error"] = "Upstream returned HTML/bot-challenge instead of RSS XML (deprecated source)"
+            status = "DISABLED:upstream_blocked"
     if status is None:
         try:
             items = parse_rss(body, spec)

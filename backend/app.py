@@ -27,8 +27,8 @@ from backend.activity_routes import activity_router, activity_worker
 from backend.market_intelligence import MarketDiscovery
 from backend.market_board import board_router
 from backend.walkforward import strategy_router
-from backend.core import (FEE_RATE, INSTRUMENTS, PAPER_BUY_CAP, STARTING_CAPITAL, EmergencyStopConfirmRequired, Store, consensus,
-                          execute, paper_order_terms, snapshot, utcnow)
+from backend.core import (FEE_RATE, INSTRUMENTS, PAPER_BUY_CAP, EmergencyStopConfirmRequired, Store, consensus,
+                          execute, paper_order_terms, set_paper_capital, snapshot, starting_capital_paise, utcnow)
 from backend.terminal import INTERVALS, Preferences, candles, disk_status, preference_history, preferences, save_preferences, scanner_rows
 from backend.upstox import INDEX_KEYS, MarketError, MarketSettings, UpstoxMarket, load_settings
 from backend.upstox_routes import algo_data_router, localhost_settings, upstox_router
@@ -127,7 +127,7 @@ engine.fast_path = fast_path
 drain_controller = DrainController()
 startup_machine = StartupStateMachine(cooloff_s=0 if os.environ.get("NEXUS_MARKET_MODE") == "fixture" else 180)
 priority_queue = PriorityReviewQueue(store)
-session_pacer = SessionPacer(store)
+session_pacer = SessionPacer(store, held_reserve_pct=0, afternoon_reserve_pct=0)
 rate_buckets = RateLimitBucketStore(store)
 dedupe_gate = ReviewDedupeGate()
 pre_ai_checker = PreAICheckTracker()
@@ -143,6 +143,7 @@ if os.environ.get("NEXUS_MARKET_MODE") == "fixture":
 fast_path.on_protection_trigger(lambda _sym, _alerts: engine.wake_protection())
 intelligence = IntelligenceWorker(market)
 sessions = SessionService(market, providers, ai_router)
+sessions.engine = engine
 research = ResearchService(market, engine)
 def shortlist_market_settings(store):
     # Fixture mode never reads the saved Upstox settings, so a saved token cannot reach live REST (I2).
@@ -207,6 +208,36 @@ async def scan_worker(shutdown: asyncio.Event):
             pass
 
 
+async def _supervise_worker(name: str, coro, health_map: dict):
+    """Track structured lifecycle state for a lifespan worker without swallowing errors."""
+    entry = health_map.setdefault(name, {
+        "state": "RUNNING",
+        "started_at": utcnow(),
+        "stopped_at": None,
+        "error_count": 0,
+        "last_error": None,
+    })
+    entry["state"] = "RUNNING"
+    entry["started_at"] = utcnow()
+    entry["stopped_at"] = None
+    try:
+        result = await coro
+    except asyncio.CancelledError:
+        entry["state"] = "STOPPED"
+        entry["stopped_at"] = utcnow()
+        raise
+    except Exception as exc:
+        entry["state"] = "FAILED"
+        entry["stopped_at"] = utcnow()
+        entry["error_count"] = int(entry.get("error_count", 0)) + 1
+        entry["last_error"] = f"{type(exc).__name__}: {exc}"[:240]
+        logging.getLogger("nexus.workers").exception("Lifespan worker %s failed (%s)", name, type(exc).__name__)
+        raise
+    entry["state"] = "STOPPED"
+    entry["stopped_at"] = utcnow()
+    return result
+
+
 async def supervise(name, worker, shutdown):
     """Keep essential workers recoverable and record failures without logging request data."""
     from backend.lifecycle import checkpoint
@@ -215,6 +246,12 @@ async def supervise(name, worker, shutdown):
     while not shutdown.is_set():
         started = monotonic()
         try:
+            try:
+                # Record healthy start so stale prior DEGRADED rows clear on clean boot/recovery.
+                await run_in_threadpool(checkpoint, store, f"watchdog:{name}", "HEALTHY",
+                                        {"failures": 0, "recovered": failures > 0})
+            except Exception:
+                pass
             await worker(store, shutdown)
             if shutdown.is_set():
                 return
@@ -279,6 +316,8 @@ def _optimize_store(db) -> None:
 @asynccontextmanager
 async def lifespan(_app):
     shutdown = asyncio.Event()
+    worker_health: dict[str, dict] = {}
+    _app.state.worker_health = worker_health
     configure_logging(Path(store.path).parent / "app-logs")
     with DatabaseLock(store.path):
         perf_log.start(Path(store.path).parent / "perf-logs", perf_enabled())
@@ -290,31 +329,38 @@ async def lifespan(_app):
         await run_in_threadpool(recover_research, store)
         await run_in_threadpool(buddy.recover, store)
         await run_in_threadpool(shortlist_recovery.recover, store)
+        try:
+            from backend.learning.distributed_learning import recover_distributed_learning_queue
+            from backend.learning.scheduler import recover_orphaned_runs
+            await run_in_threadpool(recover_orphaned_runs, store)
+            await run_in_threadpool(recover_distributed_learning_queue, store)
+        except Exception:
+            logging.getLogger("nexus.workers").warning("Learning queue recovery skipped on startup")
         buddy.wake = asyncio.Event()
         if not fixture_mode():
             with store.connect() as conn:
                 market.prioritize([row[0] for row in conn.execute("SELECT symbol FROM managed_positions")])
             await market.change_connection(await run_in_threadpool(load_settings, store))
-        tasks = ([asyncio.create_task(scan_worker(shutdown))] if fixture_mode() else
-                 [asyncio.create_task(supervise("scanner", engine.scanner, shutdown)),
-                  asyncio.create_task(supervise("protection", engine.protection_worker, shutdown)),
-                  asyncio.create_task(supervise("discovery", discovery.run, shutdown)),
-                  asyncio.create_task(desktop_worker(store, shutdown)),
-                  asyncio.create_task(intelligence.run(store, shutdown)),
-                  asyncio.create_task(intelligence.run_market(store, shutdown))])
-        tasks.append(asyncio.create_task(sessions.worker(store, shutdown)))
-        tasks.append(asyncio.create_task(buddy.worker(store, shutdown)))
-        tasks.append(asyncio.create_task(supervise("activity", lambda database, stop: activity_worker(database, market, stop), shutdown)))
+        tasks = ([asyncio.create_task(_supervise_worker("scan_worker", scan_worker(shutdown), worker_health))] if fixture_mode() else
+                 [asyncio.create_task(_supervise_worker("scanner", supervise("scanner", engine.scanner, shutdown), worker_health)),
+                  asyncio.create_task(_supervise_worker("protection", supervise("protection", engine.protection_worker, shutdown), worker_health)),
+                  asyncio.create_task(_supervise_worker("discovery", supervise("discovery", discovery.run, shutdown), worker_health)),
+                  asyncio.create_task(_supervise_worker("desktop_worker", desktop_worker(store, shutdown), worker_health)),
+                  asyncio.create_task(_supervise_worker("intelligence", intelligence.run(store, shutdown), worker_health)),
+                  asyncio.create_task(_supervise_worker("intelligence_market", intelligence.run_market(store, shutdown), worker_health))])
+        tasks.append(asyncio.create_task(_supervise_worker("sessions", sessions.worker(store, shutdown), worker_health)))
+        tasks.append(asyncio.create_task(_supervise_worker("buddy", buddy.worker(store, shutdown), worker_health)))
+        tasks.append(asyncio.create_task(_supervise_worker("activity", supervise("activity", lambda database, stop: activity_worker(database, market, stop), shutdown), worker_health)))
         if not fixture_mode():
             research.wake = asyncio.Event()
-            tasks.append(asyncio.create_task(research.worker(store, shutdown)))
-            tasks.append(asyncio.create_task(research.reopen_worker(store, shutdown)))
-            tasks.append(asyncio.create_task(ipo_worker(store, market, shutdown)))
-            tasks.append(asyncio.create_task(supervise("nse_mcp_keepalive", nse_mcp_keepalive, shutdown)))
+            tasks.append(asyncio.create_task(_supervise_worker("research", research.worker(store, shutdown), worker_health)))
+            tasks.append(asyncio.create_task(_supervise_worker("research_reopen", research.reopen_worker(store, shutdown), worker_health)))
+            tasks.append(asyncio.create_task(_supervise_worker("ipo_worker", ipo_worker(store, market, shutdown), worker_health)))
+            tasks.append(asyncio.create_task(_supervise_worker("nse_mcp_keepalive", supervise("nse_mcp_keepalive", nse_mcp_keepalive, shutdown), worker_health)))
         if shortlist_worker_allowed():
-            tasks.append(asyncio.create_task(supervise("shortlist", shortlist.worker, shutdown)))
+            tasks.append(asyncio.create_task(_supervise_worker("shortlist", supervise("shortlist", shortlist.worker, shutdown), worker_health)))
         if hop_timer is not None:
-            tasks.append(asyncio.create_task(EventLoopLagMonitor(hop_timer).run(shutdown)))
+            tasks.append(asyncio.create_task(_supervise_worker("event_loop_lag", EventLoopLagMonitor(hop_timer).run(shutdown), worker_health)))
         try:
             yield
         finally:
@@ -409,6 +455,7 @@ class LocalGuard:
 app = FastAPI(title="NEXUS PRO", version="2.2.0", description="Paper-trading only", lifespan=lifespan,
               docs_url="/docs" if DEV_DOCS else None, redoc_url="/redoc" if DEV_DOCS else None,
               openapi_url="/openapi.json" if DEV_DOCS else None)
+app.state.worker_health = {}
 app.add_middleware(LocalGuard)
 app.add_middleware(PerfTiming)
 buddy = Buddy(market, research)
@@ -480,8 +527,12 @@ from backend.demo_routes import demo_router
 app.include_router(demo_router)
 from backend.strategy_book import strategy_router
 app.include_router(strategy_router(lambda: store, localhost_settings))
+from backend.main_brain_allocator import main_brain_router
+app.include_router(main_brain_router(lambda: store, localhost_settings))
 from backend.learning.routes import learning_router
-app.include_router(learning_router(lambda: store, localhost_settings, sessions=sessions, rate_buckets=engine.rate_buckets))
+app.include_router(learning_router(lambda: store, localhost_settings, sessions=sessions, rate_buckets=engine.rate_buckets, providers=providers, ai_router=ai_router))
+from backend.monitoring_routes import monitoring_router
+app.include_router(monitoring_router(lambda: store, localhost_settings, app_state=app.state))
 
 
 @app.exception_handler(MarketError)
@@ -653,12 +704,28 @@ def dashboard_data():
             else:
                 manual = {"buy": config.manual_buy, "sell": config.manual_sell, "symbols": config.symbols,
                           "cutoff": entry_cutoff(row), "session_id": row["id"]}
+    with store.connect() as conn:
+        start_cap_rupees = round(starting_capital_paise(conn) / 100, 2)
     return {**account, "quote_source": source, "buy_cap": PAPER_BUY_CAP, "fee_rate": FEE_RATE,
-            "starting_capital": STARTING_CAPITAL, "upstox_state": status["websocket"],
+            "starting_capital": start_cap_rupees, "upstox_state": status["websocket"],
             "market_session": status["segments"].get("NSE_EQ") or status["segments"].get("BSE_EQ"),
             "breadth": {"advancing": sum(change > 0 for change in changes), "declining": sum(change < 0 for change in changes),
                         "unchanged": sum(change == 0 for change in changes), "coverage": len(changes)},
             "indices": {symbol: row for symbol, row in ticks if symbol in INDEX_KEYS}, "manual_orders": manual}
+
+
+class PaperCapitalUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    cash_rupees: float = Field(..., ge=100, le=10_000_000, allow_inf_nan=False)
+
+
+@app.post("/api/paper/capital")
+def update_paper_capital(request: Request, body: PaperCapitalUpdate):
+    localhost_settings(request)
+    try:
+        return set_paper_capital(store, body.cash_rupees, actor="user")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
 
 class ClientTiming(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -1044,18 +1111,41 @@ def system_lifecycle(request: Request):
         except Exception:
             ai_cap = 0
     pacing_enabled = engine_config(store).budget_pacing_enabled
-    if not pacing_enabled:
+    with store.connect() as conn:
+        from backend.learning.distributed_learning import distributed_learning_metrics
+        from backend.learning.provider_discovery import discover_free_learning_providers
+
+        free_disc = discover_free_learning_providers(conn, rate_buckets=rate_buckets)
+        dist_m = distributed_learning_metrics(conn, rate_buckets=rate_buckets)
+        free_providers = {
+            "eligible_count": free_disc["summary"]["eligible"],
+            "rejected_count": free_disc["summary"]["rejected"],
+            "total_daily_cap": free_disc["summary"]["total_daily_cap"],
+            "total_used_today": free_disc["summary"]["total_used_today"],
+            "total_failed_today": free_disc["summary"]["total_failed_today"],
+            "total_remaining_quota": free_disc["summary"]["total_remaining_quota"],
+            "all_exhausted": free_disc["summary"]["all_exhausted"],
+            "deferral_reason": free_disc["summary"]["deferral_reason"],
+            "queued_learning_jobs": int((dist_m.get("queue_depth_by_state") or {}).get("QUEUED_NEXT_WINDOW", 0))
+            + int((dist_m.get("queue_depth_by_state") or {}).get("PENDING", 0)),
+            "queued_review_jobs": int(priority_queue.stats().get("queued", 0)),
+            "providers": free_disc["eligible"],
+            "rejected": free_disc["rejected"],
+        }
+    reserves_active = (session_pacer.held_reserve_pct > 0 or session_pacer.afternoon_reserve_pct > 0)
+    if not pacing_enabled or not reserves_active:
         pacing = {
             "allowed": True,
-            "state": "DISABLED",
-            "reason": "Budget pacing disabled",
+            "state": "OK" if free_providers["total_remaining_quota"] > 0 or ai_cap > 0 else "DISABLED",
+            "reason": None if free_providers["total_remaining_quota"] > 0 else (free_providers["deferral_reason"] or "Budget pacing disabled"),
             "window": None,
-            "total_budget_calls": ai_cap,
-            "used_calls": 0,
-            "remaining_calls": ai_cap,
+            "total_budget_calls": free_providers["total_daily_cap"] if free_providers["total_daily_cap"] > 0 else ai_cap,
+            "session_ai_calls_cap": ai_cap,
+            "used_calls": free_providers["total_used_today"],
+            "remaining_calls": free_providers["total_remaining_quota"] if free_providers["total_daily_cap"] > 0 else ai_cap,
             "held_reserve_calls": 0,
             "afternoon_reserve_calls": 0,
-            "window_allowance": ai_cap,
+            "window_allowance": free_providers["total_remaining_quota"] if free_providers["total_daily_cap"] > 0 else ai_cap,
             "next_window_at": None,
         }
     elif ai_cap <= 0:
@@ -1084,6 +1174,7 @@ def system_lifecycle(request: Request):
         "startup": startup_machine.status(),
         "queue": priority_queue.stats(),
         "pacing": pacing,
+        "free_providers": free_providers,
         "rate_limits": rate_buckets.all_snapshots(),
         "dedupe": dedupe_gate.stats(),
         "pre_ai": pre_ai_checker.stats(),
@@ -1102,6 +1193,8 @@ def put_scheduler_settings(body: SchedulerSettings, request: Request):
     localhost_settings(request)
     saved = save_scheduler_settings(store, body, actor="user")
     priority_queue.reload_settings()
+    session_pacer.held_reserve_pct = saved.held_reserve_pct
+    session_pacer.afternoon_reserve_pct = saved.afternoon_reserve_pct
     engine.max_concurrent_reviews = saved.max_concurrent_reviews
     engine._review_sem = asyncio.Semaphore(saved.max_concurrent_reviews)
     return saved.model_dump()

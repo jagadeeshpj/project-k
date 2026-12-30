@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import threading
 from pathlib import Path
 import shutil
 from time import monotonic, time
@@ -25,6 +26,9 @@ from backend.upstox_routes import localhost_settings
 class SessionCommand(BaseModel):
     action: Literal["pause", "resume", "extend", "end"]
     minutes: int = Field(30, ge=1, le=180)
+
+
+_LEARNING_TICK_LOCK = threading.Lock()
 
 
 class SessionService:
@@ -201,6 +205,7 @@ class SessionService:
 
     async def worker(self, store, shutdown):
         last_maintained = 0
+        last_advisory_learning = int(time())
         while not shutdown.is_set():
             try:
                 active_work, prepared = await run_in_threadpool(worker_probe, store)
@@ -214,6 +219,75 @@ class SessionService:
                         if conn.execute("SELECT 1 FROM research_cache WHERE expires<=? LIMIT 1", (now,)).fetchone():
                             conn.execute("DELETE FROM research_cache WHERE expires<=?", (now,))
                     await run_in_threadpool(passive_checkpoint, store)
+                if now - last_advisory_learning >= 300:
+                    last_advisory_learning = now
+                    eng = getattr(self, "engine", None)
+                    eng_busy = bool(getattr(eng, "active", None))
+                    if not eng_busy and _LEARNING_TICK_LOCK.acquire(blocking=False):
+                        try:
+                            from backend.learning.ai_invoker import build_free_only_ai_invoker
+                            from backend.learning.distributed_learning import run_distributed_learning_cycle
+                            from backend.learning.outcome_worker import evaluate_matured_outcomes
+                            from backend.learning.pipeline_bridge import run_learning_pipeline_bridge
+                            from backend.learning.scheduler import is_market_hours_ist, run_learning_job
+                            from backend.lifecycle import day_key
+
+                            invoker = build_free_only_ai_invoker(
+                                store,
+                                providers=getattr(self, "providers", None),
+                                ai_router=getattr(self, "ai_router", None),
+                            )
+
+                            def _advisory_tick():
+                                evaluate_matured_outcomes(store, now_ts=now, max_rows=200)
+                                run_learning_pipeline_bridge(store, now_ts=now, run_validation=True, limit=200)
+                                run_distributed_learning_cycle(
+                                    store,
+                                    ai_invoke=invoker,
+                                    advisory_mode=True,
+                                    engine_busy=bool(getattr(eng, "active", None)),
+                                    rate_buckets=getattr(eng, "rate_buckets", None),
+                                    now_ts=now,
+                                )
+
+                            await run_in_threadpool(_advisory_tick)
+
+                            # Once-daily automatic post-close batch run after 15:30 IST (recorded in learning_runs).
+                            if not is_market_hours_ist(now):
+                                today_ist = day_key(now)
+                                already_ran = False
+                                with store.connect() as conn:
+                                    rows = conn.execute(
+                                        "SELECT started_at FROM learning_runs WHERE job_type='post_close_e2e' ORDER BY started_at DESC LIMIT 5"
+                                    ).fetchall()
+                                    already_ran = any(r[0] is not None and day_key(float(r[0])) == today_ist for r in rows)
+                                if not already_ran:
+                                    def _post_close(_ctx):
+                                        ev = evaluate_matured_outcomes(store, now_ts=now, max_rows=500)
+                                        br = run_learning_pipeline_bridge(store, now_ts=now, run_validation=True, limit=500)
+                                        dl = run_distributed_learning_cycle(
+                                            store,
+                                            ai_invoke=invoker,
+                                            advisory_mode=False,
+                                            rate_buckets=getattr(eng, "rate_buckets", None),
+                                            now_ts=now,
+                                        )
+                                        return {"outcomes": ev, "bridge": br, "distributed": {k: dl.get(k) for k in ("ran", "deterministic_completed", "ai_completed", "ai_failed", "queued_next_window")}, "ai_calls_used": int(dl.get("ai_completed") or 0)}
+
+                                    await run_in_threadpool(
+                                        run_learning_job,
+                                        store,
+                                        "post_close_e2e",
+                                        _post_close,
+                                        inputs={"trigger": "scheduled_post_close", "day_ist": today_ist},
+                                        ai_calls_needed=0,
+                                        rate_buckets=getattr(eng, "rate_buckets", None),
+                                        now_ts=now,
+                                    )
+                        except Exception:
+                            pass
+                        finally:
+                            _LEARNING_TICK_LOCK.release()
                 # status() reconciles the whole ledger; only a prepared shutdown can need it here.
                 status = await run_in_threadpool(self.status, store) if prepared else {"active": True, "shutdown": None}
                 if not status["active"] and status["shutdown"] == "PREPARING" and now >= self.backup_retry_after:

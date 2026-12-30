@@ -162,6 +162,65 @@ def _file_events(since):
                 pass
 
 
+def latency_percentiles(log_dir=None, day=None) -> dict:
+    """Read-only per-route/stage latency percentiles from perf-YYYYMMDD.jsonl.
+
+    Returns {label: {"n": int, "p50_ms": float, "p95_ms": float, "p99_ms": float, "max_ms": float}}.
+    Safe on missing dir, missing file, empty lines, and malformed JSON; zero side effects.
+    """
+    folder = Path(log_dir) if log_dir is not None else _s["dir"]
+    if folder is None:
+        return {}
+    if day is None:
+        day_str = _day(clock())
+    else:
+        day_str = str(day).strip().replace("-", "")
+        if len(day_str) != 8 or not day_str.isdigit():
+            return {}
+    path = folder / f"perf-{day_str}.jsonl"
+    try:
+        if not folder.is_dir() or not path.is_file():
+            return {}
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return {}
+
+    groups: dict[str, list[float]] = {}
+    for raw in lines:
+        line = raw.strip()
+        if not line:
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        ms = event.get("ms")
+        if isinstance(ms, bool) or not isinstance(ms, (int, float)) or not math.isfinite(ms) or ms < 0:
+            continue
+        name = event.get("name")
+        route = event.get("route")
+        target = name if name not in (None, "") else route
+        if target in (None, ""):
+            continue
+        kind = event.get("kind")
+        label = f"{kind}:{target}" if kind not in (None, "") else str(target)
+        groups.setdefault(label, []).append(float(ms))
+
+    out = {}
+    for label, values in groups.items():
+        values.sort()
+        out[label] = {
+            "n": len(values),
+            "p50_ms": round(float(_percentile(values, 50)), 2),
+            "p95_ms": round(float(_percentile(values, 95)), 2),
+            "p99_ms": round(float(_percentile(values, 99)), 2),
+            "max_ms": round(float(values[-1]), 2),
+        }
+    return dict(sorted(out.items(), key=lambda kv: (-kv[1]["p95_ms"], kv[0])))
+
+
 def summary(minutes=15):
     since = clock() - minutes * 60
     stamp = lambda e: datetime.fromisoformat(e["ts"]).timestamp()  # noqa: E731
