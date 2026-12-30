@@ -155,11 +155,24 @@ def cloud_bundle(bundle):
         own = source["ownership"]
         target["ownership"] = ownership_block(own)
     if source.get("red_flags"):
-        target["red_flags"] = [{key: label(flag.get(key)) for key in ("id", "code", "severity", "subject", "evidence_key")}
-                               | {"as_of": label(str(flag.get("as_of") or "")[:10])}
-                               | {"confirmed": bool(flag.get("confirmed"))}
-                               | ({"message": label(flag.get("message"))} if flag.get("evidence_key") != "news" else {})
-                               for flag in source["red_flags"][:8]]
+        projected_flags = []
+        for flag in source["red_flags"][:8]:
+            item = ({key: label(flag.get(key)) for key in ("id", "code", "severity", "subject", "evidence_key")}
+                    | {"as_of": label(str(flag.get("as_of") or "")[:10])}
+                    | {"confirmed": bool(flag.get("confirmed"))}
+                    | ({"message": label(flag.get("message"))} if flag.get("evidence_key") != "news" else {}))
+            prov = flag.get("provenance")
+            if isinstance(prov, dict):
+                item["provenance"] = {
+                    "primary_source": label(prov.get("primary_source")),
+                    "latest_period": label(prov.get("latest_period")),
+                    "prior_period": label(prov.get("prior_period")),
+                    "comparable": bool(prov.get("comparable")),
+                    "source_retrieved_at": label(str(prov.get("source_retrieved_at") or "")[:32]),
+                    **numeric(prov, ("latest_value_pct", "prior_value_pct", "delta_pp")),
+                }
+            projected_flags.append(item)
+        target["red_flags"] = projected_flags
     if "public_intelligence" in source:
         target["public_intelligence"] = [{"category": label(item.get("category")), "contradiction": bool(item.get("conflict")),
             **numeric(item, ("materiality", "published_at", "source_count"))} for item in source["public_intelligence"][:4]]

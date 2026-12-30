@@ -281,8 +281,11 @@ async function openSessionDrawer() {
           : "No horizons authorized in Settings -> Strategies (session uses verified-momentum).";
       }
     }
-    if (viewRes.status === "fulfilled" && viewRes.value?.defaults) {
-      const d = viewRes.value.defaults;
+    if (viewRes.status === "fulfilled" && (viewRes.value?.effective_defaults || viewRes.value?.defaults)) {
+      const d = viewRes.value.effective_defaults || viewRes.value.defaults;
+      if (Array.isArray(d.stale_defaults_reconciled) && d.stale_defaults_reconciled.length) {
+        drawerFields.strategyNote.textContent = `${drawerFields.strategyNote.textContent ? drawerFields.strategyNote.textContent + " " : ""}Reconciled stale defaults: ${d.stale_defaults_reconciled.join(", ")}.`;
+      }
       for (const k of [...SESSION_INPUTS, ...SESSION_SELECTS]) {
         if (!drawerFields[k]) continue;
         if (d[k] != null) drawerFields[k].value = d[k];
@@ -558,6 +561,7 @@ const TTL = {
   "opportunities?view=preliminary&limit=8": 59000,
   scanner: 59000,
   "learning/status": POLL_MS - 500,
+  sessions: POLL_MS - 500,
 };
 
 async function refresh(force = false) {
@@ -578,6 +582,7 @@ async function refresh(force = false) {
     get("ready", "ai-router/readiness"),
     get("lc", "system/lifecycle"),
     get("learning", "learning/status"),
+    get("sess", "sessions"),
   ]);
   if (!wsData?.research) await get("research", "research/sessions");
   if (!opps?.rows?.length) await get("scan", "scanner"); else last = { ...last, scan: null };
@@ -649,6 +654,10 @@ function paintAlertsBanner() {
   const paidCapReached = !freeOnlyGlobal && Boolean(last.ready?.paid_cap_reached ?? last.ready?.paid_budget_locked);
   if (paidCapReached) msgs.push("BUDGET LOCKED — paid Gemini cap reached; falling back to free/deterministic.");
   if (last.ready?.shared_key_warning) msgs.push("SHARED KEY WARNING — paid and free Gemini keys appear identical.");
+  if (last.sess?.config_drift?.stale) {
+    const items = Array.isArray(last.sess.config_drift.drift_items) ? last.sess.config_drift.drift_items.join(", ") : "configuration changed";
+    msgs.push(`Session config drift (${items}) — existing session preserved; start a new session to apply current Strategy Book.`);
+  }
   if (ui.rcStatusStrip) {
     const parts = [];
     if (drainState === "DRAINING" || drainState === "DRAINED") parts.push(badge(drainState, "warn"));

@@ -185,8 +185,15 @@ class SessionService:
             opening_equity = opening.get("equity_paise") if opening["positions"] else opening["cash_paise"]
         cache_hits = cache_usage.get("hit", 0)
         cache_calls = cache_hits + cache_usage.get("miss", 0)
+        from backend.funnel_optimization import detect_session_config_drift, effective_session_defaults
+
+        with store.connect() as conn:
+            eff_defaults = effective_session_defaults(conn)
+            cfg_drift = detect_session_config_drift(conn, current)
         return {
             "defaults": (SessionSettings.model_validate_json(baseline[0]) if baseline else SessionSettings()).model_dump(mode="json"),
+            "effective_defaults": eff_defaults,
+            "config_drift": cfg_drift,
             "active": {**current, "entry_cutoff": entry_cutoff(current), "settings": json.loads(current["settings"])}
             if current else None, "recent": past, "state": ("WIND_DOWN" if current["state"] == "ACTIVE" and
             now >= entry_cutoff(current) else current["state"]) if current else "IDLE",

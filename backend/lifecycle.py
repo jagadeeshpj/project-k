@@ -266,6 +266,11 @@ def authorize(store, config, close_at, *, now=None, quotes=None):
                 marks.append(paise(tick["price"]) * position["quantity"])
         if len(marks) == len(opening["positions"]):
             opening["equity_paise"] = opening["cash_paise"] + sum(marks)
+        from backend.funnel_optimization import build_session_config_snapshot, reconcile_new_session_config
+
+        config, reconciled_notes = reconcile_new_session_config(conn, config)
+        snap = build_session_config_snapshot(conn, config)
+        opening["config_snapshot"] = snap
         conn.execute("INSERT OR IGNORE INTO trading_days VALUES (?,?,?,?,0)",
                      (day_key(now), now, opening["cash_paise"], now))
         conn.execute("UPDATE trading_days SET last_reconciled_at=? WHERE trading_day=?", (now, day_key(now)))
@@ -276,6 +281,13 @@ def authorize(store, config, close_at, *, now=None, quotes=None):
         conn.execute("DELETE FROM worker_checkpoints WHERE worker='shutdown'")
         conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES ('session_defaults',?)", (config.model_dump_json(),))
         store.audit("session_started", {"id": identifier, "mode": config.mode}, conn)
+        store.audit("session_config_snapshot_recorded", {
+            "session_id": identifier,
+            "snapshot_hash": snap["snapshot_hash"],
+            "authorized_horizons": snap["authorized_horizons"],
+            "book_max_risk_rupees": snap["book_max_risk_rupees"],
+            "reconciled_notes": reconciled_notes,
+        }, conn)
     return identifier
 
 
@@ -505,7 +517,18 @@ def recover(store, *, now=None, graceful_marker: dict | None = None):
                {"interrupted": old["id"] if old else None, "recovery_required": count, "downtime_gap": gap, **state})
 
 
-def enqueue(store, session, row, priority=10, *, now=None):
+def enqueue(
+    store,
+    session,
+    row,
+    priority=10,
+    *,
+    now=None,
+    reserved_risk_paise=0,
+    reserved_cash_paise=0,
+    max_remaining_risk_paise=None,
+    max_available_cash_paise=None,
+):
     from backend.execution_trace import record_stage
 
     now = int(time()) if now is None else now
@@ -513,27 +536,78 @@ def enqueue(store, session, row, priority=10, *, now=None):
     key = f"{session['id']}:{row['symbol']}:{market_version}"
     if row.get("rotation_id"):
         key += ":" + row["rotation_id"]
+    req_risk = max(0, int(reserved_risk_paise or 0))
+    req_cash = max(0, int(reserved_cash_paise or 0))
     with store.connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
         current = active(conn)
         if not current or current["id"] != session["id"] or current["state"] != "ACTIVE" or now >= entry_cutoff(current):
             return
         expire_tasks(conn, now)
+        # Prevent duplicate active research tasks for the same symbol in the same session.
+        if conn.execute(
+            "SELECT 1 FROM research_tasks WHERE session_id=? AND symbol=? AND state IN ('queued','running') LIMIT 1",
+            (session["id"], row["symbol"]),
+        ).fetchone():
+            return
+        # Prevent duplicate admissions when symbol is already held, managed, or has an open/partial paper order.
+        if not row.get("rotation_id"):
+            sym_u = str(row["symbol"]).upper()
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            if "positions" in tables and conn.execute(
+                "SELECT 1 FROM positions WHERE UPPER(symbol)=? AND quantity > 0 LIMIT 1", (sym_u,)
+            ).fetchone():
+                return
+            if "managed_positions" in tables and conn.execute(
+                "SELECT 1 FROM managed_positions WHERE UPPER(symbol)=? LIMIT 1", (sym_u,)
+            ).fetchone():
+                return
+            if "paper_pending_orders" in tables and conn.execute(
+                "SELECT 1 FROM paper_pending_orders WHERE UPPER(symbol)=? AND state IN ('PENDING','PARTIALLY_FILLED') LIMIT 1",
+                (sym_u,),
+            ).fetchone():
+                return
+        # Atomic shared risk-budget & available-cash reservation check across concurrent admissions.
+        if req_risk > 0 or req_cash > 0:
+            queued_risk = 0
+            queued_cash = 0
+            for (p_raw,) in conn.execute(
+                "SELECT payload FROM research_tasks WHERE session_id=? AND state IN ('queued','running')",
+                (session["id"],),
+            ).fetchall():
+                if not p_raw:
+                    continue
+                try:
+                    p_obj = json.loads(p_raw)
+                    queued_risk += max(0, int(p_obj.get("reserved_risk_paise") or 0))
+                    queued_cash += max(0, int(p_obj.get("reserved_cash_paise") or 0))
+                except (TypeError, ValueError):
+                    pass
+            if max_remaining_risk_paise is not None and (queued_risk + req_risk > int(max_remaining_risk_paise)):
+                return
+            if max_available_cash_paise is not None and (queued_cash + req_cash > int(max_available_cash_paise)):
+                return
         count = conn.execute("SELECT COUNT(*) FROM research_tasks WHERE session_id=? AND state IN ('queued','running')",
                              (session["id"],)).fetchone()[0]
         if count < MAX_RESEARCH_QUEUE:
             identifier = str(uuid4())
             expires = min(entry_cutoff(current), now + 120)
+            payload_obj = {**row}
+            if req_risk > 0:
+                payload_obj["reserved_risk_paise"] = req_risk
+            if req_cash > 0:
+                payload_obj["reserved_cash_paise"] = req_cash
             inserted = conn.execute("""INSERT OR IGNORE INTO research_tasks(id,session_id,agent,symbol,type,priority,created,expires,state,
                          evidence_version,payload,idempotency_key,available_at) VALUES(?,?,'Main Brain',?,'review',?,?,?,'queued',?,?,?,?)""",
                          (identifier, session["id"], row["symbol"], priority, now, expires,
-                          market_version, json.dumps(row), key, now))
+                          market_version, json.dumps(payload_obj), key, now))
             if inserted.rowcount:
                 price = paise(row["price"]) if row.get("price") else None
+                opp_strategy = str(row.get("strategy") or PAPER_STRATEGY_VERSION)
                 conn.execute("""INSERT INTO opportunity_records(id,session_id,symbol,discovered,market_at,expires,reference_paise,strategy,state,rating)
                                 VALUES(?,?,?,?,?,?,?,?,'DISCOVERED',?)""",
                              (identifier, session["id"], row["symbol"], now, row.get("trade_time"), expires, price,
-                              PAPER_STRATEGY_VERSION, row.get("momentum_score")))
+                              opp_strategy, row.get("momentum_score")))
                 for stage, stamp in (("DISCOVERY", row.get("retrieved_at")), ("RANKING", row.get("ranked_at")),
                                      ("SCREENING", None)):
                     record_stage(conn, identifier, stage, row, recorded_at=stamp)
