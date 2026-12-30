@@ -13,16 +13,42 @@ Safety invariants:
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import time
 from typing import Any, Literal
+import uuid
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from backend.learning.config import load_learning_settings
 from backend.learning.provenance import assert_learning_eligible, normalize_data_source
+from backend.learning.schema import ensure_learning_schema
 
 CRITICAL_REVIEW_AGENT = "Critical Review"
+
+_HORIZON_DEFAULT_SECONDS = 86400
+_HORIZON_UNIT_SECONDS: dict[str, int] = {
+    "m": 60,
+    "h": 3600,
+    "d": 86400,
+    "w": 7 * 86400,
+}
+_HORIZON_NAMED_SECONDS: dict[str, int] = {
+    "intraday": 6 * 3600,
+    "day": 86400,
+    "swing": 5 * 86400,
+    "positional": 20 * 86400,
+    "long_term": 90 * 86400,
+}
+_HORIZON_DURATION_RE = re.compile(r"(?:^|[_\-\s])(\d+)\s*([mhdw])(?:$|[_\-\s])", re.IGNORECASE)
+_PREDICTION_TRACE_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("prediction_id", "TEXT"),
+    ("target_ts", "INTEGER"),
+    ("provider", "TEXT"),
+    ("model", "TEXT"),
+    ("verdict", "TEXT"),
+)
 
 Direction = Literal["UP", "DOWN", "FLAT", "ABSTAIN"]
 MoveBucket = Literal[
@@ -58,15 +84,92 @@ def _is_abstain_row(row: sqlite3.Row | dict[str, Any]) -> bool:
     return bool(row["abstain"]) or row["direction"] == "ABSTAIN"
 
 
+def _table_exists(conn: sqlite3.Connection, table_name: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+        (table_name,),
+    ).fetchone()
+    return row is not None
+
+
+def _table_columns(conn: sqlite3.Connection, table_name: str) -> set[str]:
+    return {str(row[1]) for row in conn.execute(f"PRAGMA table_info({table_name})").fetchall()}
+
+
+def _ensure_prediction_trace_columns(conn: sqlite3.Connection) -> None:
+    """Idempotently add traceability columns and unique prediction_id index."""
+    ensure_learning_schema(conn)
+    existing = _table_columns(conn, "learning_agent_predictions")
+    for col_name, col_type in _PREDICTION_TRACE_COLUMNS:
+        if col_name not in existing:
+            conn.execute(
+                f"ALTER TABLE learning_agent_predictions ADD COLUMN {col_name} {col_type}"
+            )
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_learning_agent_predictions_pid "
+        "ON learning_agent_predictions(prediction_id) WHERE prediction_id IS NOT NULL"
+    )
+
+
+def _horizon_seconds(horizon: str | None) -> int:
+    """Convert a horizon label (e.g. 'intraday', 'swing_5d', '30m') into seconds."""
+    if not horizon:
+        return _HORIZON_DEFAULT_SECONDS
+    norm = str(horizon).strip().lower()
+    if not norm:
+        return _HORIZON_DEFAULT_SECONDS
+    if norm in _HORIZON_NAMED_SECONDS:
+        return _HORIZON_NAMED_SECONDS[norm]
+    match = _HORIZON_DURATION_RE.search(norm)
+    if match:
+        qty = max(1, int(match.group(1)))
+        unit = match.group(2).lower()
+        return qty * _HORIZON_UNIT_SECONDS[unit]
+    if "intraday" in norm:
+        return _HORIZON_NAMED_SECONDS["intraday"]
+    if "swing" in norm:
+        return _HORIZON_NAMED_SECONDS["swing"]
+    if "positional" in norm:
+        return _HORIZON_NAMED_SECONDS["positional"]
+    return _HORIZON_DEFAULT_SECONDS
+
+
+def _parse_json_safe(raw: Any, default: Any) -> Any:
+    if raw is None or raw == "":
+        return default
+    if not isinstance(raw, str):
+        return raw
+    try:
+        return json.loads(raw)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return default
+
+
 def _row_to_prediction_dict(row: sqlite3.Row) -> dict[str, Any]:
     data = dict(row)
     raw_refs = data.get("evidence_refs_json")
     raw_risks = data.get("flagged_risks_json")
-    data["evidence_refs"] = json.loads(raw_refs) if raw_refs else []
-    data["flagged_risks"] = json.loads(raw_risks) if raw_risks else []
+    data["evidence_refs"] = _parse_json_safe(raw_refs, [])
+    data["flagged_risks"] = _parse_json_safe(raw_risks, [])
     data["abstain"] = bool(data.get("abstain"))
     if data.get("risk_materialized") is not None:
         data["risk_materialized"] = bool(data["risk_materialized"])
+    if not data.get("prediction_id") and data.get("id") is not None:
+        data["prediction_id"] = str(data["id"])
+    created_at = data.get("created_at")
+    duration_seconds = _horizon_seconds(data.get("horizon"))
+    target_ts = data.get("target_ts")
+    if target_ts is None and created_at is not None:
+        target_ts = int(created_at) + duration_seconds
+        data["target_ts"] = target_ts
+    data["outcome_horizon"] = {
+        "horizon": data.get("horizon"),
+        "duration_seconds": duration_seconds,
+        "target_ts": target_ts,
+    }
+    data.setdefault("provider", None)
+    data.setdefault("model", None)
+    data.setdefault("verdict", None)
     return data
 
 
@@ -130,6 +233,12 @@ def record_prediction(
     opportunity_id: str | None = None,
     regime: str | None = None,
     data_source: str = "SHADOW",
+    prediction_id: str | None = None,
+    provider: str | None = None,
+    model: str | None = None,
+    verdict: str | None = None,
+    target_ts: int | None = None,
+    created_at: int | None = None,
     conn: sqlite3.Connection | None = None,
 ) -> dict[str, Any] | None:
     """Persist a validated specialist prediction into ``learning_agent_predictions``.
@@ -143,11 +252,25 @@ def record_prediction(
     normalized_source = assert_learning_eligible(data_source, symbol)
     validated = SpecialistPrediction.model_validate(prediction)
     abstain_int = 1 if (validated.abstain or validated.direction == "ABSTAIN") else 0
-    created_at = int(time.time())
+    ts = int(time.time()) if created_at is None else int(created_at)
+    pid = (
+        prediction_id.strip()
+        if isinstance(prediction_id, str) and prediction_id.strip()
+        else f"pred-{uuid.uuid4().hex[:16]}"
+    )
+    resolved_target_ts = (
+        int(target_ts)
+        if target_ts is not None
+        else ts + _horizon_seconds(validated.horizon)
+    )
+    clean_provider = provider.strip() if isinstance(provider, str) and provider.strip() else None
+    clean_model = model.strip() if isinstance(model, str) and model.strip() else None
+    clean_verdict = verdict.strip() if isinstance(verdict, str) and verdict.strip() else None
     evidence_refs_json = json.dumps(validated.evidence_refs)
     flagged_risks_json = json.dumps(validated.flagged_risks)
 
     params = (
+        pid,
         decision_id,
         opportunity_id,
         symbol,
@@ -162,10 +285,15 @@ def record_prediction(
         regime,
         flagged_risks_json,
         normalized_source,
-        created_at,
+        ts,
+        resolved_target_ts,
+        clean_provider,
+        clean_model,
+        clean_verdict,
     )
     sql = """
         INSERT INTO learning_agent_predictions (
+            prediction_id,
             decision_id,
             opportunity_id,
             symbol,
@@ -180,19 +308,16 @@ def record_prediction(
             regime,
             flagged_risks_json,
             data_source,
-            created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            created_at,
+            target_ts,
+            provider,
+            model,
+            verdict
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """
 
-    if conn is not None:
-        cur = conn.execute(sql, params)
-        row = conn.execute(
-            "SELECT * FROM learning_agent_predictions WHERE id = ?",
-            (cur.lastrowid,),
-        ).fetchone()
-        return _row_to_prediction_dict(row)
-
-    with store.connect() as c:
+    def _insert(c: sqlite3.Connection) -> dict[str, Any]:
+        _ensure_prediction_trace_columns(c)
         cur = c.execute(sql, params)
         row = c.execute(
             "SELECT * FROM learning_agent_predictions WHERE id = ?",
@@ -200,10 +325,48 @@ def record_prediction(
         ).fetchone()
         return _row_to_prediction_dict(row)
 
+    if conn is not None:
+        return _insert(conn)
+
+    with store.connect() as c:
+        return _insert(c)
+
+
+def _lookup_prediction_row(
+    conn: sqlite3.Connection,
+    prediction_id: int | str,
+) -> sqlite3.Row | None:
+    if not _table_exists(conn, "learning_agent_predictions"):
+        return None
+    if isinstance(prediction_id, bool):
+        return None
+    cols = _table_columns(conn, "learning_agent_predictions")
+    if isinstance(prediction_id, int):
+        return conn.execute(
+            "SELECT * FROM learning_agent_predictions WHERE id = ?",
+            (prediction_id,),
+        ).fetchone()
+    raw = str(prediction_id).strip()
+    if not raw:
+        return None
+    if "prediction_id" in cols:
+        row = conn.execute(
+            "SELECT * FROM learning_agent_predictions WHERE prediction_id = ?",
+            (raw,),
+        ).fetchone()
+        if row is not None:
+            return row
+    if raw.isdigit():
+        return conn.execute(
+            "SELECT * FROM learning_agent_predictions WHERE id = ?",
+            (int(raw),),
+        ).fetchone()
+    return None
+
 
 def score_prediction(
     store,
-    prediction_id: int,
+    prediction_id: int | str,
     *,
     realized_outcome: float,
     direction_hit: bool | None = None,
@@ -216,13 +379,11 @@ def score_prediction(
     """
 
     def _apply(c: sqlite3.Connection) -> dict[str, Any]:
-        row = c.execute(
-            "SELECT * FROM learning_agent_predictions WHERE id = ?",
-            (prediction_id,),
-        ).fetchone()
+        row = _lookup_prediction_row(c, prediction_id)
         if row is None:
             raise ValueError(f"Prediction {prediction_id} not found")
 
+        row_pk = int(row["id"])
         scored_at = int(time.time())
         realized = float(realized_outcome)
         is_critical = _is_critical_review(row["agent"])
@@ -252,11 +413,11 @@ def score_prediction(
                    scored_at = ?
              WHERE id = ?
             """,
-            (realized, risk_int, brier_score, scored_at, prediction_id),
+            (realized, risk_int, brier_score, scored_at, row_pk),
         )
         updated = c.execute(
             "SELECT * FROM learning_agent_predictions WHERE id = ?",
-            (prediction_id,),
+            (row_pk,),
         ).fetchone()
         return _row_to_prediction_dict(updated)
 
@@ -264,6 +425,353 @@ def score_prediction(
         return _apply(conn)
     with store.connect() as c:
         return _apply(c)
+
+
+def _fetch_linked_outcomes(
+    conn: sqlite3.Connection,
+    pred: dict[str, Any],
+) -> list[dict[str, Any]]:
+    if not _table_exists(conn, "candidate_outcomes"):
+        return []
+    cols = _table_columns(conn, "candidate_outcomes")
+    direct_clauses: list[str] = []
+    direct_params: list[Any] = []
+
+    opp_id = pred.get("opportunity_id")
+    if opp_id and "candidate_id" in cols:
+        direct_clauses.append("candidate_id = ?")
+        direct_params.append(str(opp_id))
+    decision_id = pred.get("decision_id")
+    if decision_id is not None and "decision_id" in cols:
+        direct_clauses.append("decision_id = ?")
+        direct_params.append(int(decision_id))
+
+    refs = [str(r).strip() for r in (pred.get("evidence_refs") or []) if str(r).strip()]
+    if refs and "candidate_id" in cols:
+        cand_refs = list(
+            dict.fromkeys(
+                r[5:] if r.startswith("cand:") else r
+                for r in refs
+                if not r.startswith("outcome:")
+            )
+        )
+        if cand_refs:
+            ph = ",".join("?" for _ in cand_refs)
+            direct_clauses.append(f"candidate_id IN ({ph})")
+            direct_params.extend(cand_refs)
+    if refs and "id" in cols:
+        outcome_ids: list[int] = []
+        for r in refs:
+            if r.startswith("outcome:") and r[8:].isdigit():
+                outcome_ids.append(int(r[8:]))
+        if outcome_ids:
+            ph = ",".join("?" for _ in outcome_ids)
+            direct_clauses.append(f"id IN ({ph})")
+            direct_params.extend(outcome_ids)
+
+    rows: list[sqlite3.Row] = []
+    if direct_clauses:
+        sql = (
+            "SELECT * FROM candidate_outcomes WHERE "
+            + " OR ".join(direct_clauses)
+            + " ORDER BY id ASC"
+        )
+        rows = conn.execute(sql, direct_params).fetchall()
+
+    if not rows and "symbol" in cols:
+        symbol = str(pred.get("symbol") or "").strip().upper()
+        if symbol:
+            fallback_clauses = ["UPPER(symbol) = ?"]
+            fallback_params: list[Any] = [symbol]
+            created_at = pred.get("created_at")
+            if created_at is not None and "labeled_at" in cols:
+                fallback_clauses.append("labeled_at >= ?")
+                fallback_params.append(int(created_at))
+            horizon = str(pred.get("horizon") or "").strip().lower()
+            if horizon and "horizon" in cols:
+                fallback_clauses.append(
+                    "(horizon IS NULL OR horizon = '' OR LOWER(horizon) = ?)"
+                )
+                fallback_params.append(horizon)
+            sql = (
+                "SELECT * FROM candidate_outcomes WHERE "
+                + " AND ".join(fallback_clauses)
+                + " ORDER BY id ASC"
+            )
+            rows = conn.execute(sql, fallback_params).fetchall()
+
+    seen: set[int] = set()
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        item = dict(row)
+        row_id = item.get("id")
+        if row_id is not None:
+            if int(row_id) in seen:
+                continue
+            seen.add(int(row_id))
+        out.append(item)
+    return out
+
+
+def _fetch_linked_critic_reviews(
+    conn: sqlite3.Connection,
+    pred: dict[str, Any],
+    outcomes: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    if not _table_exists(conn, "learning_critic_reviews"):
+        return []
+    direct_clauses: list[str] = []
+    direct_params: list[Any] = []
+
+    decision_id = pred.get("decision_id")
+    if decision_id is not None:
+        direct_clauses.append("decision_id = ?")
+        direct_params.append(int(decision_id))
+
+    ref_ids: list[str] = []
+    if pred.get("opportunity_id"):
+        ref_ids.append(str(pred["opportunity_id"]))
+    for outcome in outcomes:
+        cid = outcome.get("candidate_id")
+        if cid:
+            ref_ids.append(str(cid))
+    ref_ids = list(dict.fromkeys(ref_ids))
+    if ref_ids:
+        ph = ",".join("?" for _ in ref_ids)
+        direct_clauses.append(f"ref_id IN ({ph})")
+        direct_params.extend(ref_ids)
+
+    rows: list[sqlite3.Row] = []
+    if direct_clauses:
+        sql = (
+            "SELECT * FROM learning_critic_reviews WHERE "
+            + " OR ".join(direct_clauses)
+            + " ORDER BY id ASC"
+        )
+        rows = conn.execute(sql, direct_params).fetchall()
+
+    if not rows:
+        symbol = str(pred.get("symbol") or "").strip().upper()
+        if symbol:
+            fallback_clauses = ["UPPER(symbol) = ?"]
+            fallback_params: list[Any] = [symbol]
+            horizon = str(pred.get("horizon") or "").strip().lower()
+            if horizon:
+                fallback_clauses.append(
+                    "(horizon IS NULL OR horizon = '' OR LOWER(horizon) = ?)"
+                )
+                fallback_params.append(horizon)
+            sql = (
+                "SELECT * FROM learning_critic_reviews WHERE "
+                + " AND ".join(fallback_clauses)
+                + " ORDER BY id ASC"
+            )
+            rows = conn.execute(sql, fallback_params).fetchall()
+
+    seen: set[int] = set()
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        item = dict(row)
+        row_id = int(item["id"])
+        if row_id in seen:
+            continue
+        seen.add(row_id)
+        item["hypotheses"] = _parse_json_safe(item.get("hypotheses_json"), [])
+        out.append(item)
+    return out
+
+
+def _collect_evidence_keys(
+    pred: dict[str, Any],
+    outcomes: list[dict[str, Any]],
+    critic_reviews: list[dict[str, Any]],
+) -> set[str]:
+    keys: set[str] = set()
+    pid = pred.get("prediction_id")
+    if pid:
+        keys.add(str(pid))
+        keys.add(f"pred:{pid}")
+    row_id = pred.get("id")
+    if row_id is not None:
+        keys.add(str(row_id))
+        keys.add(f"pred:{row_id}")
+    if pred.get("opportunity_id"):
+        opp = str(pred["opportunity_id"])
+        keys.add(opp)
+        keys.add(f"cand:{opp}")
+    if pred.get("decision_id") is not None:
+        did = str(pred["decision_id"])
+        keys.add(did)
+        keys.add(f"decision:{did}")
+    for ref in pred.get("evidence_refs") or []:
+        if ref:
+            keys.add(str(ref).strip())
+    for outcome in outcomes:
+        if outcome.get("id") is not None:
+            keys.add(f"outcome:{outcome['id']}")
+        cid = outcome.get("candidate_id")
+        if cid:
+            keys.add(str(cid))
+            keys.add(f"cand:{cid}")
+    for rev in critic_reviews:
+        rid = rev.get("id")
+        if rid is not None:
+            keys.add(f"critic:{rid}")
+            keys.add(f"rev:{rid}")
+            keys.add(f"review:{rid}")
+        ref_id = rev.get("ref_id")
+        if ref_id:
+            keys.add(str(ref_id))
+            if rev.get("ref_type"):
+                keys.add(f"{rev['ref_type']}:{ref_id}")
+        for hyp in rev.get("hypotheses") or []:
+            if isinstance(hyp, dict):
+                for eid in hyp.get("evidence_ids") or []:
+                    if eid:
+                        keys.add(str(eid).strip())
+    return keys
+
+
+def _fetch_linked_lessons(
+    conn: sqlite3.Connection,
+    pred: dict[str, Any],
+    evidence_keys: set[str],
+) -> list[dict[str, Any]]:
+    if not _table_exists(conn, "learning_lessons"):
+        return []
+    symbol = str(pred.get("symbol") or "").strip().upper()
+    horizon = str(pred.get("horizon") or "").strip().lower()
+    rows = conn.execute("SELECT * FROM learning_lessons ORDER BY id ASC").fetchall()
+
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        item = dict(row)
+        evidence_ids = _parse_json_safe(item.get("evidence_ids_json"), [])
+        if not isinstance(evidence_ids, list):
+            evidence_ids = []
+        evidence_set = {str(e).strip() for e in evidence_ids if str(e).strip()}
+
+        lesson_sym = str(item.get("symbol") or "").strip().upper() or None
+        lesson_hzn = str(item.get("horizon") or "").strip().lower() or None
+
+        evidence_match = bool(evidence_set & evidence_keys)
+        sym_hzn_match = bool(
+            symbol
+            and lesson_sym == symbol
+            and (lesson_hzn is None or not horizon or lesson_hzn == horizon)
+        )
+        if not (evidence_match or sym_hzn_match):
+            continue
+
+        item["evidence_ids"] = evidence_ids
+        item["validation_stats"] = _parse_json_safe(item.get("validation_stats_json"), None)
+        out.append(item)
+    return out
+
+
+def _fetch_linked_validations(
+    conn: sqlite3.Connection,
+    outcomes: list[dict[str, Any]],
+    lessons: list[dict[str, Any]],
+    evidence_keys: set[str],
+) -> list[dict[str, Any]]:
+    if not _table_exists(conn, "learning_validations"):
+        return []
+
+    holdout_keys: set[str] = set()
+    for lesson in lessons:
+        stats = lesson.get("validation_stats")
+        if isinstance(stats, dict) and stats.get("holdout_key"):
+            holdout_keys.add(str(stats["holdout_key"]))
+
+    proposal_ids: set[int] = set()
+    if _table_exists(conn, "learning_proposals") and evidence_keys:
+        for prow in conn.execute(
+            "SELECT id, evidence_ids_json FROM learning_proposals"
+        ).fetchall():
+            eids = _parse_json_safe(prow[1], [])
+            if isinstance(eids, list) and ({str(e).strip() for e in eids} & evidence_keys):
+                proposal_ids.add(int(prow[0]))
+
+    strategy_ids = {
+        str(o["strategy"]).strip()
+        for o in outcomes
+        if o.get("strategy") and str(o["strategy"]).strip()
+    }
+
+    clauses: list[str] = []
+    params: list[Any] = []
+    if holdout_keys:
+        ph = ",".join("?" for _ in holdout_keys)
+        clauses.append(f"holdout_key IN ({ph})")
+        params.extend(sorted(holdout_keys))
+    if proposal_ids:
+        ph = ",".join("?" for _ in proposal_ids)
+        clauses.append(f"proposal_id IN ({ph})")
+        params.extend(sorted(proposal_ids))
+    if strategy_ids:
+        ph = ",".join("?" for _ in strategy_ids)
+        clauses.append(f"strategy_id IN ({ph})")
+        params.extend(sorted(strategy_ids))
+
+    if not clauses:
+        return []
+
+    sql = (
+        "SELECT * FROM learning_validations WHERE "
+        + " OR ".join(clauses)
+        + " ORDER BY id ASC"
+    )
+    out: list[dict[str, Any]] = []
+    for row in conn.execute(sql, params).fetchall():
+        item = dict(row)
+        item["windows"] = _parse_json_safe(item.get("windows_json"), {})
+        item["parameters"] = _parse_json_safe(item.get("parameters_json"), {})
+        item["report"] = _parse_json_safe(item.get("report_json"), {})
+        out.append(item)
+    return out
+
+
+def get_prediction_trace(
+    conn: sqlite3.Connection,
+    prediction_id: int | str,
+) -> dict[str, Any] | None:
+    """Trace a prediction end-to-end across outcomes, critic reviews, lessons, and validations.
+
+    Returns ``None`` if the prediction is not found.
+    """
+    row = _lookup_prediction_row(conn, prediction_id)
+    if row is None:
+        return None
+
+    prediction = _row_to_prediction_dict(row)
+    prediction["timestamp"] = prediction.get("created_at")
+
+    candidate_outcomes = _fetch_linked_outcomes(conn, prediction)
+    critic_reviews = _fetch_linked_critic_reviews(conn, prediction, candidate_outcomes)
+    evidence_keys = _collect_evidence_keys(prediction, candidate_outcomes, critic_reviews)
+    lessons = _fetch_linked_lessons(conn, prediction, evidence_keys)
+    validations = _fetch_linked_validations(conn, candidate_outcomes, lessons, evidence_keys)
+
+    has_validated_lesson = any(
+        l.get("state") in ("VALIDATED", "ACTIVE") for l in lessons
+    )
+    trace_complete = bool(
+        candidate_outcomes
+        and critic_reviews
+        and lessons
+        and (validations or has_validated_lesson)
+    )
+
+    return {
+        "prediction_id": prediction["prediction_id"],
+        "prediction": prediction,
+        "candidate_outcomes": candidate_outcomes,
+        "critic_reviews": critic_reviews,
+        "lessons": lessons,
+        "validations": validations,
+        "trace_complete": trace_complete,
+    }
 
 
 def _compute_calibration_deciles(scored_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:

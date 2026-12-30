@@ -15,7 +15,7 @@ import time
 from typing import Any
 
 from backend.learning.config import load_learning_settings
-from backend.learning.provenance import assert_learning_eligible
+from backend.learning.provenance import assert_learning_eligible, is_excluded_source
 from backend.learning.schema import ensure_learning_schema
 
 LESSON_STATES: tuple[str, ...] = (
@@ -524,6 +524,80 @@ def get_advisory_notes_for_symbol(
     if len(full) <= cap:
         return full
     return full[:cap].rstrip()
+
+
+def retrieve_advisory_lessons(
+    conn: sqlite3.Connection,
+    *,
+    horizon: str | None = None,
+    symbol: str | None = None,
+    now: int | None = None,
+    require_enabled_flag: bool = True,
+) -> list[dict[str, Any]]:
+    """Retrieve non-expired, validated/active advisory lessons independent of AI provider.
+
+    When ``require_enabled_flag=True`` (default), returns ``[]`` unless the
+    persisted ``advisory_notes_enabled`` learning setting is explicitly ``True``.
+    Never auto-enables the flag, never returns expired/unvalidated/rejected/synthetic
+    lessons, and never relaxes risk limits.
+    """
+    ensure_learning_schema(conn)
+    if require_enabled_flag:
+        settings = load_learning_settings(conn)
+        if not bool(settings.advisory_notes_enabled):
+            return []
+
+    ts = _now_ts(now)
+    clauses: list[str] = [
+        "state IN ('VALIDATED', 'ACTIVE')",
+        "expires_at > ?",
+    ]
+    params: list[Any] = [ts]
+
+    norm_symbol = _normalize_symbol(symbol)
+    if norm_symbol is not None:
+        clauses.append("(UPPER(symbol) = ? OR symbol IS NULL)")
+        params.append(norm_symbol)
+
+    norm_horizon = horizon.strip().lower() if isinstance(horizon, str) and horizon.strip() else None
+    if norm_horizon is not None:
+        clauses.append("(LOWER(horizon) = ? OR horizon IS NULL)")
+        params.append(norm_horizon)
+
+    rows = conn.execute(
+        f"SELECT {_SELECT_COLS} FROM learning_lessons "
+        f"WHERE {' AND '.join(clauses)} "
+        "ORDER BY CASE state WHEN 'ACTIVE' THEN 0 ELSE 1 END, "
+        "COALESCE(activated_at, validated_at, created_at) DESC, id DESC",
+        params,
+    ).fetchall()
+
+    results: list[dict[str, Any]] = []
+    for row in rows:
+        item = _row_to_dict(row)
+        if is_excluded_source(item.get("data_source"), item.get("symbol")):
+            continue
+        if int(item["expires_at"]) <= ts:
+            continue
+        if item["state"] not in ("VALIDATED", "ACTIVE"):
+            continue
+        stats = item.get("validation_stats")
+        if isinstance(stats, dict) and stats.get("passed") is False:
+            continue
+
+        note_text = _truncate_clean(str(item["lesson_text"]), _HARD_MAX_NOTE_CHARS)
+        bounded_note = f"{_UNTRUSTED_PREFIX}{note_text}"[:_HARD_MAX_NOTE_CHARS].rstrip()
+        results.append(
+            {
+                **item,
+                "source_evidence": list(item["evidence_ids"]),
+                "text": item["lesson_text"],
+                "note": bounded_note,
+                "validation_status": item["state"],
+                "provider_independent": True,
+            }
+        )
+    return results
 
 
 def list_lessons(

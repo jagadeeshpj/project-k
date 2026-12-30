@@ -21,7 +21,10 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.learning import scheduler
-from backend.learning.accountability import compute_agent_accountability
+from backend.learning.accountability import (
+    compute_agent_accountability,
+    get_prediction_trace,
+)
 from backend.learning.approval import (
     approve_proposal,
     get_approval_queue,
@@ -66,8 +69,37 @@ from backend.learning.schema import ensure_learning_schema
 
 DATA_NOTICE = "No profitability claimed; validation stays INSUFFICIENT_DATA until thresholds are met."
 
+FLAG_METADATA: dict[str, dict[str, Any]] = {
+    "advisory_notes_enabled": {
+        "default": False,
+        "explicit_opt_in_required": True,
+        "auto_enable_allowed": False,
+        "description": (
+            "Opt-in only (default False). When explicitly enabled by the operator, "
+            "non-expired validated or active advisory lessons may be retrieved as "
+            "untrusted context notes. Never auto-enabled and never relaxes risk limits."
+        ),
+    },
+    "agent_predictions_enabled": {
+        "default": False,
+        "explicit_opt_in_required": True,
+        "auto_enable_allowed": False,
+        "description": (
+            "Opt-in only (default False). When explicitly enabled by the operator, "
+            "optional structured agent prediction metadata is parsed and recorded "
+            "for accuracy/Brier accountability without altering verdicts or risk limits."
+        ),
+    },
+}
+
 _PROPOSAL_STATUSES: tuple[str, ...] = ("OPEN", "VALIDATED", "APPROVED", "REJECTED", "EXPIRED")
 _ALLOWED_TRIGGER_JOBS: frozenset[str] = frozenset({"housekeeping"})
+
+
+class _SettingsPutBody(LearningSettings):
+    model_config = ConfigDict(extra="forbid")
+
+    flag_metadata: dict[str, Any] | None = None
 
 
 class PauseBody(BaseModel):
@@ -559,6 +591,17 @@ def learning_router(
         except ValueError as err:
             raise HTTPException(422, str(err)) from None
 
+    @router.get("/trace/{prediction_id}")
+    def learning_trace(request: Request, prediction_id: str):
+        localhost_settings(request)
+        store = current_store()
+        with store.connect() as conn:
+            ensure_learning_schema(conn)
+            trace = get_prediction_trace(conn, prediction_id)
+        if trace is None:
+            raise HTTPException(404, f"Prediction trace {prediction_id!r} not found")
+        return trace
+
     @router.get("/runs")
     def learning_runs(
         request: Request,
@@ -577,17 +620,22 @@ def learning_router(
         store = current_store()
         with store.connect() as conn:
             ensure_learning_schema(conn)
-            return load_learning_settings(conn).model_dump()
+            payload = load_learning_settings(conn).model_dump()
+        payload["flag_metadata"] = FLAG_METADATA
+        return payload
 
     # --- Mutating endpoints (all localhost-guarded and audited) ---
 
     @router.put("/settings")
-    def learning_settings_put(request: Request, settings: LearningSettings):
+    def learning_settings_put(request: Request, settings: _SettingsPutBody):
         localhost_settings(request)
         store = current_store()
         with store.connect() as conn:
             ensure_learning_schema(conn)
-        saved = save_learning_settings(store, settings, actor="operator")
+        clean_settings = LearningSettings.model_validate(
+            settings.model_dump(exclude={"flag_metadata"})
+        )
+        saved = save_learning_settings(store, clean_settings, actor="operator")
         return saved.model_dump()
 
     @router.post("/pause")
