@@ -513,6 +513,8 @@ from backend.demo_routes import demo_router
 app.include_router(demo_router)
 from backend.strategy_book import strategy_router
 app.include_router(strategy_router(lambda: store, localhost_settings))
+from backend.main_brain_allocator import main_brain_router
+app.include_router(main_brain_router(lambda: store, localhost_settings))
 from backend.learning.routes import learning_router
 app.include_router(learning_router(lambda: store, localhost_settings, sessions=sessions, rate_buckets=engine.rate_buckets))
 from backend.monitoring_routes import monitoring_router

@@ -105,6 +105,115 @@ window.addEventListener("nexus:view", load);
 window.addEventListener("hashchange", load);
 load();
 
+// Main Brain dynamic strategy controller. Recommends dynamic risk budgets & configs; never silently authorizes strategies.
+const mbHost = h("section", { class: "strat-sources main-brain-book", "aria-labelledby": "main-brain-h" });
+document.querySelector('section[data-views="settings"]')?.append(mbHost);
+
+const fmtRs = (v) => (v == null || Number.isNaN(Number(v)) ? "--" : `₹${Number(v).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`);
+const fmtTs = (ts) => (ts ? new Date(Number(ts) * 1000).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }) : "never");
+
+async function loadMainBrain() {
+  if (location.hash.split("/")[0] !== "#settings") return;
+  const head = h("h3", { id: "main-brain-h" }, "Main Brain Dynamic Strategy Controller");
+  let st;
+  try {
+    const res = await fetch("/api/main-brain/state", { cache: "no-store" });
+    if (!res.ok) throw new Error(detail(await res.json().catch(() => null)));
+    st = await res.json();
+  } catch (e) { mbHost.replaceChildren(head, stateMsg("error", `Main Brain unavailable: ${e.message}`)); return; }
+
+  const msg = h("span", { class: "strat-msg", role: "status" });
+  const isManaged = st.control?.mode === "main_brain_managed";
+  const budget = st.shared_risk_budget || {};
+  const inp = st.inputs_summary || {};
+  const pending = st.pending_approval;
+  const displayNames = st.display_names || STRAT_DISPLAY;
+
+  const act = async (url, opts, label) => {
+    msg.textContent = `${label}...`;
+    try {
+      const res = await fetch(url, { cache: "no-store", ...opts });
+      if (!res.ok) throw new Error(detail(await res.json().catch(() => null)));
+      await Promise.all([loadMainBrain(), loadStrategies()]);
+    } catch (e) { msg.textContent = e.message; }
+  };
+
+  const controlsRow = h("div", { class: "strat-row" },
+    h("div", { class: "strat-head" },
+      badge(isManaged ? "MAIN BRAIN MANAGED" : "MANUAL OVERRIDE", isManaged ? "pos" : "warn"),
+      badge(`Confidence ${Math.round((st.confidence || 0) * 100)}%`, "pos"),
+      h("span", { class: "news-meta" }, `Last updated: ${fmtTs(st.last_updated)} IST`),
+      h("button", { type: "button", class: "mb-refresh", onclick: () => act("/api/main-brain/recommend", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }, "Refreshing") }, "Refresh Recommendation"),
+      isManaged
+        ? h("button", { type: "button", class: "mb-override", onclick: () => act("/api/main-brain/mode", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode: "manual_override", reason: "ui_manual_override" }) }, "Switching to manual") }, "Manual Override")
+        : h("button", { type: "button", class: "mb-restore", onclick: () => act("/api/main-brain/restore", { method: "POST" }, "Restoring Main Brain") }, "Restore to Main Brain"),
+      msg));
+
+  const budgetRow = h("div", { class: "strat-row mb-budget" },
+    h("div", { class: "strat-line" },
+      h("span", { class: "mb-kpi" }, `Equity: ${fmtRs(budget.equity_rupees)}`),
+      h("span", { class: "mb-kpi" }, `Available Cash: ${fmtRs(budget.available_cash_rupees)}`),
+      h("span", { class: "mb-kpi" }, `Open Exposure: ${fmtRs(inp.committed_rupees)}`),
+      h("span", { class: "mb-kpi" }, `Daily Loss Headroom: ${fmtRs(budget.daily_loss_headroom_rupees)}`),
+      h("span", { class: "mb-kpi" }, `Shared Risk Budget: ${fmtRs(budget.portfolio_risk_rupees)} (${budget.portfolio_risk_pct ?? 0}%)`),
+      h("span", { class: "mb-kpi" }, `Regime: ${inp.market_regime || "NORMAL"}`),
+      h("span", { class: "mb-kpi" }, `ATR: ${inp.atr_pct ?? "--"}% · Spread: ${inp.spread_bps ?? "--"} bps`)),
+    h("p", { class: "strat-note" }, st.explanation || ""),
+    (st.safety_clamps && st.safety_clamps.length)
+      ? h("div", { class: "news-meta mb-clamps" }, `Safety clamps: ${st.safety_clamps.join(" | ")}`)
+      : null);
+
+  const pendingBlock = pending ? h("div", { class: "strat-row mb-pending", role: "region", "aria-label": "Pending Main Brain Approval" },
+    h("div", { class: "strat-head" },
+      badge("PENDING APPROVAL", "warn"),
+      h("code", {}, pending.proposal_id),
+      h("span", { class: "news-meta" }, `Confidence ${Math.round((pending.confidence || 0) * 100)}%`)),
+    h("p", { class: "strat-note" }, pending.explanation || ""),
+    (pending.auth_changes && pending.auth_changes.length)
+      ? h("ul", { class: "mb-diff-list" }, pending.auth_changes.map((ch) =>
+        h("li", {}, `${ch.display_name || ch.horizon}: ${ch.from ? "AUTHORIZED" : "OFF"} → ${ch.to ? "AUTHORIZED" : "OFF"} — ${ch.reason}`)))
+      : null,
+    h("div", { class: "strat-line" },
+      h("button", { type: "button", class: "mb-approve", onclick: () => act(`/api/main-brain/proposals/${encodeURIComponent(pending.proposal_id)}/approve`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ reason: "ui_approved" }) }, "Approving") }, "Approve Proposal"),
+      h("button", { type: "button", class: "mb-reject", onclick: () => act(`/api/main-brain/proposals/${encodeURIComponent(pending.proposal_id)}/reject`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ reason: "ui_rejected" }) }, "Rejecting") }, "Reject"))) : null;
+
+  const curMap = (st.current_config && st.current_config.strategies) || {};
+  const recMap = (st.recommended_config && st.recommended_config.strategies) || {};
+  const expMap = st.strategy_explanations || {};
+
+  const tableRows = Object.keys(recMap).map((hz) => {
+    const c = curMap[hz] || {};
+    const r = recMap[hz] || {};
+    const cState = c.research_only ? "RESEARCH ONLY" : (c.authorized ? "AUTHORIZED" : "OFF");
+    const rState = r.research_only ? "RESEARCH ONLY" : (r.authorized ? "AUTHORIZED" : "OFF");
+    return h("tr", {},
+      h("td", {}, h("strong", {}, displayNames[hz] || hz)),
+      h("td", {}, badge(cState, c.authorized && !c.research_only ? "pos" : "warn")),
+      h("td", {}, badge(rState, r.authorized && !r.research_only ? "pos" : "warn")),
+      h("td", { class: "perf-num" }, `₹${c.max_trade_risk_rupees ?? "--"} / ${c.risk_per_trade_pct ?? "--"}%`),
+      h("td", { class: "perf-num" }, `₹${r.max_trade_risk_rupees ?? "--"} / ${r.risk_per_trade_pct ?? "--"}%`),
+      h("td", { class: "perf-num" }, `${r.max_positions ?? "--"}`),
+      h("td", { class: "perf-num" }, `${r.min_score ?? "--"} / ${r.min_reward_risk ?? "--"}`),
+      h("td", {}, `${r.stop_policy || "--"} / ${r.exit_policy || "--"}`),
+      h("td", {}, `${r.min_hold_days ?? 0}-${r.max_hold_days ?? 0}d · ${r.eval_interval_seconds ?? "--"}s`),
+      h("td", { class: "news-meta" }, expMap[hz] || ""));
+  });
+
+  const table = h("div", { class: "perf-scroll" },
+    h("table", { class: "perf-table" },
+      h("caption", {}, "Dynamic (shared portfolio risk budget — no fixed strategy capital buckets). Multibagger is always RESEARCH ONLY and never enters the order path."),
+      h("thead", {}, h("tr", {},
+        h("th", {}, "Strategy"), h("th", {}, "Current"), h("th", {}, "Recommended"),
+        h("th", {}, "Cur Risk"), h("th", {}, "Rec Risk"), h("th", {}, "Max Pos"),
+        h("th", {}, "Score / R:R"), h("th", {}, "Stop / Exit"), h("th", {}, "Hold / Eval"), h("th", {}, "Explanation"))),
+      h("tbody", {}, ...tableRows)));
+
+  mbHost.replaceChildren(...[head, controlsRow, budgetRow, pendingBlock, table].filter(Boolean));
+}
+window.addEventListener("nexus:view", loadMainBrain);
+window.addEventListener("hashchange", loadMainBrain);
+loadMainBrain();
+
 // Autonomous paper strategies (multi-strategy engine + dynamic sizing). Backend validates and enforces everything; this only edits the book.
 const stratHost = h("section", { class: "strat-sources strategy-book", "aria-labelledby": "strategy-book-h" });
 document.querySelector('section[data-views="settings"]')?.append(stratHost);

@@ -237,6 +237,12 @@ def monitoring_router(current_store, localhost_settings, *, app_state=None, perf
         store = current_store()
         with store.connect() as conn:
             from backend.learning.accountability import compute_strategy_performance
+            from backend.main_brain_allocator import get_control_state, list_proposals
+
+            mb_ctrl = get_control_state(conn)
+            mb_hist = list_proposals(conn, limit=10)
+            mb_pending = sum(1 for p in mb_hist if p.get("status") == "PENDING_APPROVAL")
+            mb_last = mb_hist[0] if mb_hist else None
 
             payload = {
                 "worker_health": worker_health,
@@ -245,6 +251,13 @@ def monitoring_router(current_store, localhost_settings, *, app_state=None, perf
                 "agent_accuracy": _agent_accuracy(conn),
                 "learning_validations": _learning_validations(conn),
                 "strategy_metrics": compute_strategy_performance(conn),
+                "main_brain_status": {
+                    "mode": mb_ctrl["mode"],
+                    "last_proposal_id": mb_ctrl.get("last_proposal_id"),
+                    "pending_approval_count": mb_pending,
+                    "last_confidence": mb_last["confidence"] if mb_last else None,
+                    "multibagger_policy": "RESEARCH_ONLY_NO_ORDER_PATH",
+                },
                 "latency_percentiles": latency_percentiles(log_dir=perf_dir),
             }
         return JSONResponse(payload, headers={"Cache-Control": "no-store"})
