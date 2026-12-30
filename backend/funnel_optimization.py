@@ -18,7 +18,7 @@ from __future__ import annotations
 from datetime import datetime
 from hashlib import sha256
 import json
-from math import ceil, isfinite
+from math import ceil, floor, isfinite
 from time import time
 from typing import Any
 
@@ -28,17 +28,11 @@ from backend.shortlist_types import HORIZONS
 
 # Reuse engine's canonical positive categories constant locally to avoid circular imports.
 POSITIVE_NEWS_CATEGORIES = frozenset({"contracts", "expansion", "acquisition", "earnings_surprise", "rating"})
-_PROVIDER_CONCURRENCY_CAPS: dict[str, int] = {
-    "gemini": 2,
-    "groq": 1,
-    "openrouter": 1,
-    "ollama": 1,
-    "compatible": 1,
-}
 _EXECUTABLE_HORIZONS = ("intraday", "swing", "short_term", "long_term")
+_HORIZON_PRIORITY = {"intraday": 0, "swing": 1, "short_term": 2, "long_term": 3}
 _OPENING_START = (9, 15)
 _OPENING_END = (10, 0)
-_SNAPSHOT_VERSION = 1
+_SNAPSHOT_VERSION = 2
 
 
 def _finite_float(val: Any) -> float | None:
@@ -222,33 +216,140 @@ def rank_opening_candidates(
     return ranked, dropped
 
 
+def provider_concurrency_plan(
+    store: Any,
+    rate_buckets: Any = None,
+    *,
+    base_max: int = 2,
+    hard_cap: int = 3,
+    roles_per_review: int = 5,
+    role_timeout_s: float = 25.0,
+    now: int | None = None,
+) -> dict[str, Any]:
+    """Compute bounded specialist-review concurrency respecting semaphores, pacing, and 25s role timeout.
+
+    Strictly FREE_ONLY: inspects only verified free, non-exhausted, non-cooled-down providers.
+    When all configured free providers are unavailable, returns admit_new=False so coroutines
+    never accumulate behind unavailable provider slots.
+    """
+    fallback = max(1, min(int(base_max), int(hard_cap)))
+    if store is None:
+        return {
+            "admit_new": True,
+            "max_concurrent_reviews": fallback,
+            "deferral_reason": None,
+            "eligible_providers": [],
+            "safe_specialist_calls": fallback * roles_per_review,
+            "total_calls_per_sec": None,
+        }
+    try:
+        from backend.ai_router import (
+            DEFAULT_MODEL_PACING,
+            DEFAULT_PROVIDER_CONCURRENCY,
+            DEFAULT_PROVIDER_PACING,
+        )
+        from backend.learning.provider_discovery import discover_free_learning_providers
+
+        with store.connect() as conn:
+            disc = discover_free_learning_providers(conn, rate_buckets=rate_buckets, now=now)
+        summary = disc.get("summary") or {}
+        eligible = disc.get("eligible") or []
+        configured_count = int(summary.get("configured") or 0)
+        if configured_count == 0 and not eligible:
+            # Minimal test DB without ai_router profiles configured.
+            return {
+                "admit_new": True,
+                "max_concurrent_reviews": fallback,
+                "deferral_reason": None,
+                "eligible_providers": [],
+                "safe_specialist_calls": fallback * roles_per_review,
+                "total_calls_per_sec": None,
+            }
+        if not eligible:
+            return {
+                "admit_new": False,
+                "max_concurrent_reviews": 0,
+                "deferral_reason": summary.get("deferral_reason") or "NO_ELIGIBLE_FREE_PROVIDERS",
+                "eligible_providers": [],
+                "safe_specialist_calls": 0,
+                "total_calls_per_sec": 0.0,
+            }
+
+        # Pick best active latency/pacing per provider respecting AIRouter's real semaphore caps.
+        per_provider: dict[str, dict[str, float]] = {}
+        for item in eligible:
+            prov = str(item.get("provider") or "").lower()
+            if not prov or prov == "gemini_paid":
+                continue
+            model = str(item.get("model") or "")
+            avg_ms = _finite_float(item.get("avg_latency_ms"))
+            lat_s = max(0.5, (avg_ms / 1000.0) if (avg_ms is not None and avg_ms > 0) else 3.0)
+            p_pace = float(DEFAULT_PROVIDER_PACING.get(prov, 0.5))
+            m_pace = float(DEFAULT_MODEL_PACING.get((prov, model), 0.0))
+            eff_pace = max(p_pace, m_pace)
+            cycle_s = lat_s + eff_pace
+            prev = per_provider.get(prov)
+            if prev is None or cycle_s < prev["cycle_s"]:
+                per_provider[prov] = {
+                    "slots": float(max(1, int(DEFAULT_PROVIDER_CONCURRENCY.get(prov, 1)))),
+                    "cycle_s": cycle_s,
+                }
+
+        if not per_provider:
+            return {
+                "admit_new": False,
+                "max_concurrent_reviews": 0,
+                "deferral_reason": "NO_ELIGIBLE_FREE_PROVIDERS",
+                "eligible_providers": [],
+                "safe_specialist_calls": 0,
+                "total_calls_per_sec": 0.0,
+            }
+
+        total_cps = sum(info["slots"] / info["cycle_s"] for info in per_provider.values())
+        # Reserve 40% of the per-role timeout budget for retries/failover and parsing.
+        budget_s = max(3.0, float(role_timeout_s) * 0.6)
+        safe_calls = floor(total_cps * budget_s)
+        max_reviews = min(int(hard_cap), max(1, safe_calls // max(1, int(roles_per_review))))
+        return {
+            "admit_new": True,
+            "max_concurrent_reviews": max_reviews,
+            "deferral_reason": None,
+            "eligible_providers": sorted(per_provider.keys()),
+            "safe_specialist_calls": int(safe_calls),
+            "total_calls_per_sec": round(total_cps, 4),
+        }
+    except Exception:
+        return {
+            "admit_new": True,
+            "max_concurrent_reviews": fallback,
+            "deferral_reason": None,
+            "eligible_providers": [],
+            "safe_specialist_calls": fallback * roles_per_review,
+            "total_calls_per_sec": None,
+        }
+
+
 def provider_aware_concurrency(
     store: Any,
     rate_buckets: Any = None,
     *,
     base_max: int = 2,
-    hard_cap: int = 4,
+    hard_cap: int = 3,
+    roles_per_review: int = 5,
+    role_timeout_s: float = 25.0,
     now: int | None = None,
 ) -> int:
-    """Compute safe parallel specialist-review concurrency from live free provider capacity."""
-    fallback = max(1, min(int(base_max), int(hard_cap)))
-    if store is None:
-        return fallback
-    try:
-        from backend.learning.provider_discovery import discover_free_learning_providers
-
-        with store.connect() as conn:
-            disc = discover_free_learning_providers(conn, rate_buckets=rate_buckets, now=now)
-        eligible = disc.get("eligible") or []
-        if not eligible:
-            return fallback
-        providers_seen = {str(p.get("provider") or "").lower() for p in eligible if p.get("provider")}
-        if not providers_seen:
-            return fallback
-        total_slots = sum(_PROVIDER_CONCURRENCY_CAPS.get(prov, 1) for prov in providers_seen)
-        return max(1, min(int(hard_cap), total_slots))
-    except Exception:
-        return fallback
+    """Return safe parallel specialist-review count from provider_concurrency_plan()."""
+    plan = provider_concurrency_plan(
+        store,
+        rate_buckets=rate_buckets,
+        base_max=base_max,
+        hard_cap=hard_cap,
+        roles_per_review=roles_per_review,
+        role_timeout_s=role_timeout_s,
+        now=now,
+    )
+    return int(plan["max_concurrent_reviews"])
 
 
 def opening_admission_cap(
@@ -258,17 +359,211 @@ def opening_admission_cap(
     concurrency: int,
     is_opening: bool,
 ) -> int:
-    """Bound new admissions during 09:15-10:00 IST so the queue stays drainable inside 120s."""
+    """Bound new admissions during 09:15-10:00 IST to avoid timeout-heavy queue storms."""
     cap = max(0, int(base_capacity))
     if not is_opening:
         return cap
-    max_depth = max(1, int(concurrency) * 2)
+    if int(concurrency) <= 0:
+        return 0
+    max_depth = max(1, int(concurrency) + 1)
     return max(0, min(cap, max_depth - max(0, int(queued_open))))
 
 
 # ---------------------------------------------------------------------------
 # 2. Multi-Strategy Independent Routing
 # ---------------------------------------------------------------------------
+
+def _table_exists(conn: Any, name: str) -> bool:
+    return bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone())
+
+
+def load_admission_risk_state(conn: Any) -> dict[str, Any]:
+    """Load complete duplicate-exposure, available-cash, and shared risk-budget state."""
+    held: set[str] = set()
+    managed: set[str] = set()
+    pending_syms: set[str] = set()
+    active_task_syms: set[str] = set()
+
+    if _table_exists(conn, "positions"):
+        held = {str(r[0]).upper() for r in conn.execute("SELECT symbol FROM positions WHERE quantity > 0").fetchall() if r[0]}
+    if _table_exists(conn, "managed_positions"):
+        managed = {str(r[0]).upper() for r in conn.execute("SELECT symbol FROM managed_positions").fetchall() if r[0]}
+    if _table_exists(conn, "paper_pending_orders"):
+        pending_syms = {
+            str(r[0]).upper()
+            for r in conn.execute(
+                "SELECT symbol FROM paper_pending_orders WHERE state IN ('PENDING','PARTIALLY_FILLED')"
+            ).fetchall()
+            if r[0]
+        }
+    queued_risk_paise = 0
+    queued_cash_paise = 0
+    if _table_exists(conn, "research_tasks"):
+        for sym, payload_raw in conn.execute(
+            "SELECT symbol, payload FROM research_tasks WHERE state IN ('queued','running')"
+        ).fetchall():
+            if sym:
+                active_task_syms.add(str(sym).upper())
+            if payload_raw:
+                try:
+                    p = json.loads(payload_raw)
+                    queued_risk_paise += max(0, int(p.get("reserved_risk_paise") or 0))
+                    queued_cash_paise += max(0, int(p.get("reserved_cash_paise") or 0))
+                except (TypeError, ValueError):
+                    pass
+
+    cash_paise = 0
+    if _table_exists(conn, "settings"):
+        cash_row = conn.execute("SELECT value FROM settings WHERE key='cash'").fetchone()
+        if cash_row and cash_row[0] is not None:
+            try:
+                cash_paise = max(0, paise(cash_row[0]))
+            except (TypeError, ValueError):
+                cash_paise = 0
+
+    cash_reserved_paise = 0
+    try:
+        from backend.rotation import cash_reserved
+        cash_reserved_paise = max(0, int(cash_reserved(conn)))
+    except Exception:
+        cash_reserved_paise = 0
+
+    pending_reserved = 0
+    try:
+        from backend.paper_execution import pending_reserved_paise
+        pending_reserved = max(0, int(pending_reserved_paise(conn)))
+    except Exception:
+        pending_reserved = 0
+
+    available_cash_before_queue_paise = max(0, cash_paise - cash_reserved_paise - pending_reserved)
+    available_cash_paise = max(0, available_cash_before_queue_paise - queued_cash_paise)
+
+    shared_budget_paise: int | None = None
+    allocator_remaining_risk_paise: int | None = None
+    remaining_risk_paise: int | None = None
+    try:
+        from backend.main_brain_allocator import compute_dynamic_recommendation, gather_allocator_inputs
+
+        alloc_in = gather_allocator_inputs(conn)
+        rec = compute_dynamic_recommendation(alloc_in)
+        srb = rec.get("shared_risk_budget") or {}
+        shared_budget_paise = max(0, int(round(float(srb.get("portfolio_risk_rupees") or 0.0) * 100)))
+        allocator_remaining_risk_paise = max(0, int(round(float(srb.get("remaining_risk_rupees") or 0.0) * 100)))
+        remaining_risk_paise = max(0, allocator_remaining_risk_paise - queued_risk_paise)
+    except Exception:
+        shared_budget_paise = None
+        allocator_remaining_risk_paise = None
+        remaining_risk_paise = None
+
+    return {
+        "held_positions": held,
+        "managed_positions": managed,
+        "pending_order_symbols": pending_syms,
+        "active_task_symbols": active_task_syms,
+        "blocked_symbols": held | managed | pending_syms | active_task_syms,
+        "cash_paise": cash_paise,
+        "cash_reserved_paise": cash_reserved_paise,
+        "pending_reserved_paise": pending_reserved,
+        "queued_cash_reserved_paise": queued_cash_paise,
+        "available_cash_before_queue_paise": available_cash_before_queue_paise,
+        "available_cash_paise": available_cash_paise,
+        "shared_budget_paise": shared_budget_paise,
+        "queued_risk_reserved_paise": queued_risk_paise,
+        "allocator_remaining_risk_paise": allocator_remaining_risk_paise,
+        "remaining_risk_paise": remaining_risk_paise,
+    }
+
+
+def estimate_candidate_reservations(
+    row: dict[str, Any],
+    plan: Any,
+    *,
+    max_session_risk_rupees: float | int | None = None,
+    available_cash_paise: int = 0,
+) -> tuple[int, int]:
+    """Deterministically estimate (reserved_risk_paise, reserved_cash_paise) before enqueue."""
+    plan_risk = _finite_float(getattr(plan, "max_trade_risk_rupees", None)) or 0.0
+    sess_risk = _finite_float(max_session_risk_rupees)
+    eff_risk_rupees = min(plan_risk, sess_risk) if (sess_risk is not None and sess_risk > 0 and plan_risk > 0) else (plan_risk or sess_risk or 0.0)
+    risk_paise = max(0, int(round(eff_risk_rupees * 100)))
+
+    cap_rupees = getattr(plan, "capital_rupees", None)
+    stop_pct = max(0.5, float(getattr(plan, "stop_pct", 2.0) or 2.0))
+    # Capital needed to risk `risk_paise` at `stop_pct`, capped by strategy capital cap & available cash.
+    risk_implied_cash = int(round(risk_paise / (stop_pct / 100.0))) if risk_paise > 0 else 0
+    price = _finite_float(row.get("price"))
+    one_share_paise = paise(price) if (price is not None and price > 0) else 0
+    desired_cash = max(risk_implied_cash, one_share_paise)
+    if cap_rupees is not None:
+        desired_cash = min(desired_cash, max(0, int(cap_rupees) * 100))
+    cash_paise = min(max(0, int(available_cash_paise)), desired_cash) if available_cash_paise > 0 else 0
+    return risk_paise, cash_paise
+
+
+def _strategy_qualification(
+    hz: str,
+    row: dict[str, Any],
+    plan: Any,
+    *,
+    indicators: dict[str, Any] | None,
+    fundamentals: dict[str, Any] | None,
+    hinted: str | None,
+) -> tuple[bool, str | None]:
+    """Enforce genuine strategy-specific evidence suitability (no R:R-only fallback into long_term)."""
+    ind = indicators if isinstance(indicators, dict) else {}
+    fund = fundamentals if isinstance(fundamentals, dict) else {}
+    ind_req = getattr(plan, "indicator_requirements", None) or {}
+    fund_req = getattr(plan, "fundamental_requirements", None) or {}
+    max_fund_age = float(getattr(plan, "max_fundamental_age_days", 135) or 135)
+
+    if hz == "intraday":
+        return True, None
+
+    if hz == "swing":
+        if hinted == "swing":
+            return True, None
+        daily_trend = str(ind.get("daily_trend") or row.get("daily_trend") or "").upper()
+        breakout = bool(ind.get("breakout_signal") or row.get("breakout_signal"))
+        pullback = bool(ind.get("pullback_signal") or row.get("pullback_signal"))
+        rs_5d = _finite_float(ind.get("relative_strength_5d") if ind.get("relative_strength_5d") is not None else row.get("relative_strength_5d"))
+        rvol = _finite_float(ind.get("rvol") if ind.get("rvol") is not None else row.get("relative_volume"))
+        min_rvol = float(ind_req.get("min_rvol", 1.2))
+        has_trigger = breakout or pullback or (rs_5d is not None and rs_5d > 0)
+        vol_ok = True if rvol is None else (rvol >= min_rvol)
+        if daily_trend == "BULLISH" and has_trigger and vol_ok:
+            return True, None
+        return False, "SWING_QUALIFICATION_MISSING"
+
+    if hz == "short_term":
+        if hinted == "short_term":
+            return True, None
+        weekly_trend = str(ind.get("weekly_trend") or row.get("weekly_trend") or "").upper()
+        fund_age = _finite_float(fund.get("age_days"))
+        if weekly_trend == "BULLISH" and fund_age is not None and fund_age <= max_fund_age:
+            return True, None
+        return False, "POSITIONAL_QUALIFICATION_MISSING"
+
+    if hz == "long_term":
+        # Intraday momentum candidates must NEVER become long_term without independent fundamental qualification.
+        fund_age = _finite_float(fund.get("age_days"))
+        rev_g = _finite_float(fund.get("revenue_growth_pct"))
+        pat_g = _finite_float(fund.get("profit_growth_pct"))
+        dte = _finite_float(fund.get("debt_to_equity"))
+        roe = _finite_float(fund.get("roe_pct"))
+        ocf_pos = fund.get("positive_ocf")
+        if (
+            fund_age is None or fund_age > max_fund_age
+            or rev_g is None or rev_g < float(fund_req.get("min_revenue_growth_pct", 10.0))
+            or pat_g is None or pat_g < float(fund_req.get("min_profit_growth_pct", 10.0))
+            or dte is None or dte > float(fund_req.get("max_debt_to_equity", 1.0))
+            or roe is None or roe < float(fund_req.get("min_roe_pct", 12.0))
+            or ocf_pos is not True
+        ):
+            return False, "LONG_TERM_QUALIFICATION_MISSING"
+        return True, None
+
+    return False, "UNKNOWN_HORIZON"
+
 
 def route_candidate_strategies(
     row: dict[str, Any],
@@ -278,14 +573,20 @@ def route_candidate_strategies(
     config: Any = None,
     live_session: bool = False,
     open_positions: set[str] | dict[str, Any] | None = None,
+    blocked_symbols: set[str] | None = None,
     cash_paise: int = 0,
+    available_cash_paise: int | None = None,
+    remaining_risk_paise: int | None = None,
+    max_session_risk_rupees: float | int | None = None,
     indicators: dict[str, Any] | None = None,
+    fundamentals: dict[str, Any] | None = None,
     slippage_bps: int = 5,
     impact_bps: int = 5,
 ) -> dict[str, Any]:
-    """Evaluate every strategy independently; intraday cutoffs apply ONLY to intraday."""
+    """Evaluate every strategy independently with genuine horizon suitability & shared risk checks."""
     symbol = str(row.get("symbol") or "").upper()
-    held_set = {str(s).upper() for s in (open_positions or ())}
+    held_set = {str(s).upper() for s in (open_positions or ())} | {str(s).upper() for s in (blocked_symbols or ())}
+    eff_cash_paise = max(0, int(available_cash_paise if available_cash_paise is not None else cash_paise))
     mscore = _finite_float(row.get("momentum_score")) or 0.0
     price = _finite_float(row.get("price"))
     raw_spread = _finite_float(row.get("spread"))
@@ -295,6 +596,7 @@ def route_candidate_strategies(
         hinted = None
 
     ind = indicators if isinstance(indicators, dict) else (row.get("indicators") if isinstance(row.get("indicators"), dict) else None)
+    fund = fundamentals if isinstance(fundamentals, dict) else (row.get("fundamentals") if isinstance(row.get("fundamentals"), dict) else None)
     eff_slippage = int(getattr(config, "paper_slippage_bps", slippage_bps) if config is not None else slippage_bps)
     eff_impact = int(getattr(config, "paper_impact_bps", impact_bps) if config is not None else impact_bps)
     anti_chase_on = bool(getattr(config, "intraday_anti_chase_enabled", True)) if config is not None else True
@@ -304,7 +606,7 @@ def route_candidate_strategies(
 
     per_strategy: dict[str, dict[str, Any]] = {}
     research_only_horizons: list[str] = []
-    eligible_exec: list[tuple[str, float, float, dict[str, Any] | None]] = []
+    eligible_exec: list[tuple[str, float, float, dict[str, Any] | None, int, int]] = []
 
     for hz in HORIZONS:
         plan = strategies.get(hz)
@@ -326,6 +628,9 @@ def route_candidate_strategies(
             continue
         if symbol in held_set:
             per_strategy[hz] = {"eligible": False, "executable": False, "reason": "ALREADY_HELD"}
+            continue
+        if remaining_risk_paise is not None and int(remaining_risk_paise) <= 0:
+            per_strategy[hz] = {"eligible": False, "executable": False, "reason": "SHARED_RISK_BUDGET_EXHAUSTED"}
             continue
 
         min_score = float(getattr(plan, "min_score", 70))
@@ -374,9 +679,19 @@ def route_candidate_strategies(
                     }
                     continue
 
-        # Strategy-specific cost-feasibility evaluation
+        # Genuine strategy-specific suitability qualification (no R:R-only fallback into long_term!).
+        qual_ok, qual_reason = _strategy_qualification(
+            hz, row, plan, indicators=ind, fundamentals=fund, hinted=hinted
+        )
+        if not qual_ok:
+            per_strategy[hz] = {"eligible": False, "executable": False, "reason": qual_reason}
+            continue
+
+        # Strategy-specific cost-feasibility evaluation using AVAILABLE cash (after reservations).
         cap_rupees = getattr(plan, "capital_rupees", None)
-        plan_cap_paise = int(cap_rupees) * 100 if cap_rupees is not None else max(0, int(cash_paise))
+        plan_cap_paise = min(int(cap_rupees) * 100, eff_cash_paise) if (cap_rupees is not None and eff_cash_paise > 0) else (
+            int(cap_rupees) * 100 if cap_rupees is not None else eff_cash_paise
+        )
         cost_feas = None
         if price is not None and price > 0 and plan_cap_paise > 0:
             try:
@@ -404,6 +719,19 @@ def route_candidate_strategies(
             }
             continue
 
+        res_risk, res_cash = estimate_candidate_reservations(
+            row, plan, max_session_risk_rupees=max_session_risk_rupees, available_cash_paise=eff_cash_paise
+        )
+        if remaining_risk_paise is not None and res_risk > int(remaining_risk_paise):
+            per_strategy[hz] = {
+                "eligible": False,
+                "executable": False,
+                "reason": "SHARED_RISK_BUDGET_EXHAUSTED",
+                "estimated_risk_paise": res_risk,
+                "remaining_risk_paise": int(remaining_risk_paise),
+            }
+            continue
+
         net_rr = float(cost_feas.get("net_reward_risk") or getattr(plan, "min_reward_risk", 1.5)) if cost_feas else float(getattr(plan, "min_reward_risk", 1.5))
         score_margin = mscore - min_score
         per_strategy[hz] = {
@@ -415,9 +743,11 @@ def route_candidate_strategies(
             "stop_pct": float(getattr(plan, "stop_pct", 0.0)),
             "target_pct": float(getattr(plan, "target_pct", 0.0)),
             "max_trade_risk_rupees": float(getattr(plan, "max_trade_risk_rupees", 0.0)),
+            "estimated_risk_paise": res_risk,
+            "estimated_capital_paise": res_cash,
             "exit_policy": "same_day_square_off" if hz == "intraday" else "multi_day_trailing_stop",
         }
-        eligible_exec.append((hz, net_rr, score_margin, cost_feas))
+        eligible_exec.append((hz, net_rr, score_margin, cost_feas, res_risk, res_cash))
 
     if not eligible_exec:
         reasons = [per_strategy[h]["reason"] for h in _EXECUTABLE_HORIZONS if h in per_strategy]
@@ -429,15 +759,17 @@ def route_candidate_strategies(
             "research_only_horizons": research_only_horizons,
             "per_strategy": per_strategy,
             "cost_feasibility": None,
+            "estimated_risk_paise": 0,
+            "estimated_capital_paise": 0,
             "rejection_reason": top_reason,
         }
 
-    # Respect explicit eligible executable hint; otherwise pick highest (net R:R, score_margin).
+    # Prefer explicit eligible hint; else nearest qualified horizon (never R:R-only jump to long_term).
     chosen = next((item for item in eligible_exec if hinted and item[0] == hinted), None)
     if chosen is None:
-        eligible_exec.sort(key=lambda item: (-item[1], -item[2], item[0]))
+        eligible_exec.sort(key=lambda item: (_HORIZON_PRIORITY.get(item[0], 99), -item[2], -item[1], item[0]))
         chosen = eligible_exec[0]
-    sel_hz, _, _, sel_cost = chosen
+    sel_hz, _, _, sel_cost, sel_risk, sel_cash = chosen
     return {
         "symbol": symbol,
         "selected_horizon": sel_hz,
@@ -445,6 +777,8 @@ def route_candidate_strategies(
         "research_only_horizons": research_only_horizons,
         "per_strategy": per_strategy,
         "cost_feasibility": sel_cost,
+        "estimated_risk_paise": sel_risk,
+        "estimated_capital_paise": sel_cash,
         "rejection_reason": None,
     }
 
@@ -713,14 +1047,74 @@ def _book_summary(book: Any) -> tuple[dict[str, dict[str, Any]], list[str], int]
             "authorized": bool(getattr(s, "authorized", False)),
             "research_only": is_ro,
             "capital_rupees": getattr(s, "capital_rupees", None),
+            "max_positions": int(getattr(s, "max_positions", 1) or 1),
             "max_trade_risk_rupees": risk_val,
+            "min_hold_days": int(getattr(s, "min_hold_days", 0) or 0),
+            "max_hold_days": int(getattr(s, "max_hold_days", 0) or 0),
             "min_score": float(getattr(s, "min_score", 0)),
             "min_reward_risk": float(getattr(s, "min_reward_risk", 0)),
             "stop_pct": float(getattr(s, "stop_pct", 0)),
             "target_pct": float(getattr(s, "target_pct", 0)),
+            "entry_cutoff_hhmm": getattr(s, "entry_cutoff_hhmm", None),
+            "fundamental_requirements": dict(getattr(s, "fundamental_requirements", None) or {}),
+            "indicator_requirements": dict(getattr(s, "indicator_requirements", None) or {}),
         }
     book_max_risk = max(1, min(250, max(max_risks, default=250)))
     return strat_map, auth_horizons, book_max_risk
+
+
+def reconcile_new_session_config(conn: Any, config: Any) -> tuple[Any, list[str]]:
+    """Reconcile a NEW session's settings with the live Strategy Book (tightening only)."""
+    from backend import strategy_book
+
+    book = strategy_book.load(conn)
+    _, _, book_max_risk = _book_summary(book)
+    notes: list[str] = []
+    req_risk = int(getattr(config, "max_position_risk_rupees", book_max_risk))
+    if req_risk > book_max_risk:
+        notes.append(f"max_position_risk_rupees:{req_risk}->{book_max_risk}")
+        config = config.model_copy(update={"max_position_risk_rupees": book_max_risk})
+    return config, notes
+
+
+def session_strategies_from_snapshot(conn: Any, session_row: dict[str, Any] | None) -> tuple[dict[str, Any], str]:
+    """Return the effective strategy map for a session from its immutable config_snapshot.
+
+    Existing sessions are never silently modified: if a valid config_snapshot exists, Engine
+    consumes the snapshotted strategy settings even if the live Strategy Book changes later.
+    Legacy sessions without a snapshot fall back read-only to the live Strategy Book.
+    """
+    from backend import strategy_book
+
+    live_strategies = dict(strategy_book.load(conn).strategies)
+    if not session_row:
+        return live_strategies, "live_strategy_book"
+    row_map = dict(session_row)
+    try:
+        opening = json.loads(row_map.get("opening") or "{}")
+    except (TypeError, ValueError):
+        return live_strategies, "live_strategy_book_legacy"
+    snap = opening.get("config_snapshot") if isinstance(opening, dict) else None
+    snap_book = snap.get("strategy_book") if isinstance(snap, dict) else None
+    if not isinstance(snap_book, dict) or not snap_book:
+        return live_strategies, "live_strategy_book_legacy"
+
+    rebuilt: dict[str, Any] = {}
+    for hz, live_strat in live_strategies.items():
+        raw_cfg = snap_book.get(hz)
+        if not isinstance(raw_cfg, dict):
+            rebuilt[hz] = live_strat
+            continue
+        allowed_fields = set(type(live_strat).model_fields.keys())
+        updates = {k: v for k, v in raw_cfg.items() if k in allowed_fields}
+        # Hard invariant: multibagger remains strictly research-only.
+        if hz == "multibagger" and "research_only" in allowed_fields:
+            updates["research_only"] = True
+        try:
+            rebuilt[hz] = live_strat.model_copy(update=updates)
+        except Exception:
+            rebuilt[hz] = live_strat
+    return rebuilt, "session_snapshot"
 
 
 def effective_session_defaults(conn: Any) -> dict[str, Any]:
@@ -770,14 +1164,15 @@ def detect_session_config_drift(conn: Any, session_row: dict[str, Any] | None) -
 
     if not session_row:
         return {"stale": False, "has_snapshot": False, "snapshot_hash": None, "current_hash": None, "drift_items": []}
+    row_map = dict(session_row)
     book = strategy_book.load(conn)
     strat_map, auth_horizons, book_max_risk = _book_summary(book)
     try:
-        opening = json.loads(session_row.get("opening") or "{}")
+        opening = json.loads(row_map.get("opening") or "{}")
     except (TypeError, ValueError):
         opening = {}
     try:
-        sess_settings = json.loads(session_row.get("settings") or "{}")
+        sess_settings = json.loads(row_map.get("settings") or "{}")
     except (TypeError, ValueError):
         sess_settings = {}
 

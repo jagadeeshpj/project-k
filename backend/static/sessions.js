@@ -120,7 +120,7 @@ async function sessionView(fill) {
   $("sessions-start").disabled = busy || Boolean(current);
   $("sessions-end").disabled = busy || view.shutdown === "READY" || current?.state === "ENDING";
   if (fill) {
-    const settings = view.defaults;
+    const settings = view.effective_defaults || view.defaults;
     for (const field of [...inputs, ...selectors]) {
       if (settings[field] != null) $("session-" + field).value = settings[field];
       else if (field === "capital_rupees") $("session-" + field).value = "";

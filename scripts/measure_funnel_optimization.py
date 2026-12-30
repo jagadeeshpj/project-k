@@ -68,23 +68,23 @@ def measure(db_path: str, day: str = "2026-12-30") -> dict:
             full_ms.append(max(durs))
         calls_per_review.append(atts)
 
-    # 2. Replay opening burst (09:54-10:00 IST) with concurrency=3 (gemini=2 + groq=1), cap=2*concurrency=6
+    # 2. Replay opening burst (09:54-10:00 IST) with bounded concurrency=2 (5 specialists/review inside 25s timeout)
     med_full_s = (statistics.median(full_ms) / 1000.0) if full_ms else 9.0
     opening_rows = [r for r in opps if datetime.fromtimestamp(r["discovered"], IST).hour == 9]
     dedup_opening = len({r["symbol"] for r in opening_rows})
-    # Theoretical drain simulation: max_queue=6, 3 concurrent workers at ~med_full_s per review -> queue wait <= 2 * med_full_s
-    sim_concurrency = 3
+    sim_concurrency = 2
     sim_cap_per_wave = opening_admission_cap(20, queued_open=0, concurrency=sim_concurrency, is_opening=True)
     sim_queue_wait_s = round((sim_cap_per_wave / sim_concurrency) * med_full_s, 1)
     sim_deadline_expiries = 0 if (sim_queue_wait_s + med_full_s) < 120.0 else deadline_expired
     sim_total_after = dedup_opening + (total - len(opening_rows))
     sim_expired_after = sim_deadline_expiries + price_moved
 
-    # 3. Multi-strategy replay on post-14:00 cutoff rejects
+    # 3. Multi-strategy replay on post-14:00 cutoff rejects (NO R:R-only fallback into long_term!)
     strategies = load_book(conn).strategies
     cfg = EngineConfig()
     cutoff_rows = [r for r in opps if r["reason"] == "Anti-chase guard: past 14:00 IST intraday new-entry cutoff"]
     routed_to_non_intraday = []
+    rejected_no_qualification = []
     for r in cutoff_rows:
         res = route_candidate_strategies(
             {"symbol": r["symbol"], "price": 500.0, "spread": 0.001, "momentum_score": float(r["rating"] or 85.0), "strategy": "intraday"},
@@ -92,10 +92,12 @@ def measure(db_path: str, day: str = "2026-12-30") -> dict:
             now_ist=datetime(2026, 12, 30, 14, 25, tzinfo=IST),
             config=cfg,
             live_session=True,
-            cash_paise=5_000_000,
+            available_cash_paise=5_000_000,
         )
         if res["executable"]:
             routed_to_non_intraday.append({"symbol": r["symbol"], "horizon": res["selected_horizon"]})
+        else:
+            rejected_no_qualification.append({"symbol": r["symbol"], "reason": res["rejection_reason"]})
 
     # 4. Critical Review & False-Positive Safety Check (#523 CGCL promoter drop MUST stay blocked)
     cgcl_check = resolve_evidence_disagreements(
@@ -173,6 +175,7 @@ def measure(db_path: str, day: str = "2026-12-30") -> dict:
             "sim_total_expired_incl_price_move": sim_expired_after,
             "sim_expiry_rate_pct": round(sim_expired_after / max(1, sim_total_after) * 100.0, 1),
             "post_1400_routed_to_non_intraday": routed_to_non_intraday,
+            "post_1400_rejected_unqualified": rejected_no_qualification,
             "cgcl_promoter_drop_still_blocked": bool(cgcl_check["unresolved_material"]),
             "astramicro_sector_news_classified_non_adverse": bool(astra_news_check["routine_or_sector_only"]),
         },

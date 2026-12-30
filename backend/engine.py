@@ -1487,7 +1487,12 @@ class Engine:
                 return 2500 * 100
 
         with store.connect() as conn:
-            all_plans = strategy_book.load(conn).strategies
+            if session_id:
+                from backend.funnel_optimization import session_strategies_from_snapshot
+                from backend.lifecycle import active as _active_sess_row
+                all_plans, _ = session_strategies_from_snapshot(conn, _active_sess_row(conn))
+            else:
+                all_plans = strategy_book.load(conn).strategies
             plan_for_feas = all_plans.get(horizon)
             plan_cap_paise = _plan_capital_paise(conn, plan_for_feas)
             swing_plan_init = all_plans.get("swing")
@@ -1555,11 +1560,12 @@ class Engine:
                 # Never apply intraday cutoff/anti-chase rules to eligible non-intraday executable strategies.
                 routed_alt = None
                 try:
-                    from backend.funnel_optimization import route_candidate_strategies
+                    from backend.funnel_optimization import load_admission_risk_state, route_candidate_strategies
                     with store.connect() as conn:
-                        cash_row_alt = conn.execute("SELECT value FROM settings WHERE key='cash'").fetchone()
-                        cash_p_alt = max(0, paise(cash_row_alt[0])) if cash_row_alt and cash_row_alt[0] is not None else 0
-                        held_alt = {r[0] for r in conn.execute("SELECT symbol FROM positions WHERE quantity > 0")}
+                        risk_alt = load_admission_risk_state(conn)
+                    ia_ev = evidence.get("investor_analysis") if isinstance(evidence.get("investor_analysis"), dict) else {}
+                    earn_ev = ia_ev.get("earnings") if isinstance(ia_ev.get("earnings"), dict) else {}
+                    fund_alt = {"age_days": earn_ev.get("age_days")} if earn_ev else None
                     non_intraday_plans = {k: v for k, v in all_plans.items() if k != "intraday"}
                     routed_alt = route_candidate_strategies(
                         {**row, "strategy": ""},
@@ -1567,9 +1573,11 @@ class Engine:
                         now_ist=datetime.now(IST),
                         config=config,
                         live_session=bool(self.discovery and session_id),
-                        open_positions=held_alt,
-                        cash_paise=cash_p_alt,
+                        blocked_symbols=risk_alt["blocked_symbols"] - {symbol.upper()},
+                        available_cash_paise=risk_alt["available_cash_paise"],
+                        remaining_risk_paise=risk_alt["remaining_risk_paise"],
                         indicators=mkt_ind,
+                        fundamentals=fund_alt,
                     )
                 except Exception:
                     routed_alt = None
@@ -2398,7 +2406,8 @@ class Engine:
                         calls = conn.execute("SELECT COUNT(*) FROM ai_requests WHERE session_id=?", (session["id"],)).fetchone()[0]
                         held = held_ai_calls(conn, session["id"], int(time()))
                         hints = shortlist_hints(conn)
-                        strategies = strategy_book.load(conn).strategies
+                        from backend.funnel_optimization import session_strategies_from_snapshot
+                        strategies, strategy_source = session_strategies_from_snapshot(conn, session)
                     ai_reviews_used = sum(
                         1 for item in visits
                         if not item["reason"].startswith("Cost-feasibility prescreen")
@@ -2431,47 +2440,60 @@ class Engine:
                         else:
                             fresh.append(row)
                     from backend.funnel_optimization import (
+                        estimate_candidate_reservations,
                         is_opening_window,
+                        load_admission_risk_state,
                         opening_admission_cap,
-                        provider_aware_concurrency,
+                        provider_concurrency_plan,
                         rank_opening_candidates,
                         route_candidate_strategies,
                     )
                     now_ts = time()
                     now_ist_dt = datetime.fromtimestamp(now_ts, IST)
                     opening_win = is_opening_window(now_ist_dt)
-                    eff_concurrency = provider_aware_concurrency(
-                        store, getattr(self, "rate_buckets", None), base_max=self.max_concurrent_reviews, now=int(now_ts)
+                    conc_plan = provider_concurrency_plan(
+                        store,
+                        getattr(self, "rate_buckets", None),
+                        base_max=self.max_concurrent_reviews,
+                        role_timeout_s=config.timeout,
+                        now=int(now_ts),
                     )
+                    eff_concurrency = int(conc_plan["max_concurrent_reviews"])
                     with store.connect() as conn:
-                        held_open_syms = {r[0] for r in conn.execute("SELECT symbol FROM positions WHERE quantity > 0")}
-                        cash_row_sched = conn.execute("SELECT value FROM settings WHERE key='cash'").fetchone()
-                        cash_p_sched = max(0, paise(cash_row_sched[0])) if cash_row_sched and cash_row_sched[0] is not None else 0
-                    # Each row is routed independently across strategies (intraday cutoff applies ONLY to intraday;
-                    # multibagger stays strictly research-only).
+                        risk_state = load_admission_risk_state(conn)
+                    # Route each candidate strictly with genuine strategy qualification, pending/managed duplicate
+                    # protection, available cash after reservations, and shared risk-budget headroom.
                     routed_fresh = []
-                    for row in fresh:
-                        hint_hz = hints.get(row["symbol"])
-                        cand_row = {**row, "strategy": hint_hz or "intraday"}
-                        routing = route_candidate_strategies(
-                            cand_row,
-                            strategies,
-                            now_ist=now_ist_dt,
-                            config=config,
-                            live_session=bool(self.discovery and session),
-                            open_positions=held_open_syms,
-                            cash_paise=cash_p_sched,
-                            indicators=row.get("indicators"),
-                        )
-                        if routing["executable"] and routing["selected_horizon"]:
-                            cand_row["strategy"] = routing["selected_horizon"]
-                            routed_fresh.append(cand_row)
-                        elif routing["rejection_reason"] == "LATE_INTRADAY_CUTOFF":
-                            record_drop(row["symbol"], "LATE_INTRADAY_CUTOFF")
-                        elif routing["rejection_reason"] == "ALREADY_HELD":
-                            record_drop(row["symbol"], "ALREADY_HELD")
-                        else:
-                            routed_fresh.append(cand_row)
+                    if not conc_plan["admit_new"]:
+                        for row in fresh:
+                            record_drop(row["symbol"], conc_plan["deferral_reason"] or "NO_ELIGIBLE_FREE_PROVIDERS")
+                    else:
+                        for row in fresh:
+                            hint_hz = hints.get(row["symbol"])
+                            cand_row = {**row, "strategy": hint_hz or "intraday"}
+                            routing = route_candidate_strategies(
+                                cand_row,
+                                strategies,
+                                now_ist=now_ist_dt,
+                                config=config,
+                                live_session=bool(self.discovery and session),
+                                blocked_symbols=risk_state["blocked_symbols"],
+                                available_cash_paise=risk_state["available_cash_paise"],
+                                remaining_risk_paise=risk_state["remaining_risk_paise"],
+                                max_session_risk_rupees=policy.max_position_risk_rupees,
+                                indicators=row.get("indicators"),
+                                fundamentals=row.get("fundamentals"),
+                            )
+                            if routing["executable"] and routing["selected_horizon"]:
+                                cand_row["strategy"] = routing["selected_horizon"]
+                                cand_row["_strategy_source"] = strategy_source
+                                routed_fresh.append(cand_row)
+                            elif routing["rejection_reason"] == "NOT_AUTHORIZED" and row["symbol"].upper() not in risk_state["blocked_symbols"]:
+                                # Preserve research/monitoring visibility when no strategy is authorized yet;
+                                # autonomous entry commit remains hard-blocked downstream by plan.authorized.
+                                routed_fresh.append(cand_row)
+                            else:
+                                record_drop(row["symbol"], routing["rejection_reason"] or "NO_ELIGIBLE_STRATEGY")
                     fresh = routed_fresh
                     if opening_win:
                         fresh, stale_dropped = rank_opening_candidates(
@@ -2704,12 +2726,29 @@ class Engine:
                     while self.queue:
                         row = self.queue.popleft()
                         dedupe_hash = row.pop("_dedupe_hash", None)
-                        if enqueue(store, session, row, 30 if row.get("rotation_id") else 20 if row.get("public_event") else 10):
+                        row.pop("_strategy_source", None)
+                        plan_enq = strategies.get(row.get("strategy", "intraday"))
+                        res_risk, res_cash = estimate_candidate_reservations(
+                            row,
+                            plan_enq,
+                            max_session_risk_rupees=policy.max_position_risk_rupees,
+                            available_cash_paise=risk_state["available_cash_paise"],
+                        )
+                        if enqueue(
+                            store,
+                            session,
+                            row,
+                            30 if row.get("rotation_id") else 20 if row.get("public_event") else 10,
+                            reserved_risk_paise=res_risk,
+                            reserved_cash_paise=res_cash,
+                            max_remaining_risk_paise=risk_state["allocator_remaining_risk_paise"],
+                            max_available_cash_paise=risk_state["available_cash_before_queue_paise"],
+                        ):
                             self.admission["last_enqueued"] += 1
                             if config.evidence_dedupe_enabled and self.dedupe_gate is not None and dedupe_hash:
                                 self.dedupe_gate.record_reviewed(row["symbol"], dedupe_hash)
                         else:
-                            record_drop(row["symbol"], "DUPLICATE_OR_WINDOW_CLOSED")
+                            record_drop(row["symbol"], "DUPLICATE_OR_BUDGET_RESERVED")
                     self.admission["dropped_count"] = sum(dropped_summary.values())
                     if not self.admission["last_enqueued"] and self.admission["reason"] is None:
                         self.admission["reason"] = "No candidate passed score, cost and duplicate checks"
@@ -2726,10 +2765,14 @@ class Engine:
                     checkpoint(store, "scanner", "ACTIVE", {"eligible": len(fresh), "session": session["id"]})
                     self.error = None
                 if allowed and not self.error and entry_cutoff(session) > time():
-                    from backend.funnel_optimization import provider_aware_concurrency
-                    eff_conc = provider_aware_concurrency(
-                        store, getattr(self, "rate_buckets", None), base_max=self.max_concurrent_reviews
+                    from backend.funnel_optimization import provider_concurrency_plan
+                    claim_plan = provider_concurrency_plan(
+                        store,
+                        getattr(self, "rate_buckets", None),
+                        base_max=self.max_concurrent_reviews,
+                        role_timeout_s=config.timeout,
                     )
+                    eff_conc = int(claim_plan["max_concurrent_reviews"]) if claim_plan["admit_new"] else 0
                     while len(self.review_jobs) < eff_conc:
                         task = claim(store, session["id"], ai_slots=REVIEW_REQUEST_SLOTS, required_agents=tuple(ROLES))
                         if not task:
