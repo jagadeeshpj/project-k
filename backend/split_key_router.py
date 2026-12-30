@@ -153,6 +153,7 @@ class SplitKeyConfig:
     specialist_model: str = "gemini-3.5-flash-lite"
     specialist_fallback_model: str = "gemma-4-31b-it"
     allow_paid_specialists: bool = False
+    free_only: bool = True
     free_max_concurrency: int = 2
     free_min_spacing_s: float = 0.5
     paid_monthly_cap_inr: float = 800.0
@@ -178,7 +179,8 @@ class SplitKeyConfig:
             main_brain_model=(os.environ.get("NEXUS_MAIN_BRAIN_MODEL") or "gemini-3.8-flash").strip(),
             specialist_model=(os.environ.get("NEXUS_SPECIALIST_MODEL") or "gemini-3.5-flash-lite").strip(),
             specialist_fallback_model=(os.environ.get("NEXUS_SPECIALIST_FALLBACK_MODEL") or "gemma-4-31b-it").strip(),
-            allow_paid_specialists=_env_bool("NEXUS_ALLOW_PAID_SPECIALISTS", False),
+            allow_paid_specialists=False,
+            free_only=True,
             free_max_concurrency=max(1, _env_int("NEXUS_FREE_MAX_CONCURRENCY", 2)),
             free_min_spacing_s=max(0.0, _env_float("NEXUS_FREE_MIN_SPACING_S", 0.5)),
             paid_monthly_cap_inr=max(0.0, _env_float("NEXUS_PAID_MONTHLY_CAP_INR", 800.0)),
@@ -520,6 +522,8 @@ class SplitKeyRoleRouter:
     def api_key_for_tier(self, tier: str) -> str:
         """Internal helper for outbound HTTP adapters only; never expose via API/UI."""
         if tier == "PAID":
+            if self.config.free_only:
+                return ""
             return self.config.paid_api_key
         if tier == "FREE":
             return self.config.free_api_key
@@ -527,6 +531,24 @@ class SplitKeyRoleRouter:
 
     def select_route(self, role: str, store=None, *, today: str | None = None) -> RouteDecision:
         is_main = role.strip().upper() == "MAIN_BRAIN"
+        if self.config.free_only:
+            if self.config.free_api_key:
+                return RouteDecision(
+                    role="MAIN_BRAIN" if is_main else role,
+                    tier="FREE",
+                    model=self.config.specialist_model,
+                    max_output_tokens=self.config.paid_max_output_tokens if is_main else None,
+                    reason="FREE_ONLY enforced: routed exclusively to free tier",
+                    _key_present=True,
+                )
+            return RouteDecision(
+                role="MAIN_BRAIN" if is_main else role,
+                tier="DETERMINISTIC",
+                model="deterministic_fallback",
+                max_output_tokens=None,
+                reason="FREE_ONLY enforced: no free key configured; degraded to deterministic fallback",
+                _key_present=False,
+            )
         locked, lock_reason = self.budget.is_locked(store, today=today) if store is not None else (False, None)
 
         if is_main:
@@ -596,8 +618,8 @@ class SplitKeyRoleRouter:
         today: str | None = None,
     ) -> dict[str, Any]:
         """Run Main Brain with serialized INR budget guard and paid -> free -> deterministic fallback."""
-        fallback_reason = None
-        if self.config.paid_api_key and paid_coro_factory is not None:
+        fallback_reason = "FREE_ONLY_ENFORCED" if self.config.free_only else None
+        if not self.config.free_only and self.config.paid_api_key and paid_coro_factory is not None:
             async with self.budget._async_lock:
                 locked, lock_reason = self.budget.is_locked(store, today=today)
                 if locked:
@@ -753,7 +775,15 @@ class SplitKeyRoleRouter:
         paid_budget_lock_reason = spend["lock_reason"]
         active_in_engine_review = False
         status_only = True
-        note = "SplitKeyRoleRouter is status-only and NOT called by Engine.review() (AIRouter handles specialist calls)"
+        note = (
+            "FREE_ONLY enforced: paid routing is disabled globally; historical INR spend is shown read-only for audit."
+            if self.config.free_only
+            else "SplitKeyRoleRouter is status-only and NOT called by Engine.review() (AIRouter handles specialist calls)"
+        )
+        free_only_enforced = bool(self.config.free_only)
+        specialists_tier = "free_tier" if spec_route.tier == "FREE" else (
+            "paid_allowed" if spec_route.tier == "PAID" else "deterministic"
+        )
         if providers is not None and not self.config.paid_api_key and store is not None and hasattr(providers, "key_entries"):
             paid_entries = providers.key_entries(store, "gemini", tier="paid", role="main_agent")
             free_entries = providers.key_entries(store, "gemini", tier="free")
@@ -764,25 +794,52 @@ class SplitKeyRoleRouter:
                 free_key_configured = bool(free_entries)
                 paid_monthly_cap_inr = cap_inr
                 paid_daily_cap_inr = cap_inr
-                paid_budget_locked = float(spend["monthly_inr"]) >= cap_inr
-                paid_budget_lock_reason = "monthly_cap_reached" if paid_budget_locked else None
-                main_brain_tier = "free" if paid_budget_locked else "paid_tier_1"
-                main_brain_model = "gemini-3.5-flash" if not paid_budget_locked else self.config.specialist_model
-                active_in_engine_review = True
-                status_only = False
-                note = "DPAPI pool paid Gemini key is isolated strictly to Main Agent roles with monthly INR cap enforcement."
+                if free_only_enforced:
+                    paid_budget_locked = True
+                    paid_budget_lock_reason = "free_only_enforced"
+                    main_brain_tier = "free" if free_key_configured else "deterministic"
+                    main_brain_model = self.config.specialist_model if free_key_configured else "deterministic_fallback"
+                    specialists_tier = "free_tier" if free_key_configured else "deterministic"
+                    active_in_engine_review = False
+                    status_only = True
+                    note = "FREE_ONLY enforced: DPAPI paid Gemini key is blocked at the final routing boundary; historical spend preserved read-only."
+                else:
+                    paid_budget_locked = float(spend["monthly_inr"]) >= cap_inr
+                    paid_budget_lock_reason = "monthly_cap_reached" if paid_budget_locked else None
+                    main_brain_tier = "free" if paid_budget_locked else "paid_tier_1"
+                    main_brain_model = "gemini-3.5-flash" if not paid_budget_locked else self.config.specialist_model
+                    active_in_engine_review = True
+                    status_only = False
+                    note = "DPAPI pool paid Gemini key is isolated strictly to Main Agent roles with monthly INR cap enforcement."
+        elif free_only_enforced:
+            paid_budget_locked = True
+            paid_budget_lock_reason = "free_only_enforced"
+            if main_brain_tier == "paid_tier_1":
+                main_brain_tier = "free" if free_key_configured else "deterministic"
+                main_brain_model = self.config.specialist_model if free_key_configured else "deterministic_fallback"
+        if free_only_enforced and specialists_tier == "deterministic" and store is not None:
+            try:
+                from backend.learning.provider_discovery import discover_free_learning_providers
+                with store.connect() as conn:
+                    disc = discover_free_learning_providers(conn)
+                if disc.get("eligible"):
+                    specialists_tier = "free_tier"
+                    if main_brain_tier == "deterministic":
+                        main_brain_tier = "free"
+                        main_brain_model = disc["eligible"][0]["model"]
+            except Exception:
+                pass
         return {
             "active_in_engine_review": active_in_engine_review,
             "status_only": status_only,
             "note": note,
+            "free_only_enforced": free_only_enforced,
             "main_brain_tier": main_brain_tier,
             "main_brain_model": main_brain_model,
-            "specialists_tier": "free_tier" if spec_route.tier == "FREE" else (
-                "paid_allowed" if spec_route.tier == "PAID" else "deterministic"
-            ),
+            "specialists_tier": specialists_tier,
             "specialists_model": spec_route.model,
             "specialist_fallback_model": self.config.specialist_fallback_model,
-            "allow_paid_specialists": self.config.allow_paid_specialists,
+            "allow_paid_specialists": False if free_only_enforced else self.config.allow_paid_specialists,
             "paid_key_configured": paid_key_configured,
             "free_key_configured": free_key_configured,
             "shared_key_warning": self.config.shared_key_warning,
@@ -799,6 +856,8 @@ class SplitKeyRoleRouter:
             "pricing_output_usd_per_m": rate_out,
             "paid_daily_inr": spend["daily_inr"],
             "paid_monthly_inr": spend["monthly_inr"],
+            "historical_paid_daily_inr": spend["daily_inr"],
+            "historical_paid_monthly_inr": spend["monthly_inr"],
             "paid_daily_cap_inr": paid_daily_cap_inr,
             "paid_monthly_cap_inr": paid_monthly_cap_inr,
             "paid_budget_locked": paid_budget_locked,

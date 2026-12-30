@@ -1011,6 +1011,10 @@ def compute_recommendation(
             shared_budget_rs = max(1, int(shared_budget_paise // 100))
             dyn_risk_rupees = min(dyn_risk_rupees, shared_budget_rs)
 
+        # Always keep percentage strictly consistent with the final rupee ceiling at current equity
+        # (eliminates mismatches such as ₹250 / 0.95% on ₹50,000 equity -> 0.50%).
+        eff_risk_pct = round((dyn_risk_rupees / max(equity_rupees, 1.0)) * 100.0, 3)
+
         # Dynamic score & R:R tighten in choppy/volatile/illiquid/negative-OOS regimes
         score_bump = 0
         rr_bump = 0.0
@@ -1730,6 +1734,21 @@ def build_state_payload(conn: sqlite3.Connection) -> dict[str, Any]:
             "emergency_stop": inputs["emergency_stop"],
         },
         "display_names": {hz: display_name(hz) for hz in HORIZONS},
+        "current_effective_risk_pct": {
+            hz: (
+                0.0
+                if hz == "multibagger"
+                else round(
+                    (
+                        float(current_book.strategies[hz].max_trade_risk_rupees or 0)
+                        / max(inputs["equity_paise"] / 100.0, 1.0)
+                    )
+                    * 100.0,
+                    3,
+                )
+            )
+            for hz in HORIZONS
+        },
     }
 
 

@@ -17,6 +17,7 @@
 .news-row, .strat-row { padding: 8px 12px; border-bottom: 1px solid var(--line); display: grid; gap: 6px; }
 .news-row:last-child, .strat-row:last-child { border-bottom: 0; }
 .news-head, .news-line, .news-meta, .strat-head, .strat-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.news-line label, .strat-head label { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .news-url { flex: 1 1 280px; min-width: 0; }
 .news-meta { color: var(--muted); font-size: 12px; }
 .news-err { color: var(--neg); }
@@ -49,8 +50,8 @@
 .perf-controls, .perf-toggle { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .perf-body { display: grid; gap: 8px; min-width: 0; }
 .perf-note { margin: 0; color: var(--warn); font-size: 12px; }
-.perf-scroll { overflow-x: auto; }
-.perf-table { border-collapse: collapse; width: 100%; font-size: 12px; }
+.perf-scroll { overflow-x: auto; max-width: 100%; -webkit-overflow-scrolling: touch; }
+.perf-table { border-collapse: collapse; width: 100%; min-width: 620px; font-size: 12px; }
 .perf-table caption { text-align: left; color: var(--muted); padding-bottom: 4px; }
 .perf-table th, .perf-table td { padding: 4px 8px; border-bottom: 1px solid var(--line); text-align: left; font-weight: normal; }
 .perf-table thead th { color: var(--muted); }

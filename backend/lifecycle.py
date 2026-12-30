@@ -103,7 +103,7 @@ class SessionSettings(BaseModel):
     symbols: list[str] = Field(default_factory=list, max_length=100)
     capital_rupees: int | None = Field(5000, ge=100)
     max_daily_loss_rupees: int = Field(300, ge=1, le=2500)
-    max_position_risk_rupees: int = Field(50, ge=1, le=250)
+    max_position_risk_rupees: int = Field(250, ge=1, le=250)
     ai_calls: int = Field(30, ge=0, le=2000)
     ai_paid_usd: Decimal = Field(Decimal("0"), ge=0, le=50, decimal_places=4)
     ai_daily_usd: Decimal = Field(Decimal("0"), ge=0, le=100, decimal_places=4)

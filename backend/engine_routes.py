@@ -481,13 +481,18 @@ def engine_router(engine, providers, current_store, ai_router):
         suggestion = ("Register a free Gemini or Groq profile for permitted cloud evidence. Enable Ollama and register a local model for restricted evidence."
                       if not config.profiles else "Check the listed specialist routes in AI Router." if blocked else
                       "All specialists have a configured route. Each run still checks evidence and provider responses.")
+        from backend.ai_providers import is_free_only_enforced
+        free_only = is_free_only_enforced(store)
         unified_spend = {
             "usd": round(float(spend_usd or 0.0), 4),
             "paid_daily_inr": round(float(split_status.get("paid_daily_inr") or 0.0), 4),
             "paid_monthly_inr": round(float(split_status.get("paid_monthly_inr") or 0.0), 4),
+            "historical_paid_daily_inr": round(float(split_status.get("paid_daily_inr") or 0.0), 4),
+            "historical_paid_monthly_inr": round(float(split_status.get("paid_monthly_inr") or 0.0), 4),
             "paid_monthly_cap_inr": round(float(split_status.get("paid_monthly_cap_inr") or 0.0), 2),
-            "paid_active": bool(split_status.get("paid_monthly_inr") or split_status.get("main_brain_tier") == "paid_tier_1"),
-            "paid_provider": "gemini_paid" if (split_status.get("paid_monthly_inr") or split_status.get("main_brain_tier") == "paid_tier_1") else None,
+            "free_only_enforced": free_only,
+            "paid_active": False if free_only else bool(split_status.get("paid_monthly_inr") or split_status.get("main_brain_tier") == "paid_tier_1"),
+            "paid_provider": None if free_only else ("gemini_paid" if (split_status.get("paid_monthly_inr") or split_status.get("main_brain_tier") == "paid_tier_1") else None),
         }
         payload = {"eligible_models": len(eligible), "registered_models": len(config.profiles),
                    "can_run_full_research": bool(eligible) and not blocked, "agents_blocked": blocked,
@@ -654,13 +659,18 @@ def engine_router(engine, providers, current_store, ai_router):
         from backend.split_key_router import SplitKeyRoleRouter
         split_status = SplitKeyRoleRouter().status(store, providers=providers)
         spend_usd_val = _ai_spend_usd(store)
+        from backend.ai_providers import is_free_only_enforced
+        free_only = is_free_only_enforced(store)
         unified_spend = {
             "usd": round(float(spend_usd_val or 0.0), 4),
             "paid_daily_inr": round(float(split_status.get("paid_daily_inr") or 0.0), 4),
             "paid_monthly_inr": round(float(split_status.get("paid_monthly_inr") or 0.0), 4),
+            "historical_paid_daily_inr": round(float(split_status.get("paid_daily_inr") or 0.0), 4),
+            "historical_paid_monthly_inr": round(float(split_status.get("paid_monthly_inr") or 0.0), 4),
             "paid_monthly_cap_inr": round(float(split_status.get("paid_monthly_cap_inr") or 0.0), 2),
-            "paid_active": bool(split_status.get("paid_monthly_inr") or split_status.get("main_brain_tier") == "paid_tier_1"),
-            "paid_provider": "gemini_paid" if (split_status.get("paid_monthly_inr") or split_status.get("main_brain_tier") == "paid_tier_1") else None,
+            "free_only_enforced": free_only,
+            "paid_active": False if free_only else bool(split_status.get("paid_monthly_inr") or split_status.get("main_brain_tier") == "paid_tier_1"),
+            "paid_provider": None if free_only else ("gemini_paid" if (split_status.get("paid_monthly_inr") or split_status.get("main_brain_tier") == "paid_tier_1") else None),
         }
         payload = {
             "total_decisions": total_decisions,
@@ -701,9 +711,13 @@ def engine_router(engine, providers, current_store, ai_router):
     def save_router(config: RouterSettings, request: Request):
         localhost_settings(request)
         store = current_store()
+        from backend.ai_providers import is_free_only_enforced
+        if is_free_only_enforced(store):
+            config = config.model_copy(update={"mode": "free", "paid_authorized": False})
         with store.connect() as conn:
             conn.execute("INSERT OR REPLACE INTO settings VALUES('ai_router',?)", (config.model_dump_json(),))
             store.audit("ai_routing_settings_applied", {"mode": config.mode, "paid": config.paid_authorized,
+                                                       "free_only_enforced": is_free_only_enforced(store),
                                                        "models": len(config.profiles)}, conn)
         invalidate_caches()
         return config

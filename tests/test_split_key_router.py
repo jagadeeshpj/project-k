@@ -35,6 +35,7 @@ def test_1_main_brain_paid_and_specialists_free_no_spillover(tmp_path):
         paid_api_key="PAID-SECRET-123",
         free_api_key="FREE-SECRET-456",
         allow_paid_specialists=False,
+        free_only=False,  # explicit opt-out solely to unit-test legacy SplitKeyRoleRouter tier math
     )
     router = SplitKeyRoleRouter(cfg)
 
@@ -55,8 +56,8 @@ def test_1_main_brain_paid_and_specialists_free_no_spillover(tmp_path):
     for role in ("TECHNICAL", "FUNDAMENTAL", "SENTIMENT", "RISK_MACRO", "CRITICAL_REVIEW"):
         assert no_free.select_route(role, store).tier == "DETERMINISTIC"
 
-    # Explicit override allowed only when NEXUS_ALLOW_PAID_SPECIALISTS=true
-    allowed = SplitKeyRoleRouter(SplitKeyConfig(paid_api_key="PAID-ONLY", free_api_key="", allow_paid_specialists=True))
+    # Explicit override allowed only when NEXUS_ALLOW_PAID_SPECIALISTS=true and free_only=False
+    allowed = SplitKeyRoleRouter(SplitKeyConfig(paid_api_key="PAID-ONLY", free_api_key="", allow_paid_specialists=True, free_only=False))
     assert allowed.select_route("TECHNICAL", store).tier == "PAID"
 
 
@@ -226,7 +227,7 @@ def test_5_thoughts_token_count_billed_against_caps(tmp_path):
 
 def test_6_max_tokens_truncation_falls_back_paid_to_free_to_deterministic(tmp_path):
     store = _store(tmp_path)
-    cfg = SplitKeyConfig(paid_api_key="PAID-KEY", free_api_key="FREE-KEY")
+    cfg = SplitKeyConfig(paid_api_key="PAID-KEY", free_api_key="FREE-KEY", free_only=False)  # explicit unit test of MAX_TOKENS fallback
     router = SplitKeyRoleRouter(cfg)
 
     async def _run():
@@ -291,6 +292,7 @@ def test_8_concurrent_main_brain_budget_lock_and_rollover(tmp_path):
         paid_daily_cap_inr=1.0,
         paid_monthly_cap_inr=800.0,
         usd_to_inr=93.0,
+        free_only=False,  # explicit unit test of PaidBudgetGuard concurrent cap lock
     )
     router = SplitKeyRoleRouter(cfg)
 

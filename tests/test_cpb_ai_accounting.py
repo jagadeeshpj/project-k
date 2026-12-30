@@ -223,28 +223,31 @@ def test_paid_ai_usage_inr_additive_columns_and_legacy_table_migration(tmp_path,
         label="Paid Main", tier="paid", role_scope="main_agent", monthly_cap_inr=950,
     )
 
-    # 1. Main Brain call with explicit decision_id
+    # FREE_ONLY is enforced globally: paid Main Brain and Buddy HTTP calls are blocked at the final boundary.
     res_main = asyncio.run(p.main_agent_paid_complete(
         store, "Synthesize.", {"symbol": "INFY"},
         model="gemini-3.5-flash", agent="Main Brain", decision_id=42,
     ))
-    assert res_main is not None
-    _, meta_main = res_main
-    assert meta_main["agent"] == "Main Brain"
-    assert isinstance(meta_main["usage_id"], int)
-    assert meta_main["in_tokens"] == 300
-    assert meta_main["out_tokens"] == 100
-
-    # 2. Buddy call without decision_id
+    assert res_main is None
     res_buddy = asyncio.run(p.main_agent_paid_complete(
         store, "Explain.", {"symbol": "TCS"},
         model="gemini-3.5-flash", agent="Buddy",
     ))
-    assert res_buddy is not None
-    _, meta_buddy = res_buddy
-    assert meta_buddy["agent"] == "Buddy"
-    assert isinstance(meta_buddy["usage_id"], int)
-    assert meta_buddy["usage_id"] != meta_main["usage_id"]
+    assert res_buddy is None
+
+    # Directly verify PaidBudgetGuard additive columns & legacy row survival without sending paid HTTP.
+    guard = PaidBudgetGuard(SplitKeyConfig(paid_monthly_cap_inr=950.0, paid_daily_cap_inr=950.0))
+    cost_main, id_main = guard.record_usage_row(
+        store, model="gemini-3.5-flash",
+        input_tokens=300, output_tokens=100, thoughts_tokens=20,
+        agent="Main Brain", decision_id=42, in_tokens=300, out_tokens=100,
+    )
+    cost_buddy, id_buddy = guard.record_usage_row(
+        store, model="gemini-3.5-flash",
+        input_tokens=150, output_tokens=50, thoughts_tokens=0,
+        agent="Buddy", in_tokens=150, out_tokens=50,
+    )
+    assert cost_main > 0 and cost_buddy > 0 and id_main != id_buddy
 
     # Verify additive columns exist and legacy row survived intact
     with store.connect() as conn:
@@ -256,8 +259,8 @@ def test_paid_ai_usage_inr_additive_columns_and_legacy_table_migration(tmp_path,
 
     assert len(rows) == 3
     assert tuple(rows[0])[1:] == (500, None, None, None, None)  # legacy row preserved
-    assert tuple(rows[1]) == (meta_main["usage_id"], 420, 42, "Main Brain", 300, 100)
-    assert tuple(rows[2]) == (meta_buddy["usage_id"], 420, None, "Buddy", 300, 100)
+    assert tuple(rows[1]) == (id_main, 420, 42, "Main Brain", 300, 100)
+    assert tuple(rows[2]) == (id_buddy, 200, None, "Buddy", 150, 50)
 
     # Verify PaidBudgetGuard.record_usage still returns float for backwards compatibility
     guard = PaidBudgetGuard(SplitKeyConfig(paid_monthly_cap_inr=950.0, paid_daily_cap_inr=950.0))

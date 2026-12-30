@@ -19,6 +19,14 @@ from uuid import uuid4
 
 from backend.upstox_secret import WindowsTokenStore
 
+FREE_ONLY_POLICY_DEFAULT = True
+
+
+def is_free_only_enforced(store=None) -> bool:
+    """Global hard-stop enforcing zero paid API routing regardless of UI/DB settings."""
+    return FREE_ONLY_POLICY_DEFAULT
+
+
 ENDPOINTS = {
     "openai": "https://api.openai.com/v1",
     "gemini": "https://generativelanguage.googleapis.com/v1beta/openai",
@@ -611,6 +619,8 @@ class Providers:
             base = base.removesuffix("/v1")
         before = perf_counter()
         want_tier = _normalize_key_tier(key_tier, "free")
+        if want_tier == "paid" and is_free_only_enforced(store):
+            raise PermissionError("FREE_ONLY enforced: paid provider requests are blocked")
         use_pool = store is not None and name != "ollama" and (want_tier == "paid" or bool(extra_key_metadata(store, name)))
         if use_pool:
             entries = self.key_entries(store, name, tier=want_tier, role=role)
@@ -677,6 +687,8 @@ class Providers:
         decision_id: int | None = None,
     ) -> tuple[str, dict] | None:
         """Isolated paid Gemini call strictly for Main Agent roles with hard monthly INR cap tracking."""
+        if is_free_only_enforced(store):
+            return None
         if store is None:
             return None
         entries = self.key_entries(store, "gemini", tier="paid", role="main_agent")

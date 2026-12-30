@@ -107,7 +107,8 @@ load();
 
 // Main Brain dynamic strategy controller. Recommends dynamic risk budgets & configs; never silently authorizes strategies.
 const mbHost = h("section", { class: "strat-sources main-brain-book", "aria-labelledby": "main-brain-h" });
-document.querySelector('section[data-views="settings"]')?.append(mbHost);
+const tradingRiskSec = document.querySelector('section[data-views="risk"]') || document.querySelector('section[data-views="settings"]');
+tradingRiskSec?.append(mbHost);
 
 const fmtRs = (v) => (v == null || Number.isNaN(Number(v)) ? "--" : `₹${Number(v).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`);
 const fmtTs = (ts) => (ts ? new Date(Number(ts) * 1000).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }) : "never");
@@ -198,17 +199,19 @@ async function loadMainBrain() {
   const curMap = (st.current_config && st.current_config.strategies) || {};
   const recMap = (st.recommended_config && st.recommended_config.strategies) || {};
   const expMap = st.strategy_explanations || {};
+  const curEffPct = st.current_effective_risk_pct || {};
 
   const execRows = Object.keys(recMap).filter((hz) => hz !== "multibagger").map((hz) => {
     const c = curMap[hz] || {};
     const r = recMap[hz] || {};
     const cState = c.authorized ? "AUTHORIZED" : "OFF";
     const rState = r.authorized ? "AUTHORIZED" : "OFF";
+    const shownCurPct = curEffPct[hz] ?? c.risk_per_trade_pct ?? "--";
     return h("tr", {},
       h("td", {}, h("strong", {}, displayNames[hz] || hz)),
       h("td", {}, badge(cState, c.authorized ? "pos" : "warn")),
       h("td", {}, badge(rState, r.authorized ? "pos" : "warn")),
-      h("td", { class: "perf-num" }, `₹${c.max_trade_risk_rupees ?? "--"} / ${c.risk_per_trade_pct ?? "--"}%`),
+      h("td", { class: "perf-num" }, `₹${c.max_trade_risk_rupees ?? "--"} / ${shownCurPct}%`),
       h("td", { class: "perf-num" }, `₹${r.max_trade_risk_rupees ?? "--"} / ${r.risk_per_trade_pct ?? "--"}%`),
       h("td", { class: "perf-num" }, `${r.max_positions ?? "--"}`),
       h("td", { class: "perf-num" }, `${r.min_score ?? "--"} / ${r.min_reward_risk ?? "--"}`),
@@ -261,7 +264,7 @@ loadMainBrain();
 
 // Autonomous paper strategies (multi-strategy engine + dynamic sizing). Backend validates and enforces everything; this only edits the book.
 const stratHost = h("section", { class: "strat-sources strategy-book", "aria-labelledby": "strategy-book-h" });
-document.querySelector('section[data-views="settings"]')?.append(stratHost);
+tradingRiskSec?.append(stratHost);
 const STRAT_DISPLAY = {
   intraday: "Intraday",
   swing: "Swing",
@@ -441,7 +444,7 @@ loadStrategies();
 // Trading mode. The backend owns the lock (code constant); this only displays readiness and relays a mode request. A refused REAL request is shown verbatim, never as a switch.
 const modeHost = h("section", { class: "mode-sources", "aria-labelledby": "trading-mode-h" });
 const brokerHost = h("div", { class: "mode-broker" });
-document.querySelector('section[data-views="settings"]')?.append(modeHost);
+tradingRiskSec?.append(modeHost);
 let brokerMounted = false;
 let modeNote = "";
 
@@ -528,7 +531,7 @@ async function loadPerf() {
 
 // Learning Loop v2 settings (predeclared criteria & budgets). Backend validates and audits every change; localhost-guarded.
 const learningHost = h("section", { class: "strat-sources learning-settings", "aria-labelledby": "learning-settings-h" });
-document.querySelector('section[data-views="settings"]')?.append(learningHost);
+tradingRiskSec?.append(learningHost);
 
 const LEARNING_NUMERIC_FIELDS = [
   { key: "min_total_signals", label: "Min total signals", min: 30, max: 50000, step: 1, hint: "30–50000" },
@@ -544,7 +547,6 @@ const LEARNING_NUMERIC_FIELDS = [
 ];
 
 const LEARNING_CHECKS = [
-  { key: "paused", label: "Pause learning loop" },
   { key: "advisory_notes_enabled", label: "Advisory historical notes (untrusted context only)" },
   { key: "agent_predictions_enabled", label: "Optional specialist falsifiable predictions" },
 ];
@@ -636,6 +638,7 @@ async function loadLearningSettings() {
       if (!form.reportValidity()) return;
       const payload = { ...cfg };
       for (const { key } of LEARNING_CHECKS) payload[key] = checkInputs[key].checked;
+      payload.paused = Boolean(cfg.paused);
       for (const { key } of LEARNING_NUMERIC_FIELDS) payload[key] = Number(numInputs[key].value);
       if (payload.min_holdout_signals >= payload.min_total_signals) {
         statusEl.textContent = "Min holdout signals must be strictly less than min total signals.";

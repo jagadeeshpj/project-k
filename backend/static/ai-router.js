@@ -129,13 +129,14 @@ function edit(profile) {
 async function refresh() {
   view = await api("ai-router");
   const config = view.settings;
-  $("router-mode").value = config.mode;
+  $("router-mode").value = "free";
+  $("router-mode").disabled = true;
   $("router-auto").checked = config.automatic;
-  $("router-paid").checked = config.paid_authorized;
+  $("router-paid").checked = false;
   $("router-attempts").value = config.max_attempts;
-  $("router-paid").disabled = config.mode === "free";
-  $("router-mode-pill").textContent = modeNames[config.mode];
-  $("router-readiness").textContent = view.readiness?.join(" ") || "Model eligibility is evaluated against each request’s evidence and budget.";
+  $("router-paid").disabled = true;
+  $("router-mode-pill").textContent = "FREE ONLY (enforced)";
+  $("router-readiness").textContent = (view.readiness?.join(" ") || "Model eligibility is evaluated against each request’s evidence and budget.") + " Paid API routing is locked OFF globally.";
   priority();
   preferences();
   const models = config.profiles.map((profile) => {
@@ -201,17 +202,14 @@ $("router-model").addEventListener("change", () => {
   if (metadata.input_rate != null) $("router-input").value = metadata.input_rate;
   if (metadata.output_rate != null) $("router-output").value = metadata.output_rate;
 });
-$("router-mode").addEventListener("change", () => { $("router-paid").disabled = $("router-mode").value === "free"; });
+$("router-mode").addEventListener("change", () => { $("router-mode").value = "free"; $("router-paid").checked = false; $("router-paid").disabled = true; });
 $("router-settings").addEventListener("submit", async (event) => {
   event.preventDefault();
   if (!view) return;
-  const mode = $("router-mode").value;
-  const paid = mode !== "free" && $("router-paid").checked;
-  if (paid && !view.settings.paid_authorized && !await window.nexusConfirm("Allow paid models", "Allow paid models only during a session with positive spending caps?")) return;
   try {
-    await save({ ...view.settings, mode, paid_authorized: paid,
+    await save({ ...view.settings, mode: "free", paid_authorized: false,
       automatic: $("router-auto").checked, max_attempts: $("router-attempts").valueAsNumber });
-    message("Routing policy saved.");
+    message("Routing policy saved (FREE_ONLY enforced).");
   } catch (error) { message(error.message); }
 });
 $("router-model-form").addEventListener("submit", async (event) => {
@@ -259,7 +257,11 @@ $("router-ollama").addEventListener("click", async () => {
   } catch (error) { definitions("router-resources", [["Ollama", error.message]]); }
 });
 function navigate() {
-  if (["ai-router", "usage"].includes(window.NexusStore.getPage())) refresh().catch((error) => message(error.message));
+  const page = window.NexusStore?.getPage?.() || "";
+  if (["ai-router", "usage", "providers", "settings"].includes(page) || location.hash.startsWith("#settings")) {
+    refresh().catch((error) => message(error.message));
+  }
 }
 window.addEventListener("hashchange", navigate);
+window.addEventListener("nexus:view", navigate);
 navigate();

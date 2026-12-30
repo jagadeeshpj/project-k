@@ -28,9 +28,48 @@ def _column_names(conn: sqlite3.Connection, table: str) -> set[str]:
     return {row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
 
 
-def collect_symbols_for_day(conn: sqlite3.Connection, target_date: date, limit: int) -> list[str]:
-    """Collect deduplicated symbols referenced on target_date across opportunities, decisions, and orders."""
+def collect_symbols_for_day(
+    conn: sqlite3.Connection,
+    target_date: date,
+    limit: int,
+    *,
+    universe: str = "referenced",
+) -> list[str]:
+    """Collect deduplicated symbols for backfill.
+
+    universe='referenced': symbols referenced on target_date across opportunities, decisions, and orders.
+    universe='stale-nse': active NSE symbols in discovery_catalog lacking a 1d bar on target_date in candle_cache_bars.
+    """
     iso_day = target_date.isoformat()
+    if universe == "stale-nse":
+        if not _table_exists(conn, "discovery_catalog"):
+            return []
+        fresh_keys: set[str] = set()
+        if _table_exists(conn, "candle_cache_bars"):
+            fresh_keys = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT DISTINCT instrument_key FROM candle_cache_bars WHERE interval='1d' AND trade_date>=?",
+                    (iso_day,),
+                ).fetchall()
+            }
+        cols = _column_names(conn, "discovery_catalog")
+        order_sql = "ORDER BY symbol"
+        if "turnover" in cols:
+            order_sql = "ORDER BY COALESCE(turnover, 0) DESC, symbol"
+        seen_stale: dict[str, None] = {}
+        for key, sym in conn.execute(
+            f"SELECT instrument_key, symbol FROM discovery_catalog WHERE exchange='NSE' AND active=1 {order_sql}"
+        ).fetchall():
+            if not sym or key in fresh_keys:
+                continue
+            clean = str(sym).strip()
+            if clean and clean not in seen_stale:
+                seen_stale[clean] = None
+                if len(seen_stale) >= max(0, int(limit)):
+                    break
+        return list(seen_stale.keys())
+
     start_ts = int(datetime.combine(target_date, dt_time.min, tzinfo=IST).timestamp())
     end_ts = start_ts + 86400
     seen: dict[str, None] = {}
@@ -186,6 +225,7 @@ def run_backfill(
     target_date: date,
     limit: int = 200,
     intervals: tuple[str, ...] = ("5m", "1d"),
+    universe: str = "referenced",
     market: UpstoxMarket | None = None,
     sleep_fn=time.sleep,
     now_fn=None,
@@ -225,7 +265,7 @@ def run_backfill(
         return summary
 
     with store.connect() as conn:
-        symbols = collect_symbols_for_day(conn, target_date, limit)
+        symbols = collect_symbols_for_day(conn, target_date, limit, universe=universe)
 
     for symbol in symbols:
         summary["symbols_attempted"] += 1
@@ -300,6 +340,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--db", default="data/nexus.db", help="SQLite database path")
     parser.add_argument("--limit", type=int, default=200, help="Maximum number of symbols to backfill")
     parser.add_argument("--intervals", default="5m,1d", help="Comma-separated intervals (default: 5m,1d)")
+    parser.add_argument("--universe", choices=("referenced", "stale-nse"), default="referenced", help="Symbol selection mode")
     args = parser.parse_args(argv)
 
     target_date = date.fromisoformat(args.date)
@@ -309,6 +350,7 @@ def main(argv: list[str] | None = None) -> int:
         target_date=target_date,
         limit=args.limit,
         intervals=intervals,
+        universe=args.universe,
     )
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0

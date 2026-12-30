@@ -93,6 +93,22 @@ def shortlist_router(pipeline, current_store, market, research_service) -> APIRo
                     trigger_pending=r["symbol"] in trig, blocked=r["status"] == "BLOCKED",
                     available=r["score"] is not None)
             rows.append(r)
+        # Reassign contiguous 1..N ranks per horizon after deduplicating by symbol to avoid duplicate ranks (#4, #6, #8, #12).
+        by_hz_seen: dict[str, set[str]] = {}
+        by_hz_rank: dict[str, int] = {}
+        deduped: list[dict] = []
+        for r in rows:
+            hz = r.get("horizon") or ""
+            sym = r.get("symbol") or ""
+            seen = by_hz_seen.setdefault(hz, set())
+            if sym and sym in seen:
+                continue
+            if sym:
+                seen.add(sym)
+            by_hz_rank[hz] = by_hz_rank.get(hz, 0) + 1
+            r["rank"] = by_hz_rank[hz]
+            deduped.append(r)
+        rows = deduped
         at = _rows(conn, "SELECT MAX(published_at) AS m FROM shortlist_published" + (" WHERE horizon=?" if horizon else ""),
                    (horizon,) if horizon else ())
         return {"revision": pub["revision"], "rows": rows, "snapshot_at": at[0]["m"] if at else None}
@@ -155,6 +171,8 @@ def shortlist_router(pipeline, current_store, market, research_service) -> APIRo
                 reasons.setdefault(sym, []).extend(rs)
             for sym, kinds in pending_symbols(conn).items():
                 reasons.setdefault(sym, []).extend(f"trigger_{k.lower()}" for k in kinds)
+            # Deduplicate repeated reason/trigger tokens while preserving order.
+            reasons = {sym: list(dict.fromkeys(rs)) for sym, rs in reasons.items()}
             decisions = [{"symbol": d["symbol"], "horizon": d["horizon"], "outcome": d["status"], "decided_at": d["decided_at"],
                           "reasons": _json(d["reasons"]) or [], "evidence": _json(d["evidence"])}
                          for d in _rows(conn, "SELECT * FROM shortlist_outcomes ORDER BY decided_at DESC, rowid DESC LIMIT 30")]

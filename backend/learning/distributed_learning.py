@@ -37,6 +37,7 @@ from backend.learning.provider_discovery import (
 )
 from backend.learning.scheduler import (
     assert_free_provider_only,
+    can_run_advisory_learning_job,
     can_run_learning_job,
     learning_quota_remaining,
 )
@@ -1383,18 +1384,28 @@ def run_distributed_learning_cycle(
     active_session_states: list[str] | None = None,
     max_concurrency: int = 4,
     bypass_scheduler_gate_for_test: bool = False,
+    advisory_mode: bool = False,
+    engine_busy: bool = False,
 ) -> dict[str, Any]:
     """Run one distributed learning cycle: deterministic core first, then free-only AI."""
     ts = _resolve_ts(now_ts)
     day_ist = _ist_day(ts)
 
     if not bypass_scheduler_gate_for_test:
-        allowed, reason = can_run_learning_job(
-            store,
-            now_ts=ts,
-            active_session_states=active_session_states,
-            rate_buckets=rate_buckets,
-        )
+        if advisory_mode:
+            allowed, reason = can_run_advisory_learning_job(
+                store,
+                now_ts=ts,
+                rate_buckets=rate_buckets,
+                engine_busy=engine_busy,
+            )
+        else:
+            allowed, reason = can_run_learning_job(
+                store,
+                now_ts=ts,
+                active_session_states=active_session_states,
+                rate_buckets=rate_buckets,
+            )
         if not allowed:
             return {
                 "ran": False,

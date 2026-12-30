@@ -245,7 +245,7 @@ def test_managed_sizing_records_exact_risk_and_settlement(workstation):
     sizing = fill["sizing"]
     assert sizing["quantity"] == 2
     assert sizing["gross_paise"] == 200_000 and sizing["settlement_paise"] == 200_000 + round(fill["fee"] * 100)
-    assert sizing["estimated_stop_loss_paise"] <= sizing["loss_budget_paise"] == 5_000
+    assert sizing["estimated_stop_loss_paise"] <= sizing["loss_budget_paise"] == 25_000
     assert client.get("/api/dashboard").json()["orders"][0]["sizing"] == sizing
 
 

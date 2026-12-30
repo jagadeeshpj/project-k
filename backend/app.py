@@ -245,6 +245,12 @@ async def supervise(name, worker, shutdown):
     while not shutdown.is_set():
         started = monotonic()
         try:
+            try:
+                # Record healthy start so stale prior DEGRADED rows clear on clean boot/recovery.
+                await run_in_threadpool(checkpoint, store, f"watchdog:{name}", "HEALTHY",
+                                        {"failures": 0, "recovered": failures > 0})
+            except Exception:
+                pass
             await worker(store, shutdown)
             if shutdown.is_set():
                 return
@@ -322,6 +328,13 @@ async def lifespan(_app):
         await run_in_threadpool(recover_research, store)
         await run_in_threadpool(buddy.recover, store)
         await run_in_threadpool(shortlist_recovery.recover, store)
+        try:
+            from backend.learning.distributed_learning import recover_distributed_learning_queue
+            from backend.learning.scheduler import recover_orphaned_runs
+            await run_in_threadpool(recover_orphaned_runs, store)
+            await run_in_threadpool(recover_distributed_learning_queue, store)
+        except Exception:
+            logging.getLogger("nexus.workers").warning("Learning queue recovery skipped on startup")
         buddy.wake = asyncio.Event()
         if not fixture_mode():
             with store.connect() as conn:

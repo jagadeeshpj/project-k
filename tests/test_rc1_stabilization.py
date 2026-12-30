@@ -560,11 +560,8 @@ def test_main_brain_synthesis_and_independent_risk_guardian(tmp_path, monkeypatc
 
     res = asyncio.run(eng.evaluate_candidate(store, cfg, {"symbol": "SYNTHCO", "price": 500.0, "momentum_score": 90.0, "strategy": "intraday"}, "cid-mb", allow_entry=False, session_id=None))
     assert "main_brain_synthesis" in res
-    assert len(captured["payload"]["specialists"]) == 5
-    for sp in captured["payload"]["specialists"]:
-        # News may be downgraded to HOLD by apply_news_policy when mock article lacks verified corroboration metadata.
-        assert sp["verdict"] == ("HOLD" if sp["agent"] == "News" else "BUY")
-        assert sp["rationale"]
+    # Under FREE_ONLY, paid Main Brain HTTP synthesis is strictly blocked (0 paid captures).
+    assert "payload" not in captured
     for rep in res["reports"]:
         assert rep["status"] == "SUCCESS"
         assert rep["symbol"] == "SYNTHCO"

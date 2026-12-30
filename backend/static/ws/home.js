@@ -646,16 +646,15 @@ function paintAlertsBanner() {
     if (last.ready?.paid_budget_locked) parts.push(badge("BUDGET LOCKED", "warn"));
     if (last.ready?.shared_key_warning) parts.push(badge("SHARED KEY WARNING", "neg"));
     if (us) {
-      const inr = Number(us.paid_monthly_inr || 0);
+      const inr = Number(us.historical_paid_monthly_inr ?? us.paid_monthly_inr ?? 0);
       const usd = Number(us.usd || 0);
-      const cap = Number(us.paid_monthly_cap_inr || 0);
-      const nearCap = Boolean(last.ready?.paid_budget_locked) || (cap > 0 && inr >= cap * 0.8);
-      const spendLabel = us.paid_active
-        ? (cap > 0
-            ? `Spend: $${usd.toFixed(2)} USD + ₹${inr.toFixed(2)} / ₹${cap.toFixed(0)} INR (Paid Main Brain)`
-            : `Spend: $${usd.toFixed(2)} USD + ₹${inr.toFixed(2)} INR (Paid Main Brain)`)
-        : `Spend: $${usd.toFixed(2)} USD (Free tier)`;
-      parts.push(h("span", { class: `home-telemetry-pill ${nearCap ? "warn" : "pos"}`, "data-testid": "home-unified-spend" }, spendLabel));
+      const freeOnly = us.free_only_enforced !== false && !us.paid_active;
+      const spendLabel = freeOnly
+        ? `FREE_ONLY enforced · Today: $0.00 / ₹0.00 (Historical paid: ₹${inr.toFixed(2)} INR)`
+        : (Number(us.paid_monthly_cap_inr || 0) > 0
+            ? `Spend: $${usd.toFixed(2)} USD + ₹${inr.toFixed(2)} / ₹${Number(us.paid_monthly_cap_inr).toFixed(0)} INR (Paid Main Brain)`
+            : `Spend: $${usd.toFixed(2)} USD + ₹${inr.toFixed(2)} INR (Paid Main Brain)`);
+      parts.push(h("span", { class: `home-telemetry-pill ${freeOnly ? "pos" : "warn"}`, "data-testid": "home-unified-spend" }, spendLabel));
     }
     ui.rcStatusStrip.replaceChildren(...parts);
     ui.rcStatusStrip.hidden = !parts.length;
@@ -869,17 +868,21 @@ async function paintResearchHealth() {
     }
     const sk = hy?.split_key_routing || r?.split_key_routing;
     if (sk) {
-      const mbLabel = sk.main_brain_tier === "paid_tier_1" ? "Paid Tier 1"
-        : sk.main_brain_tier === "free" ? "Free Tier" : "Deterministic";
+      const mbLabel = sk.free_only_enforced
+        ? "Free Only (Paid Blocked)"
+        : (sk.main_brain_tier === "paid_tier_1" ? "Paid Tier 1"
+            : sk.main_brain_tier === "free" ? "Free Tier" : "Deterministic");
       const spLabel = sk.specialists_tier === "free_tier" ? "Free Tier"
         : sk.specialists_tier === "paid_allowed" ? "Paid Allowed" : "Deterministic";
       const pills = [
         h("span", { class: "home-telemetry-pill info" }, `Main Brain: ${mbLabel}`),
         h("span", { class: "home-telemetry-pill pos" }, `Specialists: ${spLabel}`),
         h("span", { class: "home-telemetry-pill" },
-          `Paid spend: ₹${Number(sk.paid_daily_inr || 0).toFixed(2)}/₹${sk.paid_daily_cap_inr ?? 45} daily · ₹${Number(sk.paid_monthly_inr || 0).toFixed(2)}/₹${sk.paid_monthly_cap_inr ?? 800} monthly`),
+          sk.free_only_enforced
+            ? `Historical paid spend: ₹${Number(sk.historical_paid_daily_inr ?? sk.paid_daily_inr ?? 0).toFixed(2)} daily · ₹${Number(sk.historical_paid_monthly_inr ?? sk.paid_monthly_inr ?? 0).toFixed(2)} monthly (locked)`
+            : `Paid spend: ₹${Number(sk.paid_daily_inr || 0).toFixed(2)}/₹${sk.paid_daily_cap_inr ?? 45} daily · ₹${Number(sk.paid_monthly_inr || 0).toFixed(2)}/₹${sk.paid_monthly_cap_inr ?? 800} monthly`),
       ];
-      if (sk.paid_budget_locked) pills.push(h("span", { class: "home-telemetry-pill warn" }, "BUDGET LOCKED"));
+      if (sk.paid_budget_locked && !sk.free_only_enforced) pills.push(h("span", { class: "home-telemetry-pill warn" }, "BUDGET LOCKED"));
       if (sk.shared_key_warning) pills.push(h("span", { class: "home-telemetry-pill neg" }, "SHARED KEY WARNING"));
       if (hy?.nse_mcp) {
         const nm = hy.nse_mcp;

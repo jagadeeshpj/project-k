@@ -1739,7 +1739,10 @@ class Engine:
         if gate:
             payload["investor_gate"] = gate
         paid_meta = None
-        if (hasattr(self.providers, "main_agent_paid_complete")
+        from backend.ai_providers import is_free_only_enforced
+        free_only = is_free_only_enforced(store)
+        if (not free_only
+                and hasattr(self.providers, "main_agent_paid_complete")
                 and self.providers.key_count(store, "gemini", tier="paid") > 0
                 and store.setting("emergency_stop") != "true"
                 and not blocked
@@ -1767,6 +1770,47 @@ class Engine:
             if paid_res and paid_res[0].strip():
                 payload["main_brain_synthesis"] = paid_res[0].strip()
                 paid_meta = paid_res[1]
+        elif (free_only
+                and self.router is not None
+                and hasattr(self.router, "complete")
+                and store.setting("emergency_stop") != "true"
+                and not blocked
+                and len(votes) == len(ROLES)):
+            # FREE_ONLY enforced: synthesize via free router only (never paid); fall back to deterministic text.
+            try:
+                synth_prompt = (
+                    "You are the advisory Main Brain synthesizing five completed specialist reviews for an NSE/BSE stock. "
+                    "Write a concise 2-3 sentence objective summary of the consensus, key risk, and action. "
+                    "Do not give investment advice or override the computed action."
+                )
+                synth_payload = {
+                    "symbol": symbol,
+                    "score": payload["score"],
+                    "action": action,
+                    "reason": reason,
+                    "specialists": [
+                        {"agent": r["agent"], "verdict": r["verdict"], "rationale": str(r["rationale"] or "")[:200]}
+                        for r in summary
+                    ],
+                }
+                free_text, _free_route = await self.router.complete(
+                    store,
+                    "Main Brain",
+                    synth_prompt,
+                    synth_payload,
+                    lambda raw: raw.strip(),
+                    session_id=session_id,
+                    timeout=8,
+                    max_tokens=220,
+                    diagnostic=True,
+                    expect_json=False,
+                    work=identifier,
+                )
+                if isinstance(free_text, str) and free_text.strip():
+                    payload["main_brain_synthesis"] = free_text.strip()
+            except Exception:
+                # Deterministic fallback: zero paid calls, never fails consensus recording.
+                payload.setdefault("main_brain_synthesis", f"Consensus action {action} (score {payload['score']:.1f}): {reason}")
         synthesis_text = payload.get("main_brain_synthesis")
         with store.connect() as conn:
             if gate:
@@ -2192,10 +2236,10 @@ class Engine:
                 if config.rate_limit_buckets_enabled and self.rate_buckets is not None and self.router is not None:
                     self.router.rate_buckets = self.rate_buckets
                 session = active_session(store)
-                allowed = session and session["state"] == "ACTIVE" and time() < entry_cutoff(session) and not config.scan_paused
-                if allowed and self.drain_controller is not None and not self.drain_controller.entries_allowed():
-                    allowed = False  # DRAINING/DRAINED: no new reviews/entries; protection keeps running
-                if allowed and self.startup_machine is not None and not self.startup_machine.entries_allowed():
+                # Advance startup checks independently of session ACTIVE/PAUSED so reconciliation, feed health,
+                # and the 180s cool-off complete while PAUSED. Entries remain strictly blocked until BOTH
+                # startup_machine.state == "READY" AND session["state"] == "ACTIVE" (never auto-resumes).
+                if self.startup_machine is not None and not self.startup_machine.entries_allowed():
                     try:
                         feeds_ok = getattr(self.market, "connection", None) == "CONNECTED"
                         estop = store.setting("emergency_stop") == "true"
@@ -2205,8 +2249,11 @@ class Engine:
                         self.startup_machine.advance(reconcile_ok=rec_ok, feeds_ok=feeds_ok, emergency_stop=estop)
                     except Exception:
                         logging.getLogger(__name__).exception("StartupStateMachine advance check failed")
-                    if not self.startup_machine.entries_allowed():
-                        allowed = False  # STARTING/RECONCILING/FEED_WAIT/BLOCKED: entries stay blocked until READY
+                allowed = session and session["state"] == "ACTIVE" and time() < entry_cutoff(session) and not config.scan_paused
+                if allowed and self.drain_controller is not None and not self.drain_controller.entries_allowed():
+                    allowed = False  # DRAINING/DRAINED: no new reviews/entries; protection keeps running
+                if allowed and self.startup_machine is not None and not self.startup_machine.entries_allowed():
+                    allowed = False  # STARTING/RECONCILING/FEED_WAIT/BLOCKED: entries stay blocked until READY
                 if allowed and store.setting("emergency_stop") == "true":
                     allowed = False  # Emergency Stop: no new autonomous entries (protective exits run elsewhere)
                 if allowed and self.evidence_paused(store):

@@ -26,6 +26,13 @@ from backend.lifecycle import IST
 MARKET_OPEN_HHMM: tuple[int, int] = (9, 15)
 MARKET_CLOSE_HHMM: tuple[int, int] = (15, 30)
 BLOCKING_SESSION_STATES: tuple[str, ...] = ("ACTIVE", "PAUSED", "WIND_DOWN", "ENDING")
+ADVISORY_LEARNING_JOB_TYPES: frozenset[str] = frozenset({
+    "advisory_learning",
+    "prediction_tracking",
+    "outcome_evaluation",
+    "lesson_validation",
+    "distributed_advisory",
+})
 
 _TRUTHY_FLAG_VALUES: frozenset[str] = frozenset({"true", "1", "yes", "on"})
 _JOB_LOCK = threading.Lock()
@@ -143,6 +150,41 @@ def can_run_learning_job(
             return False, "MARKET_HOURS_BLOCKED"
         if _has_blocking_session(conn, active_session_states):
             return False, "SESSION_ACTIVE"
+        running = conn.execute(
+            "SELECT 1 FROM learning_runs WHERE state='RUNNING' LIMIT 1"
+        ).fetchone()
+        if running is not None:
+            return False, "JOB_ALREADY_RUNNING"
+    if rate_buckets is not None and _is_provider_rate_limited(rate_buckets, provider, now_ts):
+        return False, "PROVIDER_RATE_LIMITED"
+    return True, "READY"
+
+
+def can_run_advisory_learning_job(
+    store,
+    *,
+    now_ts: float | None = None,
+    rate_buckets: Any = None,
+    provider: str | None = None,
+    engine_busy: bool = False,
+) -> tuple[bool, str]:
+    """Gate for continuous non-authorizing advisory learning (allowed during market hours).
+
+    Safety invariants:
+    - Still blocks on LEARNING_PAUSED, EMERGENCY_STOP_ACTIVE, and PROVIDER_RATE_LIMITED.
+    - Yields immediately when ``engine_busy`` is True so trading latency is unaffected.
+    - Advisory jobs can NEVER authorize trades, change risk limits, or use paid providers.
+    """
+    if engine_busy:
+        return False, "TRADING_PATH_BUSY"
+    if provider:
+        assert_free_provider_only(provider)
+    with store.connect() as conn:
+        settings = load_learning_settings(conn)
+        if settings.paused:
+            return False, "LEARNING_PAUSED"
+        if _is_emergency_stop_active(conn):
+            return False, "EMERGENCY_STOP_ACTIVE"
         running = conn.execute(
             "SELECT 1 FROM learning_runs WHERE state='RUNNING' LIMIT 1"
         ).fetchone()

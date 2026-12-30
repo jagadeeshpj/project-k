@@ -344,6 +344,8 @@ def learning_router(
             "quota_used": quota_used,
             "quota_remaining": quota_remaining,
             "market_hours_blocked": scheduler.is_market_hours_ist(),
+            "offline_batch_market_hours_blocked": scheduler.is_market_hours_ist(),
+            "advisory_learning_market_hours_allowed": True,
             "paused": bool(settings.paused),
             "data_notice": DATA_NOTICE,
         }
@@ -819,6 +821,6 @@ def learning_router(
         with store.connect() as conn:
             ensure_learning_schema(conn)
             ensure_distributed_learning_schema(conn)
-        return run_distributed_learning_cycle(store, rate_buckets=rate_buckets)
+        return run_distributed_learning_cycle(store, rate_buckets=rate_buckets, advisory_mode=True)
 
     return router

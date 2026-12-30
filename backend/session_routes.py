@@ -201,6 +201,7 @@ class SessionService:
 
     async def worker(self, store, shutdown):
         last_maintained = 0
+        last_advisory_learning = int(time())
         while not shutdown.is_set():
             try:
                 active_work, prepared = await run_in_threadpool(worker_probe, store)
@@ -214,6 +215,22 @@ class SessionService:
                         if conn.execute("SELECT 1 FROM research_cache WHERE expires<=? LIMIT 1", (now,)).fetchone():
                             conn.execute("DELETE FROM research_cache WHERE expires<=?", (now,))
                     await run_in_threadpool(passive_checkpoint, store)
+                if now - last_advisory_learning >= 300:
+                    last_advisory_learning = now
+                    eng = getattr(self, "engine", None)
+                    eng_busy = bool(getattr(eng, "active", None))
+                    if not eng_busy:
+                        try:
+                            from backend.learning.distributed_learning import run_distributed_learning_cycle
+                            await run_in_threadpool(
+                                run_distributed_learning_cycle,
+                                store,
+                                advisory_mode=True,
+                                engine_busy=eng_busy,
+                                rate_buckets=getattr(eng, "rate_buckets", None),
+                            )
+                        except Exception:
+                            pass
                 # status() reconciles the whole ledger; only a prepared shutdown can need it here.
                 status = await run_in_threadpool(self.status, store) if prepared else {"active": True, "shutdown": None}
                 if not status["active"] and status["shutdown"] == "PREPARING" and now >= self.backup_retry_after:

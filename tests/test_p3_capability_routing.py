@@ -381,7 +381,7 @@ def test_exclusions_pacing_rpm_caps_and_status_additive_fields_intact(tmp_path):
     now = int(time())
     assert ROLE_MODEL_EXCLUSIONS["critical review"] == {("groq", "openai/gpt-oss-120b")}
     assert DEFAULT_MODEL_PACING[("groq", "qwen/qwen3.8-27b")] >= 2.0
-    assert DEFAULT_MODEL_RPM_CAPS[("groq", "qwen/qwen3.8-27b")] == 20
+    assert DEFAULT_MODEL_RPM_CAPS[("groq", "qwen/qwen3.8-27b")] == 12
 
     profiles = [
         ModelProfile(provider="groq", model="openai/gpt-oss-120b", tier="free", complex=True, json_mode=True),

@@ -71,6 +71,11 @@ export function mountShortlistPanel(root, { fetchJson = defaultFetch, pollMs = 6
   const q = (id) => el.querySelector(`[data-testid="${id}"]`);
   const put = (id, v) => { q(id).textContent = v; };
 
+function cleanReasonText(v) {
+  const s = label(v);
+  return s.replace(/https?:\/\/([^/\s]+)[^\s]*/gi, (_m, host) => host);
+}
+
   function renderRows() {
     slots.shortlist.replaceChildren(!rows ? stateMsg("loading", "Loading…") : !rows.length ? stateMsg("empty", "No shortlist for this horizon yet.") :
       h("table", { class: "ws-table" },
@@ -115,7 +120,10 @@ export function mountShortlistPanel(root, { fetchJson = defaultFetch, pollMs = 6
     put("last-refresh", refreshParts.join(" · ") || "—");
 
     slots.tracked.replaceChildren(h("p", { class: "sl-k" }, `${t.tracked?.count ?? 0} tracked`),
-      list(t.tracked?.items, (i) => h("li", { "data-testid": "tracked-item" }, h("strong", {}, i.symbol), ` ${(i.reasons || []).map(label).join(", ") || "no reason recorded"}`), "Nothing tracked."));
+      list(t.tracked?.items, (i) => {
+        const uniq = [...new Set((i.reasons || []).map(cleanReasonText))];
+        return h("li", { "data-testid": "tracked-item" }, h("strong", {}, i.symbol), ` ${uniq.join(", ") || "no reason recorded"}`);
+      }, "Nothing tracked."));
 
     const cur = t.ai?.current;
     slots.ai.replaceChildren(cur ? h("div", {}, h("p", {}, `${cur.symbol ?? "—"} · ${label(cur.horizon)} · ${cur.research_id ?? ""}`),

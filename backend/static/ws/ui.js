@@ -18,7 +18,11 @@ export function h(tag, attrs = {}, ...children) {
 
 export const fmtNum = (v, d = 2) => (v == null || Number.isNaN(+v) ? "—" : (+v).toLocaleString("en-IN", { minimumFractionDigits: d, maximumFractionDigits: d }));
 export const fmtPct = (v, d = 2) => (v == null || Number.isNaN(+v) ? "—" : `${+v > 0 ? "+" : ""}${(+v).toFixed(d)}%`);
-export const fmtMoney = (v) => (v == null || Number.isNaN(+v) ? "—" : `₹${fmtNum(v, 2)}`);
+export const fmtMoney = (v) => {
+  if (v == null || Number.isNaN(+v)) return "—";
+  const n = +v;
+  return n < 0 ? `-₹${fmtNum(Math.abs(n), 2)}` : `₹${fmtNum(n, 2)}`;
+};
 export function fmtTime(v) {
   if (!v) return "—";
   const d = new Date(typeof v === "number" && v < 1e12 ? v * 1000 : v);

@@ -235,26 +235,31 @@ def test_main_agent_paid_complete_records_inr_and_enforces_950_cap(tmp_path):
     p.secret("gemini").save("AIzaFREE_PRIMARY_00000001")
     p.add_extra_key(store, "gemini", "AIzaPAID_SLOT1_0000000002", label="Paid Main", tier="paid", role_scope="main_agent", monthly_cap_inr=950)
 
+    # FREE_ONLY enforced globally: main_agent_paid_complete never invokes paid HTTP.
     res = asyncio.run(p.main_agent_paid_complete(store, "Summarize.", {"symbol": "INFY"}, model="gemini-3.5-flash", agent="Main Brain"))
-    assert res is not None
-    text, meta = res
-    assert text == "Consensus is cautious due to mixed signals."
-    assert meta["tier"] == "paid" and meta["slot"] == 1 and meta["monthly_cap_inr"] == 950.0
-    assert meta["cost_inr"] > 0
-    assert seen_auth == ["Bearer AIzaPAID_SLOT1_0000000002"]
+    assert res is None
+    assert seen_auth == []
 
+    # Verify PaidBudgetGuard records INR math and enforces 950 cap directly.
+    from backend.split_key_router import PaidBudgetGuard, SplitKeyConfig, SplitKeyRoleRouter
+    guard = PaidBudgetGuard(SplitKeyConfig(paid_monthly_cap_inr=950.0, paid_daily_cap_inr=950.0))
+    cost_inr, _usage_id = guard.record_usage_row(
+        store, model="gemini-3.5-flash",
+        input_tokens=1000, output_tokens=200, thoughts_tokens=50, agent="Main Brain",
+    )
+    assert cost_inr > 0
     with store.connect() as conn:
         row = conn.execute("SELECT tokens, cost_inr FROM paid_ai_usage_inr").fetchone()
     assert row is not None and row[0] == 1250 and row[1] > 0
 
-    # Verify split_key_router.status reflects live DPAPI paid key
-    from backend.split_key_router import SplitKeyRoleRouter
+    # Verify split_key_router.status reports FREE_ONLY enforcement with zero secret leak.
     st = SplitKeyRoleRouter().status(store, providers=p)
     assert st["paid_key_configured"] is True
     assert st["free_key_configured"] is True
     assert st["paid_monthly_cap_inr"] == 950.0
-    assert st["paid_budget_locked"] is False
-    assert st["active_in_engine_review"] is True
+    assert st["paid_budget_locked"] is True
+    assert st["free_only_enforced"] is True
+    assert st["active_in_engine_review"] is False
     assert "AIzaPAID_SLOT1_0000000002" not in str(st)
 
     # Seed spend to ₹950.0 -> hard stop blocks further paid HTTP calls

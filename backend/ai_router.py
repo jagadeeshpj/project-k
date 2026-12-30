@@ -12,7 +12,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from backend.ai_providers import ENDPOINTS, ProviderError, config_for, load_rate_limits, local_inference
+from backend.ai_providers import ENDPOINTS, ProviderError, config_for, is_free_only_enforced, load_rate_limits, local_inference
 from backend.activity import SECRET, label, publish
 from backend.lifecycle import active_session, day_key, entry_cutoff, settings_of
 from backend.research_state import activity_key
@@ -100,7 +100,15 @@ def settings_for(store):
     return RouterSettings.model_validate_json(row[0]) if row else RouterSettings()
 
 
-def circuits(conn):
+def circuits(conn, *, prune_expired: bool = False, now: int | None = None):
+    if prune_expired:
+        ts = int(time() if now is None else now)
+        # Keep recently expired rows so ranked() can mark retry_ready=True and probe recovered models;
+        # prune only stale entries older than 24 hours.
+        try:
+            conn.execute("DELETE FROM ai_router_circuits WHERE blocked_until <= ?", (ts - 86400,))
+        except Exception:
+            pass
     return {(row["provider"], row["model"]): dict(row) for row in conn.execute("SELECT * FROM ai_router_circuits")}
 
 
@@ -275,10 +283,14 @@ class Route:
     capability: ModelCapabilityProfile | None = None
 
 
-DEFAULT_PROVIDER_CONCURRENCY = {"gemini": 2, "groq": 2, "openrouter": 2}
-DEFAULT_PROVIDER_PACING = {"gemini": 0.25, "groq": 0.3, "openrouter": 0.4}
-DEFAULT_MODEL_PACING: dict[tuple[str, str], float] = {("groq", "qwen/qwen3.8-27b"): 2.5}
-DEFAULT_MODEL_RPM_CAPS: dict[tuple[str, str], int] = {("groq", "qwen/qwen3.8-27b"): 20}
+DEFAULT_PROVIDER_CONCURRENCY = {"gemini": 2, "groq": 1, "openrouter": 2}
+DEFAULT_PROVIDER_PACING = {"gemini": 0.25, "groq": 1.5, "openrouter": 0.4}
+DEFAULT_MODEL_PACING: dict[tuple[str, str], float] = {("groq", "qwen/qwen3.8-27b"): 4.5}
+DEFAULT_MODEL_RPM_CAPS: dict[tuple[str, str], int] = {
+    ("groq", "qwen/qwen3.8-27b"): 12,
+    ("groq", "openai/gpt-oss-120b"): 15,
+    ("groq", "openai/gpt-oss-20b"): 15,
+}
 ROLE_MODEL_EXCLUSIONS: dict[str, set[tuple[str, str]]] = {
     "critical review": {("groq", "openai/gpt-oss-120b")},
 }
@@ -507,7 +519,7 @@ class AIRouter:
         complex_task = agent in COMPLEX
         agent_norm = str(agent or "").strip().lower().replace("_", " ")
         with store.connect() as conn:
-            states = circuits(conn)
+            states = circuits(conn, prune_expired=True, now=now)
             stats = _load_attempt_stats(conn, day, now)
             hist_accuracy = _load_historical_accuracy(conn)
             rpm_counts = {(row["provider"], row["model"]): row["cnt"] for row in conn.execute(
@@ -545,6 +557,8 @@ class AIRouter:
                 problem = "only a loopback compatible endpoint can use a local free profile"
             elif local and (profile.input_rate or profile.output_rate):
                 problem = "a loopback inference endpoint requires zero token rates"
+            elif not local and (profile.tier == "paid" or provider == "gemini_paid" or profile.input_rate > 0 or profile.output_rate > 0) and is_free_only_enforced(store):
+                problem = "FREE_ONLY enforced: paid profiles are blocked"
             elif not local and profile.tier != "free" and not (profile.tier == "paid" and config.mode != "free"
                     and config.paid_authorized and effective and min(effective.ai_paid_usd, effective.ai_daily_usd,
                                                                    effective.ai_monthly_usd) > 0 and not diagnostic):
