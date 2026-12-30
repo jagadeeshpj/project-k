@@ -299,6 +299,8 @@ class Store:
             ensure_learning_schema(c)
             from backend.main_brain_allocator import ensure_main_brain_schema
             ensure_main_brain_schema(c)
+            from backend.learning.distributed_schema import ensure_distributed_learning_schema
+            ensure_distributed_learning_schema(c)
             c.executemany("INSERT OR IGNORE INTO settings(key,value) VALUES (?,?)", [
                 ("cash", str(STARTING_CAPITAL)), ("emergency_stop", "false"), ("mode", "PAPER"),
                 ("shutdown_prepared", "false"),

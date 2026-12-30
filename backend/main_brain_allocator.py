@@ -375,6 +375,9 @@ def collect_main_brain_inputs(
     estop_row = conn.execute("SELECT value FROM settings WHERE key='emergency_stop'").fetchone()
     emergency_stop = bool(estop_row and str(estop_row[0]).lower() == "true")
 
+    from backend.learning.distributed_learning import build_main_brain_learning_handoff
+    learning_handoff = build_main_brain_learning_handoff(conn, now_ts=ts)
+
     return {
         "timestamp": ts,
         "trading_day": day,
@@ -401,6 +404,7 @@ def collect_main_brain_inputs(
         "strategy_performance": perf["strategies"],
         "active_lessons": active_lessons,
         "active_controls": active_controls,
+        "learning_handoff": learning_handoff,
         "emergency_stop": emergency_stop,
         "has_active_session": session is not None,
     }
@@ -1038,6 +1042,7 @@ def build_state_payload(conn: sqlite3.Connection) -> dict[str, Any]:
         "requires_user_approval": live_rec["requires_user_approval"],
         "safety_clamps": live_rec["safety_clamps"],
         "multibagger_policy": live_rec["multibagger_policy"],
+        "learning_handoff": inputs["learning_handoff"],
         "last_updated": last_prop["created_at"] if last_prop else inputs["timestamp"],
         "pending_approval": pending,
         "inputs_summary": {

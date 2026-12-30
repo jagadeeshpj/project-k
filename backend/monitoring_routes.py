@@ -237,6 +237,7 @@ def monitoring_router(current_store, localhost_settings, *, app_state=None, perf
         store = current_store()
         with store.connect() as conn:
             from backend.learning.accountability import compute_strategy_performance
+            from backend.learning.distributed_learning import distributed_learning_metrics
             from backend.main_brain_allocator import get_control_state, list_proposals
 
             mb_ctrl = get_control_state(conn)
@@ -251,6 +252,7 @@ def monitoring_router(current_store, localhost_settings, *, app_state=None, perf
                 "agent_accuracy": _agent_accuracy(conn),
                 "learning_validations": _learning_validations(conn),
                 "strategy_metrics": compute_strategy_performance(conn),
+                "distributed_learning": distributed_learning_metrics(conn),
                 "main_brain_status": {
                     "mode": mb_ctrl["mode"],
                     "last_proposal_id": mb_ctrl.get("last_proposal_id"),

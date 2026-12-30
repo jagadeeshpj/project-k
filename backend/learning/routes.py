@@ -46,6 +46,11 @@ from backend.learning.critic import (
     critic_from_candidate_outcomes,
     get_activity_journal,
 )
+from backend.learning.distributed_learning import (
+    distributed_learning_metrics,
+    run_distributed_learning_cycle,
+)
+from backend.learning.distributed_schema import ensure_distributed_learning_schema
 from backend.learning.lessons import (
     LESSON_STATES,
     expire_stale_lessons,
@@ -57,6 +62,7 @@ from backend.learning.mistakes import (
     mistake_counts_by_class,
 )
 from backend.learning.provenance import is_excluded_source, normalize_data_source
+from backend.learning.provider_discovery import discover_free_learning_providers
 from backend.learning.registry import (
     get_active_version,
     list_strategy_versions,
@@ -94,6 +100,14 @@ FLAG_METADATA: dict[str, dict[str, Any]] = {
 
 _PROPOSAL_STATUSES: tuple[str, ...] = ("OPEN", "VALIDATED", "APPROVED", "REJECTED", "EXPIRED")
 _ALLOWED_TRIGGER_JOBS: frozenset[str] = frozenset({"housekeeping"})
+_DISTRIBUTED_QUEUE_STATES: tuple[str, ...] = (
+    "PENDING",
+    "RUNNING",
+    "COMPLETED",
+    "FAILED",
+    "QUEUED_NEXT_WINDOW",
+    "DEDUPED",
+)
 
 
 class _SettingsPutBody(LearningSettings):
@@ -741,5 +755,70 @@ def learning_router(
         if not result.get("ran"):
             raise HTTPException(409, detail=result.get("reason", "LEARNING_JOB_BLOCKED"))
         return result
+
+    # --- Distributed free-tier learning endpoints ---
+
+    @router.get("/distributed/providers")
+    def learning_distributed_providers(request: Request):
+        localhost_settings(request)
+        store = current_store()
+        with store.connect() as conn:
+            ensure_learning_schema(conn)
+            ensure_distributed_learning_schema(conn)
+            return discover_free_learning_providers(conn, rate_buckets=rate_buckets)
+
+    @router.get("/distributed/metrics")
+    def learning_distributed_metrics(request: Request):
+        localhost_settings(request)
+        store = current_store()
+        with store.connect() as conn:
+            ensure_learning_schema(conn)
+            ensure_distributed_learning_schema(conn)
+            return distributed_learning_metrics(conn, rate_buckets=rate_buckets)
+
+    @router.get("/distributed/queue")
+    def learning_distributed_queue(
+        request: Request,
+        state: str | None = Query(None),
+        limit: int = Query(50, ge=1, le=200),
+    ):
+        localhost_settings(request)
+        normalized_state: str | None = None
+        if state is not None and state.strip():
+            normalized_state = state.strip().upper()
+            if normalized_state not in _DISTRIBUTED_QUEUE_STATES:
+                raise HTTPException(
+                    422,
+                    f"Unsupported queue state {state!r}; allowed: {list(_DISTRIBUTED_QUEUE_STATES)}",
+                )
+        store = current_store()
+        with store.connect() as conn:
+            ensure_learning_schema(conn)
+            ensure_distributed_learning_schema(conn)
+            if normalized_state is not None:
+                rows = conn.execute(
+                    """SELECT * FROM learning_task_queue
+                       WHERE state=?
+                       ORDER BY created_at DESC, rowid DESC
+                       LIMIT ?""",
+                    (normalized_state, int(limit)),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """SELECT * FROM learning_task_queue
+                       ORDER BY created_at DESC, rowid DESC
+                       LIMIT ?""",
+                    (int(limit),),
+                ).fetchall()
+        return {"queue": [dict(row) for row in rows]}
+
+    @router.post("/distributed/run")
+    def learning_distributed_run(request: Request):
+        localhost_settings(request)
+        store = current_store()
+        with store.connect() as conn:
+            ensure_learning_schema(conn)
+            ensure_distributed_learning_schema(conn)
+        return run_distributed_learning_cycle(store, rate_buckets=rate_buckets)
 
     return router
