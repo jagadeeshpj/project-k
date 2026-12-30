@@ -266,6 +266,10 @@ def authorize(store, config, close_at, *, now=None, quotes=None):
                 marks.append(paise(tick["price"]) * position["quantity"])
         if len(marks) == len(opening["positions"]):
             opening["equity_paise"] = opening["cash_paise"] + sum(marks)
+        from backend.funnel_optimization import build_session_config_snapshot
+
+        snap = build_session_config_snapshot(conn, config)
+        opening["config_snapshot"] = snap
         conn.execute("INSERT OR IGNORE INTO trading_days VALUES (?,?,?,?,0)",
                      (day_key(now), now, opening["cash_paise"], now))
         conn.execute("UPDATE trading_days SET last_reconciled_at=? WHERE trading_day=?", (now, day_key(now)))
@@ -276,6 +280,12 @@ def authorize(store, config, close_at, *, now=None, quotes=None):
         conn.execute("DELETE FROM worker_checkpoints WHERE worker='shutdown'")
         conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES ('session_defaults',?)", (config.model_dump_json(),))
         store.audit("session_started", {"id": identifier, "mode": config.mode}, conn)
+        store.audit("session_config_snapshot_recorded", {
+            "session_id": identifier,
+            "snapshot_hash": snap["snapshot_hash"],
+            "authorized_horizons": snap["authorized_horizons"],
+            "book_max_risk_rupees": snap["book_max_risk_rupees"],
+        }, conn)
     return identifier
 
 
@@ -519,6 +529,12 @@ def enqueue(store, session, row, priority=10, *, now=None):
         if not current or current["id"] != session["id"] or current["state"] != "ACTIVE" or now >= entry_cutoff(current):
             return
         expire_tasks(conn, now)
+        # Prevent duplicate active research tasks for the same symbol in the same session.
+        if conn.execute(
+            "SELECT 1 FROM research_tasks WHERE session_id=? AND symbol=? AND state IN ('queued','running') LIMIT 1",
+            (session["id"], row["symbol"]),
+        ).fetchone():
+            return
         count = conn.execute("SELECT COUNT(*) FROM research_tasks WHERE session_id=? AND state IN ('queued','running')",
                              (session["id"],)).fetchone()[0]
         if count < MAX_RESEARCH_QUEUE:
@@ -530,10 +546,11 @@ def enqueue(store, session, row, priority=10, *, now=None):
                           market_version, json.dumps(row), key, now))
             if inserted.rowcount:
                 price = paise(row["price"]) if row.get("price") else None
+                opp_strategy = str(row.get("strategy") or PAPER_STRATEGY_VERSION)
                 conn.execute("""INSERT INTO opportunity_records(id,session_id,symbol,discovered,market_at,expires,reference_paise,strategy,state,rating)
                                 VALUES(?,?,?,?,?,?,?,?,'DISCOVERED',?)""",
                              (identifier, session["id"], row["symbol"], now, row.get("trade_time"), expires, price,
-                              PAPER_STRATEGY_VERSION, row.get("momentum_score")))
+                              opp_strategy, row.get("momentum_score")))
                 for stage, stamp in (("DISCOVERY", row.get("retrieved_at")), ("RANKING", row.get("ranked_at")),
                                      ("SCREENING", None)):
                     record_stage(conn, identifier, stage, row, recorded_at=stamp)

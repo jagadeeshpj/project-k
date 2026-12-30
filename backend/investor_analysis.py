@@ -249,11 +249,14 @@ def tag_news(articles):
 def red_flags(earnings, ownership, news):
     flags, counts = [], {}
 
-    def add(code, critical, subject, message, evidence_key, as_of):
+    def add(code, critical, subject, message, evidence_key, as_of, provenance=None):
         counts[code] = counts.get(code, 0) + 1
-        flags.append({"id": f"{code}:{counts[code]}", "code": code, "severity": "CRITICAL" if critical else "WARNING",
-                      "confirmed": critical, "subject": subject, "message": message, "evidence_key": evidence_key,
-                      "as_of": as_of})
+        entry = {"id": f"{code}:{counts[code]}", "code": code, "severity": "CRITICAL" if critical else "WARNING",
+                 "confirmed": critical, "subject": subject, "message": message, "evidence_key": evidence_key,
+                 "as_of": as_of}
+        if provenance:
+            entry["provenance"] = provenance
+        flags.append(entry)
 
     as_of = (earnings or {}).get("reporting_period_end")
     messages = {"ONE_OFF_PROFIT": ("profit", "Net profit exceeds operating profit in the latest quarter."),
@@ -263,15 +266,41 @@ def red_flags(earnings, ownership, news):
         subject, message = messages[code]
         add(code, False, subject, message, "fundamental", as_of)
     own = ownership or {}
-    period = (own.get("periods") or [None])[0]
+    periods_list = own.get("periods") or []
+    period = periods_list[0] if periods_list else None
+    prior_period = periods_list[1] if len(periods_list) > 1 else None
+    retrieved_at = own.get("source_retrieved_at")
     promoters = (own.get("series") or {}).get("promoters") or {}
     if promoters.get("delta_pp") is not None and promoters["delta_pp"] <= -1.0:
+        p_vals = promoters.get("values") or []
+        prom_prov = {
+            "primary_source": "exchange_shareholding_filing",
+            "latest_period": period,
+            "prior_period": prior_period,
+            "latest_value_pct": _num(p_vals[0]) if len(p_vals) > 0 else None,
+            "prior_value_pct": _num(p_vals[1]) if len(p_vals) > 1 else None,
+            "delta_pp": promoters["delta_pp"],
+            "comparable": bool(promoters["comparable"]),
+            "source_retrieved_at": retrieved_at,
+        }
         add("PROMOTER_STAKE_DOWN", promoters["comparable"], "promoter",
-            f"Promoter holding changed {promoters['delta_pp']} pp versus the prior period.", "ownership", period)
+            f"Promoter holding changed {promoters['delta_pp']} pp versus the prior period.", "ownership", period,
+            provenance=prom_prov)
     pledge = own.get("pledge") or {}
     if (pledge.get("delta_pp") or 0) > 0:
+        pledge_prov = {
+            "primary_source": "exchange_shareholding_filing",
+            "latest_period": period,
+            "prior_period": prior_period,
+            "latest_value_pct": _num(pledge.get("value")),
+            "prior_value_pct": None,
+            "delta_pp": pledge["delta_pp"],
+            "comparable": bool(pledge["comparable"]),
+            "source_retrieved_at": retrieved_at,
+        }
         add("PLEDGE_UP", pledge["comparable"], "pledge",
-            f"Pledged share of holding rose {pledge['delta_pp']} pp versus the prior period.", "ownership", period)
+            f"Pledged share of holding rose {pledge['delta_pp']} pp versus the prior period.", "ownership", period,
+            provenance=pledge_prov)
     for article in news if isinstance(news, list) else []:
         if not isinstance(article, dict):
             continue
