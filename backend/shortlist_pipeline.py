@@ -252,6 +252,39 @@ def default_scheduler() -> ShortlistScheduler:
     return ShortlistScheduler(lanes=lanes, budget=ReadBudget(share=0.5))
 
 
+def _empty_horizon_coverage() -> dict:
+    return {
+        h: {
+            "evaluated": 0,
+            "admitted": 0,
+            "rejected": 0,
+            "rejection_reasons": {},
+            "_completeness_sum": 0.0,
+            "history_buckets": {b: 0 for b in rank.HISTORY_BUCKETS},
+            "fundamentals": {"fresh": 0, "stale": 0, "missing": 0},
+        }
+        for h in HORIZONS
+    }
+
+
+def _finalize_horizon_coverage(raw: dict) -> dict:
+    out = {}
+    for h in HORIZONS:
+        entry = raw.get(h) or {}
+        evaluated = int(entry.get("evaluated", 0))
+        csum = float(entry.get("_completeness_sum", 0.0))
+        out[h] = {
+            "evaluated": evaluated,
+            "admitted": int(entry.get("admitted", 0)),
+            "rejected": int(entry.get("rejected", 0)),
+            "rejection_reasons": dict(entry.get("rejection_reasons") or {}),
+            "avg_data_completeness": round(csum / evaluated, 4) if evaluated else 0.0,
+            "history_buckets": {b: int((entry.get("history_buckets") or {}).get(b, 0)) for b in rank.HISTORY_BUCKETS},
+            "fundamentals": {k: int((entry.get("fundamentals") or {}).get(k, 0)) for k in ("fresh", "stale", "missing")},
+        }
+    return out
+
+
 @dataclass
 class _Cycle:
     id: str
@@ -275,6 +308,7 @@ class _Cycle:
     catalog_stats: dict = field(default_factory=dict)
     effective_reference: dict = field(default_factory=dict)
     submitted_stage3: set = field(default_factory=set)
+    horizon_coverage: dict = field(default_factory=_empty_horizon_coverage)
 
 
 class ShortlistPipeline:
@@ -682,7 +716,8 @@ class ShortlistPipeline:
 
     def _close(self, store, ctx, state) -> dict:
         stats = {"cutoffs": ctx.pool.cutoffs() if ctx.pool else {}, "dossiers": ctx.dossiers, "dispatched": ctx.dispatched,
-                 "scanned": self._status["scanned"], "estop": ctx.estop}
+                 "scanned": self._status["scanned"], "estop": ctx.estop,
+                 "horizon_coverage": _finalize_horizon_coverage(ctx.horizon_coverage)}
         if state == "COMPLETE":
             if ctx.pool is not None and "stage3" in ctx.work:
                 call(store, rank.persist_pool, ctx.pool, now=ctx.now)
@@ -1077,12 +1112,27 @@ class ShortlistPipeline:
             for h in HORIZONS:
                 if not ctx.pool.quotas[h]["pool"]:
                     continue
-                pts, factors, reason = rank.score(
+                diag = rank.evaluate_horizon_diagnostics(
                     h, row.metrics, quote=live if h == "intraday" else None,
                     fundamentals=fund.get(row.instrument_key), settings=ctx.settings,
                     stale=is_stale, session_date=row.session_date, reference_date=vref,
+                    bars=getattr(row, "bars", None),
                 )
-                promotions += ctx.pool.offer(Candidate(h, row.instrument_key, u["symbol"], u["isin"], pts, factors, reason))
+                hc = ctx.horizon_coverage[h]
+                hc["evaluated"] += 1
+                hc["history_buckets"][diag["history_bucket"]] += 1
+                hc["fundamentals"][diag["fundamentals_status"]] += 1
+                hc["_completeness_sum"] += diag["data_completeness"]
+                if diag["score"] is None:
+                    hc["rejected"] += 1
+                    code = diag["rejection_code"] or "UNKNOWN_REJECTION"
+                    hc["rejection_reasons"][code] = hc["rejection_reasons"].get(code, 0) + 1
+                else:
+                    hc["admitted"] += 1
+                promotions += ctx.pool.offer(Candidate(
+                    h, row.instrument_key, u["symbol"], u["isin"],
+                    diag["score"], diag["factors"], diag["reason"],
+                ))
         await self._preempt(store, ctx, ctx.pool.demotions())
         if "stage3" in ctx.work:
             for p in promotions:

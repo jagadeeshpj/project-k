@@ -7,7 +7,7 @@ import heapq
 import json
 from collections.abc import Iterable
 from dataclasses import dataclass
-from math import log10, tanh
+from math import isfinite, log10, tanh
 from typing import Literal
 
 from backend.market_intelligence import quote_rejection
@@ -21,6 +21,21 @@ CREATE INDEX IF NOT EXISTS shortlist_pool_score ON shortlist_pool(horizon, score
 """
 STAGES = {"pool": 2, "detail": 3, "ai": 4}
 _QUOTE_KEYS = ("spread", "turnover", "lower_circuit", "upper_circuit", "price", "change_pct")
+FUNDAMENTALS_MAX_AGE_DAYS = 135
+HISTORY_BUCKETS = ("<63", "63-125", "126-251", ">=252")
+_FUNDAMENTAL_HORIZONS = frozenset(("long_term", "multibagger"))
+_QUOTE_REJECTION_CODES = {
+    "Two-sided order book unavailable": "ORDER_BOOK_UNAVAILABLE",
+    "Bid-ask spread exceeds 0.5%": "SPREAD_EXCEEDS_LIMIT",
+    "Recorded turnover below ₹500,000": "TURNOVER_BELOW_5L",
+    "Circuit limits unavailable": "CIRCUIT_LIMITS_UNAVAILABLE",
+    "Price near an exchange circuit limit": "NEAR_CIRCUIT_LIMIT",
+    "Previous close unavailable": "PREVIOUS_CLOSE_MISSING",
+}
+
+
+def _is_number(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and isfinite(v)
 
 
 def _t(x, scale, weight):
@@ -31,16 +46,93 @@ def _liq(turnover):
     return 0.0 if not turnover or turnover <= 0 else 8 * tanh(max(0, log10(turnover) - 5.5) * 7 / 18)
 
 
-def _fail(reason):
-    return None, {}, reason
+def _history_bucket(metrics: dict, bars: int | None = None) -> str:
+    n = bars if _is_number(bars) else metrics.get("bars")
+    if _is_number(n):
+        if n >= 252:
+            return ">=252"
+        if n >= 126:
+            return "126-251"
+        if n >= 63:
+            return "63-125"
+        return "<63"
+    if metrics.get("return_252") is not None:
+        return ">=252"
+    if metrics.get("return_126") is not None:
+        return "126-251"
+    if metrics.get("return_63") is not None:
+        return "63-125"
+    return "<63"
 
 
-def score(horizon, metrics, *, quote=None, fundamentals=None, regime=None, settings,
-          stale: bool = False, session_date: str | None = None, reference_date: str | None = None):
-    """Return (score 0-100 or None, factors, reason). Missing or stale required input -> (None, {}, reason)."""
+def _fundamentals_status(fundamentals) -> str:
+    if not fundamentals:
+        return "missing"
+    age = fundamentals.get("reported_age_days")
+    if _is_number(age) and age > FUNDAMENTALS_MAX_AGE_DAYS:
+        return "stale"
+    return "fresh"
+
+
+def _data_completeness(horizon: str, history_bucket: str, fundamentals_status: str,
+                       fundamentals, factor_coverage: float) -> float:
+    """Separate 0.0..1.0 completeness score (history depth, fundamentals freshness/availability, factor coverage)."""
+    hist_score = {">=252": 1.0, "126-251": 0.75, "63-125": 0.5, "<63": 0.25}.get(history_bucket, 0.25)
+    fc = max(0.0, min(1.0, float(factor_coverage)))
+    if horizon in _FUNDAMENTAL_HORIZONS:
+        if fundamentals_status == "missing":
+            fund_score = 0.0
+        elif fundamentals_status == "stale":
+            fund_score = 0.25
+        else:
+            periods = (fundamentals or {}).get("periods") if isinstance(fundamentals, dict) else None
+            if horizon == "multibagger":
+                fund_score = 1.0 if (_is_number(periods) and periods >= 3) else min(1.0, max(0.0, float(periods or 0)) / 3.0)
+            else:
+                fund_score = 1.0
+        val = 0.3 * hist_score + 0.3 * fund_score + 0.4 * fc
+    else:
+        val = 0.4 * hist_score + 0.6 * fc
+    return round(max(0.0, min(1.0, val)), 4)
+
+
+def _quote_rejection_code(why: str) -> str:
+    if why in _QUOTE_REJECTION_CODES:
+        return _QUOTE_REJECTION_CODES[why]
+    if "older than" in why.lower() or "stale" in why.lower():
+        return "STALE_QUOTE"
+    return "QUOTE_REJECTED"
+
+
+def _fail(reason: str, rejection_code: str, data_completeness: float):
+    return None, {"rejection_code": rejection_code, "data_completeness": data_completeness}, reason
+
+
+def _evaluate(horizon, metrics, *, quote=None, fundamentals=None, regime=None, settings,
+              stale: bool = False, session_date: str | None = None, reference_date: str | None = None,
+              bars: int | None = None) -> dict:
+    if horizon not in HORIZONS:
+        raise ValueError(f"unknown horizon {horizon!r}")
+    m = metrics or {}
+    hbucket = _history_bucket(m, bars=bars)
+    fstatus = _fundamentals_status(fundamentals)
+
+    def reject(reason: str, code: str) -> dict:
+        dc = _data_completeness(horizon, hbucket, fstatus, fundamentals, 0.0)
+        pts, factors, why = _fail(reason, code, dc)
+        return {
+            "score": pts,
+            "factors": factors,
+            "reason": why,
+            "rejection_code": code,
+            "data_completeness": dc,
+            "history_bucket": hbucket,
+            "fundamentals_status": fstatus,
+        }
+
     if stale and quote is None:
-        return _fail(f"Stale daily history ({session_date or 'unknown'} < {reference_date or 'latest'})")
-    m = metrics
+        return reject(f"Stale daily history ({session_date or 'unknown'} < {reference_date or 'latest'})",
+                      "STALE_DAILY_HISTORY")
     turnover = m.get("median_turnover_21")
     f = {}
     extras = {}
@@ -48,16 +140,16 @@ def score(horizon, metrics, *, quote=None, fundamentals=None, regime=None, setti
     reason = None
     if horizon == "intraday":
         if m.get("close") is None or m.get("prior_close") in (None, 0) or turnover is None:
-            return _fail("Daily history unavailable")
+            return reject("Daily history unavailable", "DAILY_HISTORY_MISSING")
         if quote is not None:
             q = {**dict.fromkeys(_QUOTE_KEYS), **quote}
             if (why := quote_rejection(q)):
-                return _fail(why)
+                return reject(why, _quote_rejection_code(why))
             chg, gap, rv, turnover = q["change_pct"], quote.get("gap_pct"), quote.get("rel_volume", m.get("rel_volume")), q["turnover"]
             extras["spread"] = -q["spread"] * 2000
         else:  # no live quote: last session stands in, flagged as an estimate
             if turnover < 500_000:
-                return _fail("Turnover below 5 lakh")
+                return reject("Turnover below 5 lakh", "TURNOVER_BELOW_5L")
             chg, gap, rv = (m["close"] / m["prior_close"] - 1) * 100, None, m.get("rel_volume")
             extras["estimate"] = 1
             reason = "PRE-OPEN ESTIMATE"
@@ -71,9 +163,9 @@ def score(horizon, metrics, *, quote=None, fundamentals=None, regime=None, setti
         extras["regime"] = -6 if regime == "BROAD_DECLINE" else 6 if regime == "BROAD_ADVANCE" else 0
     elif horizon == "swing":
         if m.get("return_21") is None or turnover is None:
-            return _fail("21-session history unavailable")
+            return reject("21-session history unavailable", "HISTORY_LT_21")
         if turnover < 500_000:
-            return _fail("Turnover below 5 lakh")
+            return reject("Turnover below 5 lakh", "TURNOVER_BELOW_5L")
         rsi = m.get("rsi_14")
         weighted = [
             ("momentum", m["return_21"], 22, _t(m["return_21"], 8, 22)),
@@ -86,9 +178,9 @@ def score(horizon, metrics, *, quote=None, fundamentals=None, regime=None, setti
         ]
     elif horizon == "short_term":
         if m.get("return_63") is None or turnover is None:
-            return _fail("63-session history unavailable")
+            return reject("63-session history unavailable", "HISTORY_LT_63")
         if turnover < 1_000_000:
-            return _fail("Turnover below 10 lakh")
+            return reject("Turnover below 10 lakh", "TURNOVER_BELOW_10L")
         d = m.get("dist_52w_high_pct")
         c = m.get("vol_10_50_ratio")
         weighted = [
@@ -101,10 +193,15 @@ def score(horizon, metrics, *, quote=None, fundamentals=None, regime=None, setti
         ]
     elif horizon == "long_term":
         if not fundamentals:
-            return _fail("Fundamentals unavailable")
+            return reject("Fundamentals unavailable", "FUNDAMENTALS_MISSING")
+        if fstatus == "stale":
+            return reject(
+                f"Fundamentals stale ({int(fundamentals['reported_age_days'])}d > {FUNDAMENTALS_MAX_AGE_DAYS}d)",
+                "FUNDAMENTALS_STALE",
+            )
         ret = m.get("return_252") if m.get("return_252") is not None else m.get("return_126")
         if ret is None:
-            return _fail("126-session history unavailable")
+            return reject("126-session history unavailable", "HISTORY_LT_126")
         dd, v = m.get("max_drawdown_252"), m.get("vol_21")
         weighted = [
             ("momentum", ret, 14, _t(ret, 30, 14)),
@@ -119,11 +216,18 @@ def score(horizon, metrics, *, quote=None, fundamentals=None, regime=None, setti
         lo, hi = settings.multibagger_turnover
         price = m.get("close")
         if turnover is None or price is None or not lo <= turnover <= hi or price >= settings.multibagger_max_price:
-            return _fail("outside multibagger band")
+            return reject("outside multibagger band", "OUTSIDE_MULTIBAGGER_BAND")
         if m.get("return_252") is None:
-            return _fail("252-session history unavailable")
-        if not fundamentals or (fundamentals.get("periods") or 0) < 3:
-            return _fail("Fundamentals with 3 reported periods unavailable")
+            return reject("252-session history unavailable", "HISTORY_LT_252")
+        if not fundamentals:
+            return reject("Fundamentals with 3 reported periods unavailable", "FUNDAMENTALS_MISSING")
+        if (fundamentals.get("periods") or 0) < 3:
+            return reject("Fundamentals with 3 reported periods unavailable", "FUNDAMENTALS_INSUFFICIENT_PERIODS")
+        if fstatus == "stale":
+            return reject(
+                f"Fundamentals stale ({int(fundamentals['reported_age_days'])}d > {FUNDAMENTALS_MAX_AGE_DAYS}d)",
+                "FUNDAMENTALS_STALE",
+            )
         weighted = [
             ("rel_strength", m.get("rs_63"), 12, _t(m.get("rs_63"), 10, 12)),
             ("momentum", m["return_252"], 8, _t(m["return_252"], 60, 8)),
@@ -132,19 +236,47 @@ def score(horizon, metrics, *, quote=None, fundamentals=None, regime=None, setti
             ("ownership", fundamentals.get("ownership_signal"), 5, _t(fundamentals.get("ownership_signal"), 1, 5)),
             ("liquidity", turnover if turnover and turnover > 0 else None, 8, _liq(turnover)),
         ]
-    else:
-        raise ValueError(f"unknown horizon {horizon!r}")
     total_weight = sum(w for _k, _raw, w, _v in weighted)
     avail_weight = sum(w for _k, raw, w, _v in weighted if raw is not None)
     sum_avail = sum(v for _k, raw, _w, v in weighted if raw is not None)
     for k, raw, _w, v in weighted:
         f[k] = v if raw is not None else None
     factor_coverage = round(avail_weight / total_weight, 4) if total_weight > 0 else 0.0
+    data_completeness = _data_completeness(horizon, hbucket, fstatus, fundamentals, factor_coverage)
     f.update(extras)
     f["factor_coverage"] = factor_coverage
+    f["data_completeness"] = data_completeness
     # Do not inflate available factors above total_weight: absent optional factors (e.g. pre-open gap,
     # <252-bar near_high) contribute 0.0 neutral so strong candidates are not clipped to 100.0.
-    return max(0.0, min(100.0, 50 + sum_avail + sum(extras.values()))), f, reason
+    pts = max(0.0, min(100.0, 50 + sum_avail + sum(extras.values())))
+    return {
+        "score": pts,
+        "factors": f,
+        "reason": reason,
+        "rejection_code": None,
+        "data_completeness": data_completeness,
+        "history_bucket": hbucket,
+        "fundamentals_status": fstatus,
+    }
+
+
+def evaluate_horizon_diagnostics(horizon, metrics, *, quote=None, fundamentals=None, regime=None, settings,
+                                 stale: bool = False, session_date: str | None = None,
+                                 reference_date: str | None = None, bars: int | None = None) -> dict:
+    """Return structured evaluation diagnostics including score, factors, reason, rejection_code,
+    data_completeness, history_bucket, and fundamentals_status."""
+    return _evaluate(horizon, metrics, quote=quote, fundamentals=fundamentals, regime=regime, settings=settings,
+                     stale=stale, session_date=session_date, reference_date=reference_date, bars=bars)
+
+
+def score(horizon, metrics, *, quote=None, fundamentals=None, regime=None, settings,
+          stale: bool = False, session_date: str | None = None, reference_date: str | None = None):
+    """Return (score 0-100 or None, factors, reason). Missing or stale required input -> (None, {}, reason)."""
+    diag = _evaluate(horizon, metrics, quote=quote, fundamentals=fundamentals, regime=regime, settings=settings,
+                     stale=stale, session_date=session_date, reference_date=reference_date)
+    if diag["score"] is None:
+        return None, {}, diag["reason"]
+    return diag["score"], diag["factors"], diag["reason"]
 
 
 @dataclass(frozen=True)

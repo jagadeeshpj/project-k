@@ -220,6 +220,12 @@ def shortlist_router(pipeline, current_store, market, research_service) -> APIRo
             "usage": {"upstox": upstox, "ai": ai, "resources": st.get("resources") or {}},
             "delays": st.get("delays") or [], "blocked": blocked, "monitoring": mon}
 
+    @router.get("/coverage")
+    def coverage(request: Request):
+        localhost_settings(request)
+        with current_store().connect() as conn:
+            return {"horizon_coverage": shortlist_store.latest_horizon_coverage(conn)}
+
     @router.get("/settings")
     def get_settings(request: Request):
         localhost_settings(request)
