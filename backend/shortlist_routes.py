@@ -228,7 +228,7 @@ def shortlist_router(pipeline, current_store, market, research_service) -> APIRo
                 **{k: q_health[k] for k in (
                     "queued", "dispatched", "done_today", "failed_today", "dropped_today",
                     "completion_rate", "failure_rate", "active_workers", "ai_daily_cap",
-                    "ai_used_today", "ai_reserves", "budget_free_for_ordinary",
+                    "ai_daily_cap_source", "ai_used_today", "ai_reserves", "budget_free_for_ordinary",
                     "dispatch_blocked_reason",
                 ) if k in q_health},
             },

@@ -153,6 +153,30 @@ def _day_start_epoch(now: int) -> int:
     return int(dt.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
 
 
+def effective_daily_cap(conn, settings, *, now: int, used_today: int) -> tuple[int, str]:
+    """Resolve effective daily shortlist AI cap without ever exceeding real verified free quotas."""
+    configured = int(getattr(settings, "ai_daily_calls", 0))
+    if configured <= 0:
+        return (0, "configured")
+    if not bool(getattr(settings, "use_verified_free_capacity", False)):
+        return (configured, "configured")
+    try:
+        from backend.learning.provider_discovery import discover_free_learning_providers
+
+        disc = discover_free_learning_providers(conn, now=now)
+        summary = disc.get("summary") or {}
+        eligible = int(summary.get("eligible") or 0)
+        total_cap = int(summary.get("total_daily_cap") or 0)
+        remaining = int(summary.get("total_remaining_quota") or 0)
+        deferral_reason = summary.get("deferral_reason")
+        if total_cap <= 0 or (eligible <= 0 and deferral_reason != "ALL_FREE_PROVIDERS_EXHAUSTED"):
+            return (configured, "configured")
+        dynamic_cap = min(total_cap, used_today + max(0, remaining))
+        return (dynamic_cap, "verified_free_capacity")
+    except Exception:
+        return (configured, "configured")
+
+
 def budget_block_reason(
     *,
     daily_cap: int,
@@ -206,7 +230,7 @@ def queue_health(conn, *, settings, now: int, active_workers: int = 0) -> dict:
         ).fetchone()[0])
     res = {k: int(getattr(settings, k, v)) for k, v in RESERVE_DEFAULTS.items()}
     reserves_total = sum(res.values())
-    daily_cap = int(getattr(settings, "ai_daily_calls", 0))
+    daily_cap, cap_source = effective_daily_cap(conn, settings, now=now, used_today=used_today)
     outstanding = int(counts.get("DISPATCHED", 0))
     free_raw = daily_cap - used_today - outstanding * CALLS_PER_JOB
     free_ordinary = free_raw - reserves_total
@@ -233,6 +257,7 @@ def queue_health(conn, *, settings, now: int, active_workers: int = 0) -> dict:
         "failure_rate": failure_rate,
         "active_workers": int(active_workers),
         "ai_daily_cap": daily_cap,
+        "ai_daily_cap_source": cap_source,
         "ai_used_today": used_today,
         "ai_reserves": reserves_total,
         "budget_free_raw": free_raw,
@@ -415,7 +440,9 @@ class ResearchDispatcher:
             if window == "market":
                 slots = min(slots, settings.market_ai_per_cycle - cycle_dispatched)
             # hard daily cap: assume every in-flight job spends its full allowance
-            free = settings.ai_daily_calls - self.usage_today(conn, now=now)["calls"] - jobs * CALLS_PER_JOB
+            used_today = self.usage_today(conn, now=now)["calls"]
+            daily_cap, _ = effective_daily_cap(conn, settings, now=now, used_today=used_today)
+            free = daily_cap - used_today - jobs * CALLS_PER_JOB
             queued = conn.execute(
                 "SELECT id,symbol,trigger_key,queued_at FROM shortlist_research "
                 "WHERE state='QUEUED' AND (expires_at IS NULL OR expires_at>?)",

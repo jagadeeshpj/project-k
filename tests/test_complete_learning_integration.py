@@ -295,3 +295,168 @@ def test_learning_status_surfaces_advisory_cycles_when_learning_runs_empty(tmp_p
     assert body["last_cycle_source"] == "advisory_distributed"
     assert body["last_cycle_at"] is not None
     assert "state_reason" in body and body["state_reason"]
+
+
+def test_shortlist_uses_verified_free_capacity_while_protecting_reserves(tmp_path: Path):
+    from types import SimpleNamespace
+    from time import time
+
+    from backend.ai_router import ModelProfile, RouterSettings
+    from backend.shortlist_config import ShortlistSettings
+    from backend.shortlist_research import ResearchDispatcher, queue_health
+
+    store = _make_store(tmp_path, "shortlist_free_cap.db")
+    now = int(time())
+    day_str = datetime.fromtimestamp(now, IST).strftime("%Y-%m-%d")
+
+    rs = RouterSettings(
+        mode="free",
+        paid_authorized=False,
+        providers_disabled=[],
+        profiles=[
+            ModelProfile(
+                provider="gemini",
+                model="gemini-3.5-flash",
+                enabled=True,
+                tier="free",
+                daily_requests=1000,
+                complex=True,
+            ),
+        ],
+    )
+    store.set_setting("ai_router", rs.model_dump_json())
+
+    def _seed_shortlist_usage(conn, n: int) -> None:
+        conn.execute(
+            "INSERT OR IGNORE INTO research_runs(id,state,created,expires,settings) VALUES('r-prev','COMPLETE',?,?,?)",
+            (now - 600, now + 3600, "{}"),
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO shortlist_research_runs(research_id,day,created_at) VALUES('r-prev',?,?)",
+            (day_str, now - 600),
+        )
+        conn.executemany(
+            """INSERT INTO research_ai_requests(id,session_id,agent,symbol,provider,day,state,input_tokens,output_tokens,reserved_microusd,estimated_microusd,started)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+            [(f"sl-{i}", "r-prev", "Momentum", "TEST", "gemini", day_str, "DONE", 100, 40, 0, 0, now - 600 + i) for i in range(n)],
+        )
+
+    def _seed_router_attempts(conn, count: int, start_idx: int) -> None:
+        conn.executemany(
+            """INSERT INTO ai_router_attempts(provider, model, agent, day, created, status, latency_ms, reason)
+               VALUES (?,?,?,?,?,?,?,?)""",
+            [("gemini", "gemini-3.5-flash", "Momentum", day_str, now - 10, "VALID", 500.0, None) for _ in range(count)],
+        )
+
+    started_syms: list[str] = []
+
+    def fake_begin(_store, r_settings):
+        sym = r_settings.symbols[0]
+        started_syms.append(sym)
+        rid = f"run-{sym}"
+        with _store.connect() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO research_runs(id,state,created,expires,settings) VALUES(?,'RUNNING',?,?,?)",
+                (rid, now, now + 3600, "{}"),
+            )
+        return rid
+
+    settings = ShortlistSettings(
+        ai_daily_calls=150,
+        use_verified_free_capacity=True,
+        outstanding_ai_jobs=3,
+        market_ai_per_cycle=10,
+    )
+    disp = ResearchDispatcher(store, begin=fake_begin)
+
+    # Phase 1: 398 shortlist calls already used vs ai_daily_calls=150, but 1000 verified free quota available.
+    with store.connect() as conn:
+        _seed_shortlist_usage(conn, 398)
+        id_ord1 = disp.enqueue(conn, SimpleNamespace(symbol="ORDONE", horizon="intraday", fingerprint="fp-1"), trigger_key=None, now=now)
+        qh1 = queue_health(conn, settings=settings, now=now)
+        assert qh1["ai_daily_cap_source"] == "verified_free_capacity"
+        assert qh1["ai_daily_cap"] == 1000
+        assert qh1["dispatch_blocked_reason"] is None
+        assert qh1["budget_free_for_ordinary"] == 1000 - 398 - 45
+
+    started1 = disp.dispatch_ready(window="market", cycle_dispatched=0, emergency_stop=False, settings=settings, now=now)
+    assert started1 == ["run-ORDONE"]
+    with store.connect() as conn:
+        assert conn.execute("SELECT state FROM shortlist_research WHERE id=?", (id_ord1,)).fetchone()[0] == "DISPATCHED"
+        # Mark job complete so outstanding=0 for the reserve boundary test.
+        conn.execute("UPDATE research_runs SET state='COMPLETE' WHERE id='run-ORDONE'")
+        conn.execute("UPDATE shortlist_research SET state='DONE', completed_at=? WHERE id=?", (now, id_ord1))
+
+    # Phase 2: Push real provider usage to 946/1000 (only 54 free calls left -> 54 - 45 = 9 < 10 -> BUDGET_RESERVED).
+    with store.connect() as conn:
+        _seed_router_attempts(conn, 946, 0)
+        id_ord2 = disp.enqueue(conn, SimpleNamespace(symbol="ORDTWO", horizon="intraday", fingerprint="fp-2"), trigger_key=None, now=now)
+        qh2 = queue_health(conn, settings=settings, now=now)
+        assert qh2["ai_daily_cap_source"] == "verified_free_capacity"
+        assert qh2["dispatch_blocked_reason"] == "BUDGET_RESERVED"
+        assert qh2["budget_free_for_ordinary"] == 9
+
+    assert disp.dispatch_ready(window="market", cycle_dispatched=0, emergency_stop=False, settings=settings, now=now) == []
+    with store.connect() as conn:
+        assert conn.execute("SELECT state FROM shortlist_research WHERE id=?", (id_ord2,)).fetchone()[0] == "QUEUED"
+        disp.enqueue(conn, SimpleNamespace(symbol="RISKONE", horizon="intraday", fingerprint="fp-r1"), trigger_key="risk:alert1", now=now)
+
+    # Priority risk: job CAN still use protected reserve.
+    started_prio = disp.dispatch_ready(window="market", cycle_dispatched=0, emergency_stop=False, settings=settings, now=now)
+    assert started_prio == ["run-RISKONE"]
+    assert "ORDTWO" not in started_syms
+
+    # Phase 3: Push real provider usage to 1000/1000 (0 remaining -> CAP_REACHED).
+    with store.connect() as conn:
+        _seed_router_attempts(conn, 54, 946)
+        conn.execute("UPDATE research_runs SET state='COMPLETE' WHERE id='run-RISKONE'")
+        conn.execute("UPDATE shortlist_research SET state='DONE', completed_at=? WHERE symbol='RISKONE'", (now,))
+        qh3 = queue_health(conn, settings=settings, now=now)
+        assert qh3["ai_daily_cap_source"] == "verified_free_capacity"
+        assert qh3["dispatch_blocked_reason"] == "CAP_REACHED"
+
+
+def test_lifecycle_pacing_reports_verified_free_total_budget_calls(tmp_path: Path, monkeypatch):
+    from time import time
+
+    from backend import app as server
+    from backend.ai_router import ModelProfile, RouterSettings
+
+    store = _make_store(tmp_path, "lifecycle_pacing.db")
+    monkeypatch.setattr(server, "store", store)
+    now = int(time())
+    day_str = datetime.fromtimestamp(now, IST).strftime("%Y-%m-%d")
+
+    rs = RouterSettings(
+        mode="free",
+        paid_authorized=False,
+        providers_disabled=[],
+        profiles=[
+            ModelProfile(provider="gemini", model="gemini-3.5-flash", enabled=True, tier="free", daily_requests=2000, complex=True),
+            ModelProfile(provider="groq", model="qwen/qwen3.8-27b", enabled=True, tier="free", daily_requests=335, complex=True),
+        ],
+    )
+    store.set_setting("ai_router", rs.model_dump_json())
+    with store.connect() as conn:
+        conn.execute(
+            """INSERT INTO trading_sessions(id,trading_day,state,started,ends,market_close,settings,opening)
+               VALUES('s-pac',?, 'PAUSED', ?, ?, ?, ?, '{}')""",
+            (day_str, now - 60, now + 3600, now + 3600, json.dumps({"ai_calls": 500})),
+        )
+        conn.executemany(
+            """INSERT INTO ai_router_attempts(provider, model, agent, day, created, status, latency_ms, reason)
+               VALUES (?,?,?,?,?,?,?,?)""",
+            [("gemini", "gemini-3.5-flash", "Momentum", day_str, now - 5, "VALID", 400.0, None) for _ in range(524)],
+        )
+
+    client = TestClient(server.app, base_url="http://127.0.0.1")
+    resp = client.get("/api/system/lifecycle")
+    assert resp.status_code == 200
+    pacing = resp.json()["pacing"]
+    fp = resp.json()["free_providers"]
+    assert fp["total_daily_cap"] == 2335
+    assert pacing["total_budget_calls"] == 2335
+    assert pacing["session_ai_calls_cap"] == 500
+    assert pacing["used_calls"] == 524
+    assert pacing["remaining_calls"] == 1811
+    assert pacing["used_calls"] + pacing["remaining_calls"] == pacing["total_budget_calls"]

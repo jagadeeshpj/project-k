@@ -1139,12 +1139,13 @@ def system_lifecycle(request: Request):
             "state": "OK" if free_providers["total_remaining_quota"] > 0 or ai_cap > 0 else "DISABLED",
             "reason": None if free_providers["total_remaining_quota"] > 0 else (free_providers["deferral_reason"] or "Budget pacing disabled"),
             "window": None,
-            "total_budget_calls": ai_cap,
+            "total_budget_calls": free_providers["total_daily_cap"] if free_providers["total_daily_cap"] > 0 else ai_cap,
+            "session_ai_calls_cap": ai_cap,
             "used_calls": free_providers["total_used_today"],
-            "remaining_calls": free_providers["total_remaining_quota"] if free_providers["total_remaining_quota"] > 0 else ai_cap,
+            "remaining_calls": free_providers["total_remaining_quota"] if free_providers["total_daily_cap"] > 0 else ai_cap,
             "held_reserve_calls": 0,
             "afternoon_reserve_calls": 0,
-            "window_allowance": free_providers["total_remaining_quota"] if free_providers["total_remaining_quota"] > 0 else ai_cap,
+            "window_allowance": free_providers["total_remaining_quota"] if free_providers["total_daily_cap"] > 0 else ai_cap,
             "next_window_at": None,
         }
     elif ai_cap <= 0:
