@@ -794,7 +794,7 @@ def commit_paper_fill(store, c, symbol, side, quantity, ticks, request_id, *, ma
         guard_entry(c, session_id, symbol, gross + charge, now=now, rotation_id=rotation["id"] if rotation else None)
         if strategy is not None:
             limits = strategy_book.guard(c, strategy, gross + charge, _defer_research_only=True)
-            if quantity * (ticks - paise(managed[0])) > limits.max_trade_risk_rupees * 100:
+            if not limits.research_only and quantity * (ticks - paise(managed[0])) > limits.max_trade_risk_rupees * 100:
                 raise ValueError(f"Strategy {strategy} per-trade risk limit exceeded")
         task = c.execute("SELECT session_id,state,expires,lease_until FROM research_tasks WHERE id=?", (task_id,)).fetchone()
         if task and (task["session_id"] != session_id or task["state"] != "running"

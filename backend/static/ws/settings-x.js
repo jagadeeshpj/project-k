@@ -125,6 +125,10 @@ async function loadMainBrain() {
   const msg = h("span", { class: "strat-msg", role: "status" });
   const isManaged = st.control?.mode === "main_brain_managed";
   const budget = st.shared_risk_budget || {};
+  const cal = st.confidence_calibration || {};
+  const corr = st.correlation_report || {};
+  const bCalc = st.budget_calculations || {};
+  const cBreak = st.calculation_breakdown || {};
   const inp = st.inputs_summary || {};
   const pending = st.pending_approval;
   const displayNames = st.display_names || STRAT_DISPLAY;
@@ -138,10 +142,11 @@ async function loadMainBrain() {
     } catch (e) { msg.textContent = e.message; }
   };
 
+  const calBadgeTone = cal.calibration_status === "DEGRADED_NEGATIVE_EDGE" || cal.calibration_status === "STALE_EVIDENCE" ? "neg" : (cal.calibration_status === "INSUFFICIENT_SAMPLE" ? "warn" : "pos");
   const controlsRow = h("div", { class: "strat-row" },
     h("div", { class: "strat-head" },
       badge(isManaged ? "MAIN BRAIN MANAGED" : "MANUAL OVERRIDE", isManaged ? "pos" : "warn"),
-      badge(`Confidence ${Math.round((st.confidence || 0) * 100)}%`, "pos"),
+      badge(`Calibrated Confidence ${Math.round((st.confidence || 0) * 100)}% (${cal.calibration_status || "PRIOR"}, n=${cal.sample_size ?? 0})`, calBadgeTone),
       h("span", { class: "news-meta" }, `Last updated: ${fmtTs(st.last_updated)} IST`),
       h("button", { type: "button", class: "mb-refresh", onclick: () => act("/api/main-brain/recommend", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }, "Refreshing") }, "Refresh Recommendation"),
       isManaged
@@ -151,23 +156,36 @@ async function loadMainBrain() {
 
   const budgetRow = h("div", { class: "strat-row mb-budget" },
     h("div", { class: "strat-line" },
+      h("span", { class: "mb-kpi" }, `Shared Risk Budget: ${fmtRs(budget.portfolio_risk_rupees)} (${budget.portfolio_risk_pct ?? 0}%)`),
+      h("span", { class: "mb-kpi" }, `Allocated Risk (Open): ${fmtRs(budget.allocated_risk_rupees)}`),
+      h("span", { class: "mb-kpi" }, `Pending Order Risk: ${fmtRs(budget.pending_order_risk_rupees)}`),
+      h("span", { class: "mb-kpi" }, `Remaining Risk: ${fmtRs(budget.remaining_risk_rupees)}`),
+      h("span", { class: "mb-kpi" }, `Risk After Proposed: ${fmtRs(budget.risk_after_proposed_entries_rupees)}`),
       h("span", { class: "mb-kpi" }, `Equity: ${fmtRs(budget.equity_rupees)}`),
       h("span", { class: "mb-kpi" }, `Available Cash: ${fmtRs(budget.available_cash_rupees)}`),
-      h("span", { class: "mb-kpi" }, `Open Exposure: ${fmtRs(inp.committed_rupees)}`),
       h("span", { class: "mb-kpi" }, `Daily Loss Headroom: ${fmtRs(budget.daily_loss_headroom_rupees)}`),
-      h("span", { class: "mb-kpi" }, `Shared Risk Budget: ${fmtRs(budget.portfolio_risk_rupees)} (${budget.portfolio_risk_pct ?? 0}%)`),
+      h("span", { class: "mb-kpi" }, `Stop-Gap Buffer: +${budget.stop_gap_buffer_pct ?? 15}%`),
       h("span", { class: "mb-kpi" }, `Regime: ${inp.market_regime || "NORMAL"}`),
       h("span", { class: "mb-kpi" }, `ATR: ${inp.atr_pct ?? "--"}% · Spread: ${inp.spread_bps ?? "--"} bps`)),
+    h("p", { class: "strat-note" }, "Per-strategy max risk figures are ceilings within the shared risk budget — NOT additive capital allocations. Confidence is calibrated strictly from historical recommendation accuracy, never self-reported LLM confidence."),
     h("p", { class: "strat-note" }, st.explanation || ""),
     (st.safety_clamps && st.safety_clamps.length)
       ? h("div", { class: "news-meta mb-clamps" }, `Safety clamps: ${st.safety_clamps.join(" | ")}`)
       : null);
 
+  const overlapBanner = (corr.warnings && corr.warnings.length)
+    ? h("div", { class: "strat-row mb-overlap", role: "alert" },
+      h("div", { class: "strat-head" },
+        badge("CORRELATED EXPOSURE WARNING", "warn"),
+        h("span", { class: "news-meta" }, `Cluster risk penalty: +${fmtRs(corr.correlated_risk_penalty_rupees)}`)),
+      h("ul", { class: "mb-diff-list" }, corr.warnings.map((w) => h("li", {}, w))))
+    : null;
+
   const pendingBlock = pending ? h("div", { class: "strat-row mb-pending", role: "region", "aria-label": "Pending Main Brain Approval" },
     h("div", { class: "strat-head" },
       badge("PENDING APPROVAL", "warn"),
       h("code", {}, pending.proposal_id),
-      h("span", { class: "news-meta" }, `Confidence ${Math.round((pending.confidence || 0) * 100)}%`)),
+      h("span", { class: "news-meta" }, `Calibrated Confidence ${Math.round((pending.confidence || 0) * 100)}%`)),
     h("p", { class: "strat-note" }, pending.explanation || ""),
     (pending.auth_changes && pending.auth_changes.length)
       ? h("ul", { class: "mb-diff-list" }, pending.auth_changes.map((ch) =>
@@ -181,15 +199,15 @@ async function loadMainBrain() {
   const recMap = (st.recommended_config && st.recommended_config.strategies) || {};
   const expMap = st.strategy_explanations || {};
 
-  const tableRows = Object.keys(recMap).map((hz) => {
+  const execRows = Object.keys(recMap).filter((hz) => hz !== "multibagger").map((hz) => {
     const c = curMap[hz] || {};
     const r = recMap[hz] || {};
-    const cState = c.research_only ? "RESEARCH ONLY" : (c.authorized ? "AUTHORIZED" : "OFF");
-    const rState = r.research_only ? "RESEARCH ONLY" : (r.authorized ? "AUTHORIZED" : "OFF");
+    const cState = c.authorized ? "AUTHORIZED" : "OFF";
+    const rState = r.authorized ? "AUTHORIZED" : "OFF";
     return h("tr", {},
       h("td", {}, h("strong", {}, displayNames[hz] || hz)),
-      h("td", {}, badge(cState, c.authorized && !c.research_only ? "pos" : "warn")),
-      h("td", {}, badge(rState, r.authorized && !r.research_only ? "pos" : "warn")),
+      h("td", {}, badge(cState, c.authorized ? "pos" : "warn")),
+      h("td", {}, badge(rState, r.authorized ? "pos" : "warn")),
       h("td", { class: "perf-num" }, `₹${c.max_trade_risk_rupees ?? "--"} / ${c.risk_per_trade_pct ?? "--"}%`),
       h("td", { class: "perf-num" }, `₹${r.max_trade_risk_rupees ?? "--"} / ${r.risk_per_trade_pct ?? "--"}%`),
       h("td", { class: "perf-num" }, `${r.max_positions ?? "--"}`),
@@ -201,14 +219,41 @@ async function loadMainBrain() {
 
   const table = h("div", { class: "perf-scroll" },
     h("table", { class: "perf-table" },
-      h("caption", {}, "Dynamic (shared portfolio risk budget — no fixed strategy capital buckets). Multibagger is always RESEARCH ONLY and never enters the order path."),
+      h("caption", {}, "Executable Strategies — Per-strategy max risk figures are ceilings inside the shared portfolio risk budget (NOT additive)."),
       h("thead", {}, h("tr", {},
         h("th", {}, "Strategy"), h("th", {}, "Current"), h("th", {}, "Recommended"),
-        h("th", {}, "Cur Risk"), h("th", {}, "Rec Risk"), h("th", {}, "Max Pos"),
-        h("th", {}, "Score / R:R"), h("th", {}, "Stop / Exit"), h("th", {}, "Hold / Eval"), h("th", {}, "Explanation"))),
-      h("tbody", {}, ...tableRows)));
+        h("th", {}, "Cur Ceiling"), h("th", {}, "Rec Ceiling"), h("th", {}, "Max Pos"),
+        h("th", {}, "Score / R:R"), h("th", {}, "Stop / Exit"), h("th", {}, "Hold / Eval"), h("th", {}, "Evidence & Explanation"))),
+      h("tbody", {}, ...execRows)));
 
-  mbHost.replaceChildren(...[head, controlsRow, budgetRow, pendingBlock, table].filter(Boolean));
+  const researchCard = h("div", { class: "strat-row mb-research", role: "region", "aria-label": "Research-Only Ideas" },
+    h("div", { class: "strat-head" },
+      h("strong", {}, displayNames.multibagger || "Multibagger Research"),
+      badge("RESEARCH ONLY · ₹0 ORDER RISK", "warn"),
+      h("span", { class: "news-meta" }, "Strictly isolated from executable trading risk — never enters the order path.")),
+    h("p", { class: "strat-note" }, expMap.multibagger || "Research-only by policy: ₹0 order risk; never enters the order path."));
+
+  const calcRows = Object.entries(cBreak).map(([hz, d]) =>
+    h("tr", {},
+      h("td", {}, h("strong", {}, displayNames[hz] || hz)),
+      h("td", { class: "perf-num" }, d.research_only ? "0%" : `${d.base_risk_pct ?? "--"}%`),
+      h("td", { class: "perf-num" }, d.research_only ? "-" : `x${d.combined_mult ?? "--"}`),
+      h("td", { class: "perf-num" }, d.research_only ? "-" : `n=${d.oos_sample_size ?? 0} / E=${d.oos_expectancy ?? "n/a"}`),
+      h("td", { class: "perf-num" }, `₹${d.final_max_trade_risk_rupees ?? 0}`),
+      h("td", { class: "news-meta" }, d.formula || "")));
+
+  const evidencePanel = h("details", { class: "strategy-history mb-evidence" },
+    h("summary", {}, "Evidence & Risk Calculations"),
+    h("p", { class: "strat-note" }, `Portfolio budget: ${bCalc.formula || "n/a"}`),
+    h("p", { class: "strat-note" }, `Confidence calibration: ${cal.formula_summary || "n/a"} (LLM self-report used: ${cal.llm_self_report_used ? "YES" : "NO"})`),
+    h("div", { class: "perf-scroll" },
+      h("table", { class: "perf-table" },
+        h("thead", {}, h("tr", {},
+          h("th", {}, "Strategy"), h("th", {}, "Base %"), h("th", {}, "Mult"),
+          h("th", {}, "OOS Evidence"), h("th", {}, "Final Ceiling"), h("th", {}, "Formula"))),
+        h("tbody", {}, ...calcRows))));
+
+  mbHost.replaceChildren(...[head, controlsRow, budgetRow, overlapBanner, pendingBlock, table, researchCard, evidencePanel].filter(Boolean));
 }
 window.addEventListener("nexus:view", loadMainBrain);
 window.addEventListener("hashchange", loadMainBrain);

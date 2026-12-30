@@ -104,7 +104,7 @@ class Strategy(BaseModel):
     # Default None means dynamic sizing using available cash, risk budget, and exposure limits.
     capital_rupees: int | None = Field(None, ge=0)
     max_positions: int = Field(1, ge=0, le=10)
-    max_trade_risk_rupees: int = Field(50, ge=1, le=250)
+    max_trade_risk_rupees: int = Field(50, ge=0, le=250)
     min_hold_days: int = Field(0, ge=0, le=3650)
     max_hold_days: int = Field(0, ge=0, le=3650)
     min_score: int = Field(0, ge=0, le=100)  # raises, never lowers, the engine's minimum score
@@ -113,7 +113,7 @@ class Strategy(BaseModel):
     target_pct: float = Field(4.0, gt=0, le=500)
 
     # Independent multi-strategy configuration (strictly additive, safe defaults)
-    risk_per_trade_pct: float = Field(1.0, gt=0.0, le=5.0)
+    risk_per_trade_pct: float = Field(1.0, ge=0.0, le=5.0)
     max_position_exposure_pct: float = Field(20.0, gt=0.0, le=100.0)
     max_portfolio_exposure_pct: float = Field(60.0, gt=0.0, le=100.0)
     min_confidence: float = Field(0.60, ge=0.0, le=1.0)
@@ -138,6 +138,11 @@ class Strategy(BaseModel):
     @property
     def enabled(self) -> bool:
         return self.authorized
+
+    @property
+    def executable_order_risk_rupees(self) -> int:
+        """Executable per-trade risk ceiling in INR (always 0 for research-only strategies)."""
+        return 0 if self.research_only else int(self.max_trade_risk_rupees)
 
     @model_validator(mode="before")
     @classmethod
@@ -170,6 +175,11 @@ class Strategy(BaseModel):
         if self.max_position_exposure_pct > self.max_portfolio_exposure_pct:
             # Allow equal, never a single position cap above total portfolio cap
             raise ValueError("max_position_exposure_pct must be at or below max_portfolio_exposure_pct")
+        if not self.research_only:
+            if self.max_trade_risk_rupees < 1:
+                raise ValueError("max_trade_risk_rupees must be at least 1 for executable strategies")
+            if self.risk_per_trade_pct <= 0.0:
+                raise ValueError("risk_per_trade_pct must be > 0 for executable strategies")
         return self
 
 
@@ -292,15 +302,15 @@ def _default_strategies() -> dict[str, Strategy]:
         "multibagger": Strategy(
             authorized=False,
             capital_rupees=None,
-            max_positions=1,
-            max_trade_risk_rupees=100,
+            max_positions=0,
+            max_trade_risk_rupees=0,
             min_hold_days=1095,
             max_hold_days=3650,
             min_score=0,
             min_reward_risk=2.0,
             stop_pct=15.0,
             target_pct=45.0,
-            risk_per_trade_pct=0.5,
+            risk_per_trade_pct=0.0,
             max_position_exposure_pct=10.0,
             max_portfolio_exposure_pct=25.0,
             min_confidence=0.70,
@@ -347,7 +357,7 @@ def _build_presets() -> dict[str, dict[str, Any]]:
                 "swing": {"risk_per_trade_pct": 0.5, "max_trade_risk_rupees": 75, "max_positions": 1, "max_position_exposure_pct": 15.0, "max_portfolio_exposure_pct": 40.0, "min_confidence": 0.70, "min_reward_risk": 2.0},
                 "short_term": {"risk_per_trade_pct": 0.5, "max_trade_risk_rupees": 100, "max_positions": 1, "max_position_exposure_pct": 15.0, "max_portfolio_exposure_pct": 50.0, "min_confidence": 0.70},
                 "long_term": {"risk_per_trade_pct": 0.5, "max_trade_risk_rupees": 100, "max_positions": 2, "max_position_exposure_pct": 20.0, "max_portfolio_exposure_pct": 60.0, "min_confidence": 0.75},
-                "multibagger": {"research_only": True, "risk_per_trade_pct": 0.25, "max_position_exposure_pct": 5.0, "max_portfolio_exposure_pct": 15.0, "min_confidence": 0.80},
+                "multibagger": {"research_only": True, "max_positions": 0, "max_trade_risk_rupees": 0, "risk_per_trade_pct": 0.0, "max_position_exposure_pct": 5.0, "max_portfolio_exposure_pct": 15.0, "min_confidence": 0.80},
             }),
         },
         "balanced": {
@@ -363,7 +373,7 @@ def _build_presets() -> dict[str, dict[str, Any]]:
                 "swing": {"risk_per_trade_pct": 1.5, "max_trade_risk_rupees": 200, "max_positions": 3, "max_position_exposure_pct": 25.0, "max_portfolio_exposure_pct": 75.0, "min_confidence": 0.58},
                 "short_term": {"risk_per_trade_pct": 1.5, "max_trade_risk_rupees": 200, "max_positions": 3, "max_position_exposure_pct": 25.0, "max_portfolio_exposure_pct": 80.0, "min_confidence": 0.58},
                 "long_term": {"risk_per_trade_pct": 1.5, "max_trade_risk_rupees": 250, "max_positions": 4, "max_position_exposure_pct": 25.0, "max_portfolio_exposure_pct": 85.0, "min_confidence": 0.60},
-                "multibagger": {"research_only": True, "risk_per_trade_pct": 0.5, "max_position_exposure_pct": 10.0, "max_portfolio_exposure_pct": 25.0, "min_confidence": 0.70},
+                "multibagger": {"research_only": True, "max_positions": 0, "max_trade_risk_rupees": 0, "risk_per_trade_pct": 0.0, "max_position_exposure_pct": 10.0, "max_portfolio_exposure_pct": 25.0, "min_confidence": 0.70},
             }),
         },
     }
@@ -521,7 +531,9 @@ def guard(
     s = load(conn).strategies.get(canon)
     if not s or not s.authorized:
         raise ValueError(f"Strategy {canon} is not authorized for autonomous paper entries")
-    if s.research_only and not _defer_research_only:
+    if s.research_only and _defer_research_only:
+        return s
+    if s.research_only:
         raise ValueError(f"Strategy {canon} is research-only and cannot place autonomous paper entries")
     count, cost = _book_use(conn, canon, except_rotation, ignore_symbol)
     if count >= s.max_positions:

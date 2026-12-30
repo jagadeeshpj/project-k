@@ -29,6 +29,8 @@
 /* Main Brain dynamic strategy controller */
 .mb-kpi { font-size: 12px; padding: 2px 8px; border: 1px solid var(--line); border-radius: 6px; font-variant-numeric: tabular-nums; }
 .mb-pending { border-left: 3px solid var(--warn); background: rgba(255, 193, 7, 0.06); }
+.mb-overlap { border-left: 3px solid var(--neg); background: rgba(220, 53, 69, 0.08); }
+.mb-research { border-top: 1px dashed var(--line-strong); }
 .mb-diff-list { margin: 4px 0 0 18px; padding: 0; font-size: 12px; }
 .mb-clamps { color: var(--warn); }
 /* Trading mode: mode-* mirror the strat-* section look */
