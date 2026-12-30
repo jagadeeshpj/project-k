@@ -88,14 +88,14 @@ _DEDUPE_STATES: tuple[str, ...] = (
 )
 
 _TASK_PRIORITIES: dict[str, int] = {
-    "EVALUATE_PREDICTIONS": 9,
-    "FALSE_SIGNALS": 8,
-    "MISSED_OPPORTUNITIES": 7,
-    "STRATEGY_CONDITIONS": 7,
-    "REGIME_PERFORMANCE": 6,
-    "CANDIDATE_LESSONS": 8,
-    "CHALLENGE_LESSONS": 9,
-    "MAIN_BRAIN_RECOMMENDATIONS": 6,
+    "MAIN_BRAIN_RECOMMENDATIONS": 1,
+    "EVALUATE_PREDICTIONS": 2,
+    "STRATEGY_CONDITIONS": 3,
+    "REGIME_PERFORMANCE": 3,
+    "MISSED_OPPORTUNITIES": 4,
+    "FALSE_SIGNALS": 4,
+    "CANDIDATE_LESSONS": 5,
+    "CHALLENGE_LESSONS": 5,
 }
 
 _APPROVED_STATES: frozenset[str] = frozenset(
@@ -1426,7 +1426,15 @@ def run_distributed_learning_cycle(
         global_cap = int(settings.learning_ai_daily_calls)
         used_today = _used_today_count(conn, day_ist)
         sched_remaining = learning_quota_remaining(conn, now_ts=ts)
-        global_remaining = max(0, min(sched_remaining, global_cap - used_today))
+        total_free_remaining = int(discovery.get("summary", {}).get("total_remaining_quota") or 0)
+        if global_cap <= 0:
+            global_remaining = 0
+        elif bool(getattr(settings, "use_full_verified_free_capacity", True)) and global_cap >= 100:
+            # Maximize real verified free provider quota without exceeding any provider's actual daily limit.
+            global_remaining = total_free_remaining
+        else:
+            # Honor explicit tighter operator cap (< 100) or when full-free mode is explicitly disabled.
+            global_remaining = max(0, min(sched_remaining, global_cap - used_today, total_free_remaining))
         oos_passed = _deterministic_oos_passed(conn, bundle)
 
         tasks_to_run: list[dict[str, Any]] = []
@@ -1457,6 +1465,19 @@ def run_distributed_learning_cycle(
                     "payload": payload,
                 }
             )
+
+        # Process highest-priority continuous learning tasks first (lower numeric priority = higher urgency).
+        tasks_to_run.sort(key=lambda item: (_TASK_PRIORITIES.get(item["task_type"], 9), item["task_type"]))
+        if global_cap <= 0:
+            deferral_reason = "LEARNING_AI_DISABLED"
+        elif not eligible:
+            deferral_reason = discovery.get("summary", {}).get("deferral_reason") or "NO_ELIGIBLE_FREE_PROVIDERS"
+        elif ai_invoke is None:
+            deferral_reason = "NO_AI_INVOKER"
+        elif global_remaining <= 0:
+            deferral_reason = "ALL_FREE_PROVIDERS_EXHAUSTED"
+        else:
+            deferral_reason = None
 
     deterministic_completed = 0
     ai_completed = 0
@@ -1499,9 +1520,7 @@ def run_distributed_learning_cycle(
                            error = ?
                        WHERE task_id = ?""",
                     (
-                        "no_ai_invoker"
-                        if ai_invoke is None
-                        else ("global_quota_exhausted" if global_remaining <= 0 else "no_free_providers"),
+                        deferral_reason or "deferred",
                         item["task_id"],
                     ),
                 )
@@ -1520,11 +1539,12 @@ def run_distributed_learning_cycle(
                 "DETERMINISTIC_ONLY_NO_INVOKER"
                 if ai_invoke is None
                 else (
-                    "DETERMINISTIC_ONLY_QUOTA_EXHAUSTED"
-                    if global_remaining <= 0
-                    else "DETERMINISTIC_ONLY_NO_FREE_PROVIDERS"
+                    "DETERMINISTIC_ONLY_NO_FREE_PROVIDERS"
+                    if not eligible
+                    else "DETERMINISTIC_ONLY_QUOTA_EXHAUSTED"
                 )
             ),
+            "deferral_reason": deferral_reason,
             "day_ist": day_ist,
             "global_daily_cap": global_cap,
             "used_today": final_used,
@@ -1974,9 +1994,23 @@ def distributed_learning_metrics(
 
     global_cap = int(settings.learning_ai_daily_calls)
     used_today = _used_today_count(conn, day_ist)
-    remaining_today = max(0, global_cap - used_today)
     usage = provider_usage_stats(conn, day_ist=day_ist)
     discovery = discover_free_learning_providers(conn, rate_buckets=rate_buckets, now=ts)
+    disc_summary = discovery.get("summary") or {}
+    total_free_rem = int(disc_summary.get("total_remaining_quota") or 0)
+    use_full = bool(getattr(settings, "use_full_verified_free_capacity", True))
+    if global_cap <= 0:
+        remaining_today = 0
+        eff_cap = 0
+        deferral_reason = "LEARNING_AI_DISABLED"
+    elif use_full:
+        remaining_today = total_free_rem
+        eff_cap = max(global_cap, int(disc_summary.get("total_daily_cap") or 0))
+        deferral_reason = disc_summary.get("deferral_reason")
+    else:
+        remaining_today = max(0, min(global_cap - used_today, total_free_rem))
+        eff_cap = global_cap
+        deferral_reason = disc_summary.get("deferral_reason") or ("GLOBAL_LEARNING_CAP_REACHED" if used_today >= global_cap else None)
 
     queue_depth = {state: 0 for state in _QUEUE_STATES}
     for state, cnt in conn.execute(
@@ -2010,10 +2044,17 @@ def distributed_learning_metrics(
     return {
         "day_ist": day_ist,
         "global_daily_cap": global_cap,
+        "effective_ai_capacity_today": eff_cap,
         "used_today": used_today,
         "remaining_today": remaining_today,
+        "total_verified_free_remaining_quota": total_free_rem,
+        "total_failed_calls_today": int(disc_summary.get("total_failed_today") or 0),
+        "deferral_reason": deferral_reason,
         "provider_usage": usage,
         "providers_eligible_count": len(discovery.get("eligible", [])),
+        "providers_rejected_count": len(discovery.get("rejected", [])),
+        "providers_eligible": discovery.get("eligible", []),
+        "providers_rejected": discovery.get("rejected", []),
         "queue_depth_by_state": queue_depth,
         "completed_tasks": queue_depth["COMPLETED"],
         "failed_tasks": queue_depth["FAILED"],

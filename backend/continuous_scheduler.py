@@ -40,8 +40,8 @@ class SchedulerSettings(BaseModel):
     lease_seconds: int = Field(120, ge=15, le=600)
     held_priority: int = Field(100, ge=50, le=1000)
     candidate_priority: int = Field(10, ge=1, le=49)
-    held_reserve_pct: int = Field(20, ge=0, le=60)
-    afternoon_reserve_pct: int = Field(25, ge=0, le=60)
+    held_reserve_pct: int = Field(0, ge=0, le=60)
+    afternoon_reserve_pct: int = Field(0, ge=0, le=60)
     two_wave_enabled: bool = False
     two_wave_full_sample_pct: int = Field(20, ge=0, le=100)
 

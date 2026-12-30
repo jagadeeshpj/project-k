@@ -353,9 +353,25 @@ function paintMetrics() {
   const tasks = agentsBusy == null && jobs == null ? null : (agentsBusy ?? 0) + (jobs ?? 0);
   const adm = last.eng?.admission ?? ws?.admission;
   const pacing = last.lc?.pacing;
-  const paced = tasks === 0 && (adm?.reason_code === "WINDOW_PACED" || pacing?.state === "WINDOW_PACED");
-  const aiLabel = tasks == null ? "—" : tasks > 0 ? `ACTIVE (${int(tasks)})` : paced ? "PACED" : pretty(sess?.state ?? "IDLE");
-  const aiNote = paced ? (adm?.reason || pacing?.reason || "Budget paced for current window") : `${int(agentsBusy)} specialists · ${int(jobs)} runs · ${int(todays)} decisions today`;
+  const fp = last.lc?.free_providers ?? last.eng?.free_providers_summary;
+  const freeRem = fp?.total_remaining_quota ?? null;
+  const freeAvail = fp?.eligible_count ?? null;
+  const freeFailed = fp?.total_failed_today ?? 0;
+  const queuedTotal = (fp?.queued_learning_jobs ?? 0) + (fp?.queued_review_jobs ?? 0);
+  // Never show misleading "PACED" while verified free capacity remains available.
+  const trulyExhausted = freeRem != null && freeRem <= 0 && freeAvail === 0;
+  const paced = tasks === 0 && trulyExhausted;
+  const aiLabel = tasks == null ? "—"
+    : tasks > 0 ? `ACTIVE (${int(tasks)})`
+    : trulyExhausted ? "QUOTA_WAIT"
+    : paced ? "QUOTA_WAIT"
+    : freeAvail != null && freeAvail > 0 ? `READY (${freeAvail} free)`
+    : pretty(sess?.state ?? "IDLE");
+  const aiNote = trulyExhausted
+    ? (fp?.deferral_reason || adm?.reason || pacing?.reason || "All free providers exhausted")
+    : freeAvail != null
+      ? `${int(freeAvail)} free ready · ${int(freeRem)} calls left · ${int(freeFailed)} failed · ${int(queuedTotal)} queued`
+      : `${int(agentsBusy)} specialists · ${int(jobs)} runs · ${int(todays)} decisions today`;
   const closedMkt = /CLOSED|CLOSING_END|WEEKEND|HOLIDAY|OVERNIGHT|AFTER_HOURS/i.test(String(dash?.market_session || ""));
   const mktLabel = closedMkt && dash?.quote_source === "STALE"
     ? "CLOSED (Last close)"

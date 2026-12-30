@@ -26,7 +26,8 @@ class LearningSettings(BaseModel):
     downgrade_lcb_floor_r: float = Field(0.0, ge=-5.0, le=2.0)
     random_control_percentile: float = Field(95.0, ge=50.0, le=99.9)
     bootstrap_resamples: int = Field(500, ge=100, le=5000)
-    learning_ai_daily_calls: int = Field(100, ge=0, le=500)
+    learning_ai_daily_calls: int = Field(100, ge=0, le=5000)
+    use_full_verified_free_capacity: bool = True
     max_advisory_note_chars: int = Field(220, ge=40, le=220)
     slippage_stress_multipliers: list[float] = Field(default_factory=lambda: [1.0, 1.5, 2.0])
 

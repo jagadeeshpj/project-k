@@ -127,7 +127,7 @@ engine.fast_path = fast_path
 drain_controller = DrainController()
 startup_machine = StartupStateMachine(cooloff_s=0 if os.environ.get("NEXUS_MARKET_MODE") == "fixture" else 180)
 priority_queue = PriorityReviewQueue(store)
-session_pacer = SessionPacer(store)
+session_pacer = SessionPacer(store, held_reserve_pct=0, afternoon_reserve_pct=0)
 rate_buckets = RateLimitBucketStore(store)
 dedupe_gate = ReviewDedupeGate()
 pre_ai_checker = PreAICheckTracker()
@@ -1097,18 +1097,40 @@ def system_lifecycle(request: Request):
         except Exception:
             ai_cap = 0
     pacing_enabled = engine_config(store).budget_pacing_enabled
-    if not pacing_enabled:
+    with store.connect() as conn:
+        from backend.learning.distributed_learning import distributed_learning_metrics
+        from backend.learning.provider_discovery import discover_free_learning_providers
+
+        free_disc = discover_free_learning_providers(conn, rate_buckets=rate_buckets)
+        dist_m = distributed_learning_metrics(conn, rate_buckets=rate_buckets)
+        free_providers = {
+            "eligible_count": free_disc["summary"]["eligible"],
+            "rejected_count": free_disc["summary"]["rejected"],
+            "total_daily_cap": free_disc["summary"]["total_daily_cap"],
+            "total_used_today": free_disc["summary"]["total_used_today"],
+            "total_failed_today": free_disc["summary"]["total_failed_today"],
+            "total_remaining_quota": free_disc["summary"]["total_remaining_quota"],
+            "all_exhausted": free_disc["summary"]["all_exhausted"],
+            "deferral_reason": free_disc["summary"]["deferral_reason"],
+            "queued_learning_jobs": int((dist_m.get("queue_depth_by_state") or {}).get("QUEUED_NEXT_WINDOW", 0))
+            + int((dist_m.get("queue_depth_by_state") or {}).get("PENDING", 0)),
+            "queued_review_jobs": int(priority_queue.stats().get("queued", 0)),
+            "providers": free_disc["eligible"],
+            "rejected": free_disc["rejected"],
+        }
+    reserves_active = (session_pacer.held_reserve_pct > 0 or session_pacer.afternoon_reserve_pct > 0)
+    if not pacing_enabled or not reserves_active:
         pacing = {
             "allowed": True,
-            "state": "DISABLED",
-            "reason": "Budget pacing disabled",
+            "state": "OK" if free_providers["total_remaining_quota"] > 0 or ai_cap > 0 else "DISABLED",
+            "reason": None if free_providers["total_remaining_quota"] > 0 else (free_providers["deferral_reason"] or "Budget pacing disabled"),
             "window": None,
             "total_budget_calls": ai_cap,
-            "used_calls": 0,
-            "remaining_calls": ai_cap,
+            "used_calls": free_providers["total_used_today"],
+            "remaining_calls": free_providers["total_remaining_quota"] if free_providers["total_remaining_quota"] > 0 else ai_cap,
             "held_reserve_calls": 0,
             "afternoon_reserve_calls": 0,
-            "window_allowance": ai_cap,
+            "window_allowance": free_providers["total_remaining_quota"] if free_providers["total_remaining_quota"] > 0 else ai_cap,
             "next_window_at": None,
         }
     elif ai_cap <= 0:
@@ -1137,6 +1159,7 @@ def system_lifecycle(request: Request):
         "startup": startup_machine.status(),
         "queue": priority_queue.stats(),
         "pacing": pacing,
+        "free_providers": free_providers,
         "rate_limits": rate_buckets.all_snapshots(),
         "dedupe": dedupe_gate.stats(),
         "pre_ai": pre_ai_checker.stats(),
@@ -1155,6 +1178,8 @@ def put_scheduler_settings(body: SchedulerSettings, request: Request):
     localhost_settings(request)
     saved = save_scheduler_settings(store, body, actor="user")
     priority_queue.reload_settings()
+    session_pacer.held_reserve_pct = saved.held_reserve_pct
+    session_pacer.afternoon_reserve_pct = saved.afternoon_reserve_pct
     engine.max_concurrent_reviews = saved.max_concurrent_reviews
     engine._review_sem = asyncio.Semaphore(saved.max_concurrent_reviews)
     return saved.model_dump()

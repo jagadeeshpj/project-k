@@ -71,8 +71,8 @@ class SessionPacer:
         self,
         store,
         *,
-        held_reserve_pct: int = 20,
-        afternoon_reserve_pct: int = 25,
+        held_reserve_pct: int = 0,
+        afternoon_reserve_pct: int = 0,
     ):
         self.store = store
         self.held_reserve_pct = max(0, min(60, int(held_reserve_pct)))
@@ -126,7 +126,11 @@ class SessionPacer:
                     ns = WINDOWS[idx + 1][1]
                     next_win = f"{ns // 60:02d}:{ns % 60:02d} IST"
                 break
-        if win == "afternoon":
+        # When no explicit reserves are configured, maximize full free capacity with zero window throttling.
+        if self.held_reserve_pct == 0 and self.afternoon_reserve_pct == 0:
+            window_cap = total
+            next_win = None
+        elif win == "afternoon":
             window_cap = total - held_reserve
         elif win in ("pre_open", "after_hours"):
             window_cap = int(round(pool * 0.30))

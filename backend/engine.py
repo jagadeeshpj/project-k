@@ -659,7 +659,28 @@ class Engine:
                 "managed_positions": managed,
                 "concurrent_reviews": len(self.review_jobs),
                 "concurrent_reviews_peak": self.concurrent_reviews_peak,
-                "protection_wake_count": self.protection_wake_count}
+                "protection_wake_count": self.protection_wake_count,
+                "free_providers_summary": self._free_providers_summary(store)}
+
+    def _free_providers_summary(self, store) -> dict:
+        try:
+            from backend.learning.provider_discovery import discover_free_learning_providers
+
+            with store.connect() as conn:
+                disc = discover_free_learning_providers(conn, rate_buckets=self.rate_buckets)
+            s = disc["summary"]
+            return {
+                "eligible_count": s["eligible"],
+                "rejected_count": s["rejected"],
+                "total_daily_cap": s["total_daily_cap"],
+                "total_used_today": s["total_used_today"],
+                "total_failed_today": s["total_failed_today"],
+                "total_remaining_quota": s["total_remaining_quota"],
+                "all_exhausted": s["all_exhausted"],
+                "deferral_reason": s["deferral_reason"],
+            }
+        except Exception:
+            return {}
 
     def _record_pacing_call(self, store, config, session_id, symbol: str, calls: int = 1) -> None:
         if calls <= 0 or self.pacer is None or not session_id:
@@ -2263,7 +2284,11 @@ class Engine:
                     # investor gate still apply; this loop only runs inside an ACTIVE session with Emergency Stop off.
                     fresh.sort(key=lambda row: row["symbol"] not in hints)
                     pacing_decision = None
-                    if config.budget_pacing_enabled and self.pacer is not None:
+                    if (
+                        config.budget_pacing_enabled
+                        and self.pacer is not None
+                        and (self.pacer.held_reserve_pct > 0 or self.pacer.afternoon_reserve_pct > 0)
+                    ):
                         pacing_decision = self.pacer.evaluate(
                             policy.ai_calls, calls_needed=REVIEW_REQUEST_SLOTS, used_calls_override=calls
                         )

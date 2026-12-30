@@ -149,6 +149,7 @@ def _load_attempt_stats(conn: sqlite3.Connection, now_ts: int) -> dict[tuple[str
 
 
 def _load_usage_today(conn: sqlite3.Connection, today_ist: str) -> dict[tuple[str, str], int]:
+    """Load today's IST usage from learning_provider_usage."""
     if not _table_exists(conn, "learning_provider_usage"):
         return {}
     rows = conn.execute(
@@ -159,6 +160,54 @@ def _load_usage_today(conn: sqlite3.Connection, today_ist: str) -> dict[tuple[st
         (today_ist,),
     ).fetchall()
     return {(str(row[0]), str(row[1])): int(row[2] or 0) for row in rows}
+
+
+def _load_router_usage_today(conn: sqlite3.Connection, today_ist: str) -> dict[tuple[str, str], dict[str, int]]:
+    """Load today's IST usage, failures, and 429s from ai_router_attempts (shared free-tier pool)."""
+    if not _table_exists(conn, "ai_router_attempts"):
+        return {}
+    rows = conn.execute(
+        """SELECT provider, model,
+                  COUNT(*) AS used,
+                  SUM(CASE WHEN status IN ('FAILED', 'INVALID_OUTPUT', 'TIMEOUT', 'ERROR') THEN 1 ELSE 0 END) AS failed,
+                  SUM(CASE WHEN status LIKE '%429%' OR status = 'RATE_LIMITED'
+                           OR LOWER(COALESCE(reason, '')) LIKE '%429%'
+                           OR LOWER(COALESCE(reason, '')) LIKE '%rate limit%'
+                           THEN 1 ELSE 0 END) AS rate_limited
+             FROM ai_router_attempts
+            WHERE day = ?
+            GROUP BY provider, model""",
+        (today_ist,),
+    ).fetchall()
+    return {
+        (str(row[0]), str(row[1])): {
+            "used": int(row[2] or 0),
+            "failed": int(row[3] or 0),
+            "rate_limited": int(row[4] or 0),
+        }
+        for row in rows
+    }
+
+
+def _load_learning_failures_today(conn: sqlite3.Connection, today_ist: str) -> dict[tuple[str, str], dict[str, int]]:
+    if not _table_exists(conn, "learning_provider_usage"):
+        return {}
+    rows = conn.execute(
+        """SELECT provider, model,
+                  SUM(CASE WHEN UPPER(status) IN ('FAILED','ERROR','FAILURE','TIMEOUT','INVALID_OUTPUT','INVALID','ABORTED') THEN 1 ELSE 0 END) AS failed,
+                  SUM(CASE WHEN UPPER(status) IN ('RATE_LIMITED','RATE_LIMIT','429','QUOTA_EXHAUSTED') THEN 1 ELSE 0 END) AS rate_limited
+             FROM learning_provider_usage
+            WHERE day_ist = ?
+            GROUP BY provider, model""",
+        (today_ist,),
+    ).fetchall()
+    return {
+        (str(row[0]), str(row[1])): {
+            "failed": int(row[2] or 0),
+            "rate_limited": int(row[3] or 0),
+        }
+        for row in rows
+    }
 
 
 def _load_rate_bucket_snapshots(rate_buckets: Any, now_ts: int) -> dict[tuple[str, str], dict[str, Any]]:
@@ -182,13 +231,16 @@ def discover_free_learning_providers(
     """Discover and rank verified free AI model profiles available for learning tasks."""
     now_ts = int(time() if now is None else now)
     today_ist = _day_ist(now_ts)
-    caps = {**DEFAULT_PROVIDER_DAILY_CAPS, **(provider_daily_caps or {})}
+    # Honor explicit caller caps when provided; otherwise use each verified free profile's real daily_requests.
+    explicit_caps = {str(k).lower(): max(0, int(v)) for k, v in provider_daily_caps.items()} if provider_daily_caps else None
 
     router_settings = _load_router_settings(conn)
     disabled_providers = {str(p).lower() for p in router_settings.providers_disabled}
     circuits = _load_circuits(conn)
     attempt_stats = _load_attempt_stats(conn, now_ts)
     usage_today = _load_usage_today(conn, today_ist)
+    router_usage_today = _load_router_usage_today(conn, today_ist)
+    learning_fail_today = _load_learning_failures_today(conn, today_ist)
     bucket_snaps = _load_rate_bucket_snapshots(rate_buckets, now_ts)
 
     eligible: list[dict[str, Any]] = []
@@ -254,9 +306,18 @@ def discover_free_learning_providers(
             )
             continue
 
-        provider_cap = max(0, int(caps.get(provider_l, 0)))
-        daily_cap = min(int(profile.daily_requests), provider_cap)
-        used_today = int(usage_today.get((provider, model), 0))
+        if explicit_caps is not None:
+            provider_cap = max(0, int(explicit_caps.get(provider_l, int(profile.daily_requests))))
+            daily_cap = min(int(profile.daily_requests), provider_cap)
+        else:
+            daily_cap = max(0, int(profile.daily_requests))
+        learning_used = int(usage_today.get((provider, model), 0))
+        r_info = router_usage_today.get((provider, model), {})
+        l_fail = learning_fail_today.get((provider, model), {})
+        router_used = int(r_info.get("used", 0))
+        used_today = router_used + learning_used
+        failed_today = int(r_info.get("failed", 0)) + int(l_fail.get("failed", 0))
+        rate_limited_today = int(r_info.get("rate_limited", 0)) + int(l_fail.get("rate_limited", 0))
         remaining_quota = max(0, daily_cap - used_today)
         if bucket is not None:
             rpd_remaining = bucket.get("rpd_remaining")
@@ -270,9 +331,13 @@ def discover_free_learning_providers(
                     "provider": provider,
                     "model": model,
                     "reason": "daily_quota_exhausted",
-                    "detail": f"Used {used_today}/{daily_cap} calls on {today_ist}",
+                    "detail": f"Used {used_today}/{daily_cap} calls on {today_ist} (router={router_used}, learning={learning_used})",
                     "daily_cap": daily_cap,
                     "used_today": used_today,
+                    "router_used_today": router_used,
+                    "learning_used_today": learning_used,
+                    "failed_today": failed_today,
+                    "rate_limited_today": rate_limited_today,
                 }
             )
             continue
@@ -334,6 +399,10 @@ def discover_free_learning_providers(
                 "context_tokens": int(profile.context_tokens),
                 "daily_cap": daily_cap,
                 "used_today": used_today,
+                "router_used_today": router_used,
+                "learning_used_today": learning_used,
+                "failed_today": failed_today,
+                "rate_limited_today": rate_limited_today,
                 "remaining_quota": remaining_quota,
                 "avg_latency_ms": round(float(avg_latency_ms), 2)
                 if avg_latency_ms is not None
@@ -353,6 +422,23 @@ def discover_free_learning_providers(
         )
     )
 
+    total_daily_cap = sum(int(item["daily_cap"]) for item in eligible) + sum(int(item.get("daily_cap") or 0) for item in rejected)
+    total_used_today = sum(int(item["used_today"]) for item in eligible) + sum(int(item.get("used_today") or 0) for item in rejected)
+    total_failed_today = sum(int(item.get("failed_today") or 0) for item in eligible) + sum(int(item.get("failed_today") or 0) for item in rejected)
+    total_remaining = sum(int(item["remaining_quota"]) for item in eligible)
+    all_exhausted = len(eligible) == 0
+    deferral_reason: str | None = None
+    if all_exhausted:
+        reasons = {str(r.get("reason") or "") for r in rejected}
+        if not router_settings.profiles:
+            deferral_reason = "NO_VERIFIED_FREE_PROVIDERS_CONFIGURED"
+        elif "daily_quota_exhausted" in reasons or "RPD_EXHAUSTED" in reasons:
+            deferral_reason = "ALL_FREE_PROVIDERS_EXHAUSTED"
+        elif "COOLDOWN_ACTIVE" in reasons or "RPM_EXHAUSTED" in reasons or "circuit_open" in reasons:
+            deferral_reason = "ALL_FREE_PROVIDERS_RATE_LIMITED"
+        else:
+            deferral_reason = "NO_ELIGIBLE_FREE_PROVIDERS"
+
     return {
         "eligible": eligible,
         "rejected": rejected,
@@ -360,7 +446,12 @@ def discover_free_learning_providers(
             "configured": len(router_settings.profiles),
             "eligible": len(eligible),
             "rejected": len(rejected),
-            "total_remaining_quota": sum(int(item["remaining_quota"]) for item in eligible),
+            "total_daily_cap": total_daily_cap,
+            "total_used_today": total_used_today,
+            "total_failed_today": total_failed_today,
+            "total_remaining_quota": total_remaining,
+            "all_exhausted": all_exhausted,
+            "deferral_reason": deferral_reason,
             "day_ist": today_ist,
         },
     }
