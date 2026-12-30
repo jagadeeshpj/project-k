@@ -1552,6 +1552,20 @@ def propose_and_record(store, *, overrides: dict[str, Any] | None = None) -> dic
         )
         new_ctrl = {**control, "last_proposal_id": proposal_id, "updated_at": now}
         conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES (?,?)", (CONTROL_KEY, json.dumps(new_ctrl)))
+        handoff = inputs.get("learning_handoff") or {}
+        v_ids = [int(x["id"]) for x in (handoff.get("validated_lessons") or []) if isinstance(x, dict) and x.get("id") is not None]
+        if v_ids or handoff.get("unverified_advisory_count"):
+            try:
+                from backend.learning.lessons import record_lesson_retrieval
+                record_lesson_retrieval(
+                    conn,
+                    consumer="main_brain_proposal",
+                    validated_lesson_ids=v_ids,
+                    unverified_count=int(handoff.get("unverified_advisory_count") or 0),
+                    now=now,
+                )
+            except Exception:
+                pass
         store.audit(
             "main_brain_proposal_created",
             {

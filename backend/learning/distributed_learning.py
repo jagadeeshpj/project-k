@@ -2094,10 +2094,12 @@ def build_main_brain_learning_handoff(
     bundle = compute_deterministic_learning_bundle(conn, now_ts=ts)
 
     untrusted_notes: list[str] = []
+    validated_lessons: list[dict[str, Any]] = []
     if _table_exists(conn, "learning_lessons"):
         rows = _rows_as_dicts(
             conn.execute(
-                """SELECT lesson_text, data_source, symbol, expires_at
+                """SELECT id, state, horizon, pattern_key, sample_size, lesson_text,
+                          data_source, symbol, expires_at, validated_at, activated_at
                    FROM learning_lessons
                    WHERE state IN ('VALIDATED', 'ACTIVE') AND expires_at > ?
                    ORDER BY COALESCE(activated_at, validated_at, created_at) DESC, id DESC
@@ -2108,7 +2110,24 @@ def build_main_brain_learning_handoff(
         for row in rows:
             if is_excluded_source(row.get("data_source"), row.get("symbol")):
                 continue
-            untrusted_notes.append(_prefix_untrusted(str(row.get("lesson_text") or "")))
+            txt = str(row.get("lesson_text") or "").strip()
+            lid = int(row["id"])
+            validated_lessons.append(
+                {
+                    "id": lid,
+                    "state": str(row.get("state") or "VALIDATED"),
+                    "horizon": row.get("horizon"),
+                    "symbol": row.get("symbol"),
+                    "pattern_key": row.get("pattern_key"),
+                    "sample_size": int(row.get("sample_size") or 0),
+                    "text": txt,
+                    "label": f"[VALIDATED LESSON #{lid}] {txt}",
+                    "expires_at": int(row.get("expires_at") or 0),
+                    "auto_apply": False,
+                    "authorizes_strategy": False,
+                }
+            )
+            untrusted_notes.append(_prefix_untrusted(txt))
 
     for rec in bundle["MAIN_BRAIN_RECOMMENDATIONS"].get("recommendations", []):
         untrusted_notes.append(_prefix_untrusted(str(rec.get("note") or "")))
@@ -2161,7 +2180,10 @@ def build_main_brain_learning_handoff(
         "generated_at": ts,
         "auto_apply": False,
         "authorizes_strategy": False,
+        "validated_lessons": validated_lessons,
+        "validated_lesson_count": len(validated_lessons),
         "untrusted_advisory_notes": deduped_notes,
+        "unverified_advisory_count": len(pending_recommendations),
         "oos_strategy_metrics": {
             "strategy_conditions": bundle["STRATEGY_CONDITIONS"],
             "validations": oos_validations,

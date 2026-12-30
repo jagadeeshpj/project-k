@@ -143,6 +143,7 @@ if os.environ.get("NEXUS_MARKET_MODE") == "fixture":
 fast_path.on_protection_trigger(lambda _sym, _alerts: engine.wake_protection())
 intelligence = IntelligenceWorker(market)
 sessions = SessionService(market, providers, ai_router)
+sessions.engine = engine
 research = ResearchService(market, engine)
 def shortlist_market_settings(store):
     # Fixture mode never reads the saved Upstox settings, so a saved token cannot reach live REST (I2).
@@ -529,7 +530,7 @@ app.include_router(strategy_router(lambda: store, localhost_settings))
 from backend.main_brain_allocator import main_brain_router
 app.include_router(main_brain_router(lambda: store, localhost_settings))
 from backend.learning.routes import learning_router
-app.include_router(learning_router(lambda: store, localhost_settings, sessions=sessions, rate_buckets=engine.rate_buckets))
+app.include_router(learning_router(lambda: store, localhost_settings, sessions=sessions, rate_buckets=engine.rate_buckets, providers=providers, ai_router=ai_router))
 from backend.monitoring_routes import monitoring_router
 app.include_router(monitoring_router(lambda: store, localhost_settings, app_state=app.state))
 

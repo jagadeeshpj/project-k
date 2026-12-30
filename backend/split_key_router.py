@@ -829,11 +829,17 @@ class SplitKeyRoleRouter:
                         main_brain_model = disc["eligible"][0]["model"]
             except Exception:
                 pass
+        paid_cap_reached = bool(
+            (paid_monthly_cap_inr > 0 and float(spend["monthly_inr"]) >= paid_monthly_cap_inr)
+            or (paid_daily_cap_inr > 0 and float(spend["daily_inr"]) >= paid_daily_cap_inr)
+            or (not free_only_enforced and paid_budget_locked)
+        )
         return {
             "active_in_engine_review": active_in_engine_review,
             "status_only": status_only,
             "note": note,
             "free_only_enforced": free_only_enforced,
+            "paid_cap_reached": paid_cap_reached,
             "main_brain_tier": main_brain_tier,
             "main_brain_model": main_brain_model,
             "specialists_tier": specialists_tier,

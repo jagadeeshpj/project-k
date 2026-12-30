@@ -613,14 +613,21 @@ function paintLearningBadge() {
     label = `Learning: Waiting for data (${labeled}/${needed})`;
     kind = "warn";
   } else if (st === "IDLE") {
-    label = "Learning: IDLE";
+    const cyc = Number(s.advisory_cycles_today || 0);
+    const val = Number((s.validated_lessons || 0) + (s.active_lessons || 0));
+    const aiC = Number(s.ai_calls_today || 0);
+    label = cyc > 0
+      ? `Learning: IDLE (${cyc} cycle${cyc === 1 ? "" : "s"} · ${aiC} AI · ${val} lessons)`
+      : "Learning: IDLE";
     kind = "pos";
   }
   const pending = Number(s.pending_approvals || 0);
   if (pending > 0) {
     label += ` · ${pending} pending approval(s)`;
   }
-  const titleBase = "Offline learning layer — zero authority over live trades; no profitability claimed";
+  const titleBase = s.state_reason
+    ? `${s.state_reason} — zero authority over live trades; no profitability claimed`
+    : "Offline learning layer — zero authority over live trades; no profitability claimed";
   ui.learningBadge.title = s.data_notice ? `${titleBase}. ${s.data_notice}` : titleBase;
   ui.learningBadge.replaceChildren(
     h("span", { class: `home-telemetry-pill ${kind}` }, label),
@@ -637,13 +644,15 @@ function paintAlertsBanner() {
   const drainState = last.lc?.drain?.state || last.eng?.drain_state;
   if (drainState === "DRAINING" || drainState === "DRAINED") msgs.push(`System ${drainState} — new reviews and entries stopped; protection remains active.`);
   else if (engState === "CAP_REACHED" || last.eng?.cap_reached) msgs.push("CAP_REACHED — daily review/AI-call budget reached.");
-  if (last.ready?.paid_budget_locked) msgs.push("BUDGET LOCKED — paid Gemini cap reached; falling back to free/deterministic.");
-  if (last.ready?.shared_key_warning) msgs.push("SHARED KEY WARNING — paid and free Gemini keys appear identical.");
   const us = last.ready?.unified_spend;
+  const freeOnlyGlobal = (us && us.free_only_enforced !== false && !us.paid_active) || Boolean(last.ready?.split_key_routing?.free_only_enforced);
+  const paidCapReached = !freeOnlyGlobal && Boolean(last.ready?.paid_cap_reached ?? last.ready?.paid_budget_locked);
+  if (paidCapReached) msgs.push("BUDGET LOCKED — paid Gemini cap reached; falling back to free/deterministic.");
+  if (last.ready?.shared_key_warning) msgs.push("SHARED KEY WARNING — paid and free Gemini keys appear identical.");
   if (ui.rcStatusStrip) {
     const parts = [];
     if (drainState === "DRAINING" || drainState === "DRAINED") parts.push(badge(drainState, "warn"));
-    if (last.ready?.paid_budget_locked) parts.push(badge("BUDGET LOCKED", "warn"));
+    if (paidCapReached) parts.push(badge("BUDGET LOCKED", "warn"));
     if (last.ready?.shared_key_warning) parts.push(badge("SHARED KEY WARNING", "neg"));
     if (us) {
       const inr = Number(us.historical_paid_monthly_inr ?? us.paid_monthly_inr ?? 0);

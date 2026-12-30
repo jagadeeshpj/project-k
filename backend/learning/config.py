@@ -80,3 +80,40 @@ def save_learning_settings(
         )
         store.audit("learning_settings_updated", validated.model_dump(), c, actor=actor)
     return validated
+
+
+def enable_advisory_learning_flags(
+    store,
+    *,
+    advisory_notes_enabled: bool = True,
+    agent_predictions_enabled: bool = True,
+    actor: str = "operator",
+) -> dict[str, bool]:
+    """Explicitly opt in to specialist prediction recording and advisory note retrieval.
+
+    Preserves safe Pydantic defaults (False) while enabling both flags through the
+    existing audited settings mechanisms for learning_loop_v2 and engine settings.
+    """
+    from backend.engine import engine_config, save_engine
+
+    with store.connect() as conn:
+        current = load_learning_settings(conn)
+    updated_learning = current.model_copy(
+        update={
+            "advisory_notes_enabled": bool(advisory_notes_enabled),
+            "agent_predictions_enabled": bool(agent_predictions_enabled),
+        }
+    )
+    save_learning_settings(store, updated_learning, actor=actor)
+
+    eng_cfg = engine_config(store).model_copy(
+        update={
+            "learning_advisory_notes_enabled": bool(advisory_notes_enabled),
+            "agent_predictions_enabled": bool(agent_predictions_enabled),
+        }
+    )
+    save_engine(store, eng_cfg)
+    return {
+        "advisory_notes_enabled": bool(advisory_notes_enabled),
+        "agent_predictions_enabled": bool(agent_predictions_enabled),
+    }

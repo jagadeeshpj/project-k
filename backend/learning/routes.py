@@ -270,6 +270,8 @@ def learning_router(
     *,
     sessions=None,
     rate_buckets=None,
+    providers=None,
+    ai_router=None,
 ) -> APIRouter:
     """Create the ``/api/learning`` router wired to the active ``Store``."""
     router = APIRouter(prefix="/api/learning", tags=["learning"])
@@ -322,18 +324,83 @@ def learning_router(
             )
             quota_used = scheduler.learning_quota_used_today(conn)
             quota_remaining = scheduler.learning_quota_remaining(conn)
+            # Surface deterministic & distributed advisory activity even when learning_runs is empty.
+            from backend.learning.lessons import ensure_lesson_retrieval_schema, retrieval_impact_summary
+            from backend.lifecycle import day_key
+            ensure_distributed_learning_schema(conn)
+            ensure_lesson_retrieval_schema(conn)
+            today_ist = day_key()
+            last_run_row = conn.execute(
+                "SELECT MAX(COALESCE(finished_at, started_at)) FROM learning_runs"
+            ).fetchone()
+            last_run_at = int(last_run_row[0]) if last_run_row and last_run_row[0] is not None else None
+            last_res_row = conn.execute(
+                "SELECT MAX(created_at), COUNT(DISTINCT created_at) FROM learning_task_results"
+            ).fetchone()
+            last_adv_at = int(last_res_row[0]) if last_res_row and last_res_row[0] is not None else None
+            res_today_rows = conn.execute(
+                "SELECT created_at FROM learning_task_results"
+            ).fetchall()
+            advisory_cycles_today = len({
+                int(r[0]) for r in res_today_rows
+                if r[0] is not None and day_key(float(r[0])) == today_ist
+            })
+            pu_row = conn.execute(
+                "SELECT COUNT(*), SUM(CASE WHEN status='SUCCESS' THEN 1 ELSE 0 END), SUM(CASE WHEN status!='SUCCESS' THEN 1 ELSE 0 END) FROM learning_provider_usage WHERE day_ist=?",
+                (today_ist,),
+            ).fetchone()
+            ai_calls_today = int(pu_row[0] or 0)
+            ai_success_today = int(pu_row[1] or 0)
+            ai_failed_today = int(pu_row[2] or 0)
+            q_counts = {
+                str(r[0]): int(r[1])
+                for r in conn.execute("SELECT state, COUNT(*) FROM learning_task_queue GROUP BY state").fetchall()
+            }
+            p_row = conn.execute(
+                "SELECT COUNT(*), SUM(CASE WHEN scored_at IS NOT NULL THEN 1 ELSE 0 END) FROM learning_agent_predictions"
+            ).fetchone()
+            total_predictions = int(p_row[0] or 0)
+            evaluated_predictions = int(p_row[1] or 0)
+            l_counts = {
+                str(r[0]): int(r[1])
+                for r in conn.execute("SELECT state, COUNT(*) FROM learning_lessons GROUP BY state").fetchall()
+            }
+            ret_summary = retrieval_impact_summary(conn)
 
+        last_cycle_at = max((x for x in (last_run_at, last_adv_at) if x is not None), default=None)
+        if last_cycle_at is None:
+            last_cycle_source = "none"
+        elif last_adv_at is not None and (last_run_at is None or last_adv_at >= last_run_at):
+            last_cycle_source = "advisory_distributed"
+        else:
+            last_cycle_source = "offline_batch"
+
+        offline_blocked = scheduler.is_market_hours_ist()
         if settings.paused:
             state = "PAUSED"
+            state_reason = "Learning loop paused by operator setting."
         elif is_running:
             state = "RUNNING"
+            state_reason = "Offline learning batch job is currently executing."
         elif readiness["labeled_total"] < readiness["min_total_signals"]:
             state = "WAITING_FOR_DATA"
+            state_reason = f"Labeled outcomes {readiness['labeled_total']}/{readiness['min_total_signals']} below threshold."
+        elif advisory_cycles_today > 0:
+            state = "IDLE"
+            state_reason = (
+                f"{advisory_cycles_today} advisory cycle(s) executed today (deterministic/free-only); "
+                f"offline batch {'deferred until 15:30 IST' if offline_blocked else 'ready'}."
+            )
+        elif offline_blocked:
+            state = "IDLE"
+            state_reason = "Advisory learning enabled during market hours; offline heavy batch runs after 15:30 IST."
         else:
             state = "IDLE"
+            state_reason = "Ready for next scheduled advisory or post-close learning cycle."
 
         return {
             "state": state,
+            "state_reason": state_reason,
             "pending_approvals": pending_approvals,
             "active_controls": active_controls,
             "open_bugs": open_bugs,
@@ -343,8 +410,26 @@ def learning_router(
             "progress_pct": readiness["progress_pct"],
             "quota_used": quota_used,
             "quota_remaining": quota_remaining,
-            "market_hours_blocked": scheduler.is_market_hours_ist(),
-            "offline_batch_market_hours_blocked": scheduler.is_market_hours_ist(),
+            "last_cycle_at": last_cycle_at,
+            "last_cycle_source": last_cycle_source,
+            "advisory_cycles_today": advisory_cycles_today,
+            "ai_calls_today": ai_calls_today,
+            "provider_usage_summary": {
+                "calls": ai_calls_today,
+                "successes": ai_success_today,
+                "failures": ai_failed_today,
+            },
+            "pending_tasks": q_counts.get("PENDING", 0),
+            "queued_next_window_tasks": q_counts.get("QUEUED_NEXT_WINDOW", 0),
+            "total_predictions": total_predictions,
+            "evaluated_predictions": evaluated_predictions,
+            "candidate_lessons": l_counts.get("CANDIDATE", 0),
+            "validated_lessons": l_counts.get("VALIDATED", 0),
+            "active_lessons": l_counts.get("ACTIVE", 0),
+            "lesson_retrievals_total": ret_summary["total"],
+            "lesson_retrieval_improved_rate": ret_summary["improved_rate"],
+            "market_hours_blocked": offline_blocked,
+            "offline_batch_market_hours_blocked": offline_blocked,
             "advisory_learning_market_hours_allowed": True,
             "paused": bool(settings.paused),
             "data_notice": DATA_NOTICE,
@@ -821,6 +906,20 @@ def learning_router(
         with store.connect() as conn:
             ensure_learning_schema(conn)
             ensure_distributed_learning_schema(conn)
-        return run_distributed_learning_cycle(store, rate_buckets=rate_buckets, advisory_mode=True)
+        from backend.learning.ai_invoker import build_free_only_ai_invoker
+        from backend.learning.pipeline_bridge import run_learning_pipeline_bridge
+        invoker = (
+            build_free_only_ai_invoker(store, providers=providers, ai_router=ai_router)
+            if (providers is not None or ai_router is not None)
+            else None
+        )
+        bridge_res = run_learning_pipeline_bridge(store, run_validation=True, limit=200)
+        cycle_res = run_distributed_learning_cycle(
+            store,
+            ai_invoke=invoker,
+            rate_buckets=rate_buckets,
+            advisory_mode=True,
+        )
+        return {**cycle_res, "pipeline_bridge": bridge_res}
 
     return router

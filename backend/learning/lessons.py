@@ -602,6 +602,87 @@ def retrieve_advisory_lessons(
     return results
 
 
+def ensure_lesson_retrieval_schema(conn: sqlite3.Connection) -> None:
+    """Create additive learning_lesson_retrievals table (outside SCHEMA_VERSION / TABLE_NAMES)."""
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS learning_lesson_retrievals (
+               id INTEGER PRIMARY KEY AUTOINCREMENT,
+               retrieved_at INTEGER NOT NULL,
+               consumer TEXT NOT NULL,
+               symbol TEXT,
+               horizon TEXT,
+               decision_id INTEGER,
+               lesson_ids_json TEXT NOT NULL,
+               validated_count INTEGER NOT NULL DEFAULT 0,
+               unverified_count INTEGER NOT NULL DEFAULT 0,
+               outcome_r REAL,
+               improved INTEGER
+           )"""
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_lesson_retrievals_decision ON learning_lesson_retrievals(decision_id)"
+    )
+
+
+def record_lesson_retrieval(
+    conn: sqlite3.Connection,
+    *,
+    consumer: str,
+    symbol: str | None = None,
+    horizon: str | None = None,
+    decision_id: int | None = None,
+    validated_lesson_ids: list[int] | tuple[int, ...] = (),
+    unverified_count: int = 0,
+    now: int | None = None,
+) -> int:
+    """Persist an auditable record of which lessons were retrieved for a review or proposal."""
+    ensure_lesson_retrieval_schema(conn)
+    ids = [int(x) for x in (validated_lesson_ids or ())]
+    cur = conn.execute(
+        """INSERT INTO learning_lesson_retrievals(
+               retrieved_at, consumer, symbol, horizon, decision_id,
+               lesson_ids_json, validated_count, unverified_count
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            _now_ts(now),
+            str(consumer or "unknown")[:64],
+            _normalize_symbol(symbol),
+            str(horizon).strip().lower() if horizon else None,
+            int(decision_id) if decision_id is not None else None,
+            json.dumps(ids),
+            len(ids),
+            max(0, int(unverified_count)),
+        ),
+    )
+    return int(cur.lastrowid)
+
+
+def retrieval_impact_summary(conn: sqlite3.Connection) -> dict[str, Any]:
+    """Summarize lesson retrieval counts and post-retrieval improved outcome rate."""
+    ensure_lesson_retrieval_schema(conn)
+    row = conn.execute(
+        """SELECT COUNT(*),
+                  SUM(CASE WHEN validated_count > 0 THEN 1 ELSE 0 END),
+                  SUM(CASE WHEN improved IS NOT NULL THEN 1 ELSE 0 END),
+                  SUM(CASE WHEN improved = 1 THEN 1 ELSE 0 END),
+                  AVG(CASE WHEN outcome_r IS NOT NULL THEN outcome_r ELSE NULL END)
+           FROM learning_lesson_retrievals"""
+    ).fetchone()
+    total = int(row[0] or 0)
+    with_validated = int(row[1] or 0)
+    attributed = int(row[2] or 0)
+    improved = int(row[3] or 0)
+    avg_r = round(float(row[4]), 4) if row[4] is not None else None
+    return {
+        "total": total,
+        "with_validated_lessons": with_validated,
+        "attributed": attributed,
+        "improved": improved,
+        "improved_rate": round(improved / attributed, 4) if attributed > 0 else None,
+        "avg_outcome_r": avg_r,
+    }
+
+
 def list_lessons(
     conn: sqlite3.Connection,
     *,
