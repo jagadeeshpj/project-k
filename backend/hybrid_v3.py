@@ -132,6 +132,184 @@ class MaterialChangeGate:
         self._last[symbol] = {"price": price, "news_hash": news_hash, "bar_regime": bar_regime, "at": ts}
 
 
+REQUIRED_CONSENSUS_ROLES = ("Momentum", "News", "Fundamental Research", "Quantitative", "Critical Review")
+_APPROVE_DECISIONS = frozenset({"APPROVE", "APPROVE_RECOMMENDATION", "BUY"})
+_DISSENT_DECISIONS = frozenset({"HOLD", "REJECT", "CHALLENGE", "BLOCK_RECOMMENDATION"})
+
+
+def _normalize_rationale(text: object) -> str:
+    if not isinstance(text, str):
+        return ""
+    return " ".join(text.strip().lower().split())
+
+
+def _extract_decision(report: dict | None) -> str:
+    if not isinstance(report, dict):
+        return "INCOMPLETE"
+    raw = report.get("decision")
+    if raw is None or raw == "":
+        raw = report.get("verdict")
+    return str(raw).strip().upper() if raw is not None and str(raw).strip() else "INCOMPLETE"
+
+
+def _extract_evidence(report: dict | None) -> tuple[str, ...]:
+    if not isinstance(report, dict):
+        return ()
+    raw = report.get("evidence")
+    if raw is None:
+        raw = report.get("evidence_refs")
+    if not raw:
+        return ()
+    return tuple(sorted({str(x).strip() for x in raw if x is not None and str(x).strip()}))
+
+
+def _extract_input_hash(report: dict | None) -> str:
+    if not isinstance(report, dict):
+        return ""
+    raw = report.get("input_hash")
+    if raw is None or raw == "":
+        raw = report.get("evidence_hash")
+    return str(raw).strip() if raw is not None else ""
+
+
+def _cluster_count(
+    roles: list[str],
+    reports: dict,
+    *,
+    collapse_single_evidence: bool = False,
+) -> int:
+    if not roles:
+        return 0
+    parent = {r: r for r in roles}
+
+    def find(x: str) -> str:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a: str, b: str) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    by_hash: dict[str, str] = {}
+    by_rationale: dict[str, str] = {}
+    by_single_ev: dict[tuple[str, ...], str] = {}
+    single_ev_counts = Counter(
+        ev for r in roles if len(ev := _extract_evidence(reports.get(r))) == 1
+    )
+
+    for r in roles:
+        rep = reports.get(r)
+        h = _extract_input_hash(rep)
+        if h:
+            if h in by_hash:
+                union(r, by_hash[h])
+            else:
+                by_hash[h] = r
+        rt = _normalize_rationale(rep.get("rationale") if isinstance(rep, dict) else None)
+        if rt:
+            if rt in by_rationale:
+                union(r, by_rationale[rt])
+            else:
+                by_rationale[rt] = r
+        if collapse_single_evidence:
+            ev = _extract_evidence(rep)
+            if len(ev) == 1 and single_ev_counts[ev] >= 3:
+                if ev in by_single_ev:
+                    union(r, by_single_ev[ev])
+                else:
+                    by_single_ev[ev] = r
+
+    return len({find(r) for r in roles})
+
+
+def classify_consensus(reports: dict) -> dict:
+    """Deterministically classify multi-agent consensus and prevent false agreement.
+
+    States:
+    - INDEPENDENT_AGREEMENT
+    - SHARED_SOURCE_AGREEMENT
+    - CORRELATED_REASONING
+    - GENUINE_DISAGREEMENT
+    - INSUFFICIENT_EVIDENCE
+    """
+    reports = reports or {}
+    decisions = {r: _extract_decision(reports.get(r)) for r in REQUIRED_CONSENSUS_ROLES}
+    missing = [r for r in REQUIRED_CONSENSUS_ROLES if r not in reports or not isinstance(reports.get(r), dict) or decisions[r] == "INCOMPLETE"]
+    present = [r for r in REQUIRED_CONSENSUS_ROLES if r not in missing]
+
+    cited_sets = [_extract_evidence(reports.get(r)) for r in present]
+    non_empty_cited = [cs for cs in cited_sets if cs]
+    unique_evidence_scopes = len(set(non_empty_cited))
+
+    input_hashes = [_extract_input_hash(reports.get(r)) for r in present]
+    non_empty_hashes = [h for h in input_hashes if h]
+    unique_input_hashes = len(set(non_empty_hashes))
+
+    rationales = [_normalize_rationale(reports[r].get("rationale")) for r in present]
+    non_empty_rationales = [rt for rt in rationales if rt]
+    unique_rationales = len(set(non_empty_rationales))
+
+    approving = [r for r in present if decisions[r] in _APPROVE_DECISIONS]
+    dissenting = [r for r in present if decisions[r] in _DISSENT_DECISIONS]
+
+    max_hash_dup = max(Counter(non_empty_hashes).values(), default=0)
+    max_rat_dup = max(Counter(non_empty_rationales).values(), default=0)
+    single_ev_counts = Counter(cs for cs in non_empty_cited if len(cs) == 1)
+    shared_source = any(count >= 3 for count in single_ev_counts.values())
+
+    all_approve = len(approving) == len(REQUIRED_CONSENSUS_ROLES)
+    all_same_decision = len(present) == len(REQUIRED_CONSENSUS_ROLES) and len(set(decisions[r] for r in present)) == 1
+
+    if missing:
+        classification = "INSUFFICIENT_EVIDENCE"
+        confirmations = _cluster_count(approving, reports)
+        reason = f"Missing or incomplete specialist reviews: {', '.join(missing)}"
+    elif approving and dissenting:
+        classification = "GENUINE_DISAGREEMENT"
+        confirmations = _cluster_count(approving, reports)
+        reason = (
+            f"Approving ({', '.join(approving)}) and dissenting ({', '.join(dissenting)}) "
+            "specialist decisions both present"
+        )
+    elif max_hash_dup >= 3 or max_rat_dup >= 3:
+        classification = "CORRELATED_REASONING"
+        target_roles = approving if approving else present
+        confirmations = _cluster_count(target_roles, reports, collapse_single_evidence=True)
+        causes = []
+        if max_hash_dup >= 3:
+            causes.append(f"{max_hash_dup} roles share identical input_hash")
+        if max_rat_dup >= 3:
+            causes.append(f"{max_rat_dup} roles share identical normalized rationale")
+        reason = "Correlated reasoning detected: " + "; ".join(causes)
+    elif shared_source:
+        classification = "SHARED_SOURCE_AGREEMENT"
+        target_roles = approving if approving else present
+        confirmations = _cluster_count(target_roles, reports, collapse_single_evidence=True)
+        shared_keys = [cs[0] for cs, count in single_ev_counts.items() if count >= 3]
+        reason = f">=3 roles rely on the exact same single evidence key: {', '.join(shared_keys)}"
+    elif all_approve or all_same_decision:
+        classification = "INDEPENDENT_AGREEMENT"
+        target_roles = approving if approving else present
+        confirmations = _cluster_count(target_roles, reports)
+        reason = "All 5 required specialists agree without correlated hashes, rationales, or single-source overlap"
+    else:
+        classification = "GENUINE_DISAGREEMENT"
+        confirmations = 0
+        reason = "Mixed non-approving specialist decisions without unanimous consensus"
+
+    return {
+        "classification": classification,
+        "independent_confirmations": max(0, min(len(REQUIRED_CONSENSUS_ROLES), int(confirmations))),
+        "unique_evidence_scopes": unique_evidence_scopes,
+        "unique_input_hashes": unique_input_hashes,
+        "unique_rationales": unique_rationales,
+        "reason": reason,
+    }
+
+
 def synthesize_hybrid(symbol: str, reports: dict, *,
                       inference_source: InferenceSource = "deterministic_fallback",
                       provider: str | None = None, model: str | None = None,
@@ -139,14 +317,15 @@ def synthesize_hybrid(symbol: str, reports: dict, *,
                       now: float | None = None) -> dict:
     """Main Brain synthesis with disagreement + correlated-evidence detection (never blind averaging)."""
     ts = time() if now is None else now
-    required_roles = ("Momentum", "News", "Fundamental Research", "Quantitative", "Critical Review")
+    required_roles = REQUIRED_CONSENSUS_ROLES
     missing = [r for r in required_roles if r not in reports or reports[r].get("decision") == "INCOMPLETE"]
     decisions = {r: reports[r]["decision"] for r in required_roles if r in reports}
     dissent = {r: d for r, d in decisions.items() if d in {"HOLD", "REJECT", "CHALLENGE", "BLOCK_RECOMMENDATION"}}
 
-    # Correlated-evidence check: flag when >=3 roles cite identical single evidence key
-    cited_sets = [tuple(sorted(set(reports[r].get("evidence") or ()))) for r in required_roles if r in reports and reports[r].get("evidence")]
-    correlated = any(len(cs) == 1 and count >= 3 for cs, count in Counter(cited_sets).items())
+    consensus = classify_consensus(reports)
+    classification = consensus["classification"]
+    # Correlated-evidence / correlated-reasoning check
+    correlated = classification in {"CORRELATED_REASONING", "SHARED_SOURCE_AGREEMENT"}
 
     cr = reports.get("Critical Review") or {}
     cr_blocked = cr.get("decision") in {"REJECT", "BLOCK_RECOMMENDATION"} or bool(cr.get("unresolved_risks"))
@@ -156,7 +335,7 @@ def synthesize_hybrid(symbol: str, reports: dict, *,
     elif cr_blocked or "REJECT" in decisions.values():
         action = "BLOCKED"
     elif all(d in {"APPROVE", "APPROVE_RECOMMENDATION"} for d in decisions.values()) and cr.get("objections_checked"):
-        action = "BUY_CANDIDATE" if not correlated else "WATCH"
+        action = "BUY_CANDIDATE" if classification == "INDEPENDENT_AGREEMENT" else "WATCH"
     elif any(d == "HOLD" for d in decisions.values()):
         action = "WATCH" if not cr.get("unresolved_risks") else "HOLD"
     else:
@@ -169,6 +348,8 @@ def synthesize_hybrid(symbol: str, reports: dict, *,
         "dissent": dissent,
         "disagreement_detected": bool(dissent and any(d in {"APPROVE", "APPROVE_RECOMMENDATION"} for d in decisions.values())),
         "correlated_evidence_warning": correlated,
+        "consensus_classification": classification,
+        "independent_confirmations": consensus["independent_confirmations"],
         "inference_source": inference_source,
         "provider": provider,
         "model": model,
