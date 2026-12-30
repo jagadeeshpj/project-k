@@ -2,6 +2,7 @@
 
 import asyncio
 from collections import deque
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 import gzip
 import json
@@ -23,6 +24,7 @@ from backend.ai_providers import ENDPOINTS, ProviderError, config_for, local_inf
 from backend.activity import SECRET, publish
 from backend.cash_equity_costs import adverse_price, horizon_cost_feasibility
 from backend.core import execute, precheck_paper_costs, utcnow
+from backend.hybrid_v3 import classify_consensus
 from backend.execution_trace import managed_candidate, record_stage
 from backend.investor_gate import FlagReview, evaluate_gate, forced_override, load_gate_settings, preadmission_gate_check, record_verdict
 from backend.quant_features import (
@@ -1530,6 +1532,32 @@ class Engine:
                            owner=identifier, symbol=symbol, snapshot=snapshot, attempt=identifier)
                       for role, item in verdicts.items() if item[0]]
         votes = {role: item[0].decision for role, item in verdicts.items() if item[0]}
+        first_pass_reports = deepcopy({
+            role: (
+                {
+                    "agent": role,
+                    "decision": verdicts[role][0].decision,
+                    "evidence": list(verdicts[role][0].evidence),
+                    "rationale": verdicts[role][0].rationale,
+                    "limitations": verdicts[role][0].limitations,
+                    "objections": list(verdicts[role][0].objections),
+                    "latency_ms": verdicts[role][1],
+                    "error": verdicts[role][2],
+                }
+                if role in verdicts and verdicts[role][0] is not None
+                else {
+                    "agent": role,
+                    "decision": "INCOMPLETE",
+                    "evidence": [],
+                    "rationale": str(verdicts[role][2] or "") if role in verdicts else "",
+                    "limitations": str(verdicts[role][2] or "") if role in verdicts else "",
+                    "objections": [str(verdicts[role][2])] if role in verdicts and verdicts[role][2] else [],
+                    "latency_ms": verdicts[role][1] if role in verdicts else None,
+                    "error": verdicts[role][2] if role in verdicts else None,
+                }
+            )
+            for role in ROLES
+        })
         if config.clarification_rounds and "APPROVE" in votes.values() and len(set(votes.values())) > 1:
             role = "Critical Review"
             store.audit("clarification_requested", {"candidate": identifier, "symbol": symbol, "initial_votes": votes})
@@ -1665,8 +1693,21 @@ class Engine:
                    "ROUTE_INELIGIBLE" if failed and "no eligible model" in failure_text else "PROVIDER_FAILED" if failed else
                    "STRATEGIC_REJECT" if "REJECT" in votes.values() or any(result and result.objections for result, _, _ in verdicts.values()) else
                    "INVESTOR_GATE" if gated else "HOLD" if not approved or not allow_entry else "CONSENSUS")
+        finalized_reports_map = {
+            entry["agent"]: {
+                "decision": entry["verdict"],
+                "evidence": list(entry.get("evidence_refs") or []),
+                "rationale": entry.get("rationale") or "",
+                **({"input_hash": entry["input_hash"]} if entry.get("input_hash") else {}),
+            }
+            for entry in summary
+        }
+        consensus_info = classify_consensus(finalized_reports_map)
         payload = {"symbol": symbol, "score": row["momentum_score"], "action": action,
-                   "reports": summary, "created_at": utcnow()}
+                   "reports": summary, "created_at": utcnow(),
+                   "first_pass_reports": deepcopy(first_pass_reports),
+                   "consensus_classification": consensus_info["classification"],
+                   "independent_confirmations": consensus_info["independent_confirmations"]}
         if gate:
             payload["investor_gate"] = gate
         paid_meta = None
@@ -1790,7 +1831,10 @@ class Engine:
                     "cost_inr": paid_meta["cost_inr"], "latency_ms": paid_meta["latency_ms"],
                 }, conn)
             store.audit("consensus_completed", {"candidate": identifier, "symbol": symbol, "decision": payload["action"],
-                                                "decision_id": payload["id"], "valid_responses": len(votes), "reason": reason}, conn)
+                                                "decision_id": payload["id"], "valid_responses": len(votes), "reason": reason,
+                                                "consensus_classification": consensus_info["classification"],
+                                                "independent_confirmations": consensus_info["independent_confirmations"],
+                                                "first_pass_reports": first_pass_reports}, conn)
         _write_evidence_blob(store, version, digest_payload)
         horizon = row.get("strategy", "intraday")
         with store.connect() as conn:
