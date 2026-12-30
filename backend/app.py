@@ -207,6 +207,36 @@ async def scan_worker(shutdown: asyncio.Event):
             pass
 
 
+async def _supervise_worker(name: str, coro, health_map: dict):
+    """Track structured lifecycle state for a lifespan worker without swallowing errors."""
+    entry = health_map.setdefault(name, {
+        "state": "RUNNING",
+        "started_at": utcnow(),
+        "stopped_at": None,
+        "error_count": 0,
+        "last_error": None,
+    })
+    entry["state"] = "RUNNING"
+    entry["started_at"] = utcnow()
+    entry["stopped_at"] = None
+    try:
+        result = await coro
+    except asyncio.CancelledError:
+        entry["state"] = "STOPPED"
+        entry["stopped_at"] = utcnow()
+        raise
+    except Exception as exc:
+        entry["state"] = "FAILED"
+        entry["stopped_at"] = utcnow()
+        entry["error_count"] = int(entry.get("error_count", 0)) + 1
+        entry["last_error"] = f"{type(exc).__name__}: {exc}"[:240]
+        logging.getLogger("nexus.workers").exception("Lifespan worker %s failed (%s)", name, type(exc).__name__)
+        raise
+    entry["state"] = "STOPPED"
+    entry["stopped_at"] = utcnow()
+    return result
+
+
 async def supervise(name, worker, shutdown):
     """Keep essential workers recoverable and record failures without logging request data."""
     from backend.lifecycle import checkpoint
@@ -279,6 +309,8 @@ def _optimize_store(db) -> None:
 @asynccontextmanager
 async def lifespan(_app):
     shutdown = asyncio.Event()
+    worker_health: dict[str, dict] = {}
+    _app.state.worker_health = worker_health
     configure_logging(Path(store.path).parent / "app-logs")
     with DatabaseLock(store.path):
         perf_log.start(Path(store.path).parent / "perf-logs", perf_enabled())
@@ -295,26 +327,26 @@ async def lifespan(_app):
             with store.connect() as conn:
                 market.prioritize([row[0] for row in conn.execute("SELECT symbol FROM managed_positions")])
             await market.change_connection(await run_in_threadpool(load_settings, store))
-        tasks = ([asyncio.create_task(scan_worker(shutdown))] if fixture_mode() else
-                 [asyncio.create_task(supervise("scanner", engine.scanner, shutdown)),
-                  asyncio.create_task(supervise("protection", engine.protection_worker, shutdown)),
-                  asyncio.create_task(supervise("discovery", discovery.run, shutdown)),
-                  asyncio.create_task(desktop_worker(store, shutdown)),
-                  asyncio.create_task(intelligence.run(store, shutdown)),
-                  asyncio.create_task(intelligence.run_market(store, shutdown))])
-        tasks.append(asyncio.create_task(sessions.worker(store, shutdown)))
-        tasks.append(asyncio.create_task(buddy.worker(store, shutdown)))
-        tasks.append(asyncio.create_task(supervise("activity", lambda database, stop: activity_worker(database, market, stop), shutdown)))
+        tasks = ([asyncio.create_task(_supervise_worker("scan_worker", scan_worker(shutdown), worker_health))] if fixture_mode() else
+                 [asyncio.create_task(_supervise_worker("scanner", supervise("scanner", engine.scanner, shutdown), worker_health)),
+                  asyncio.create_task(_supervise_worker("protection", supervise("protection", engine.protection_worker, shutdown), worker_health)),
+                  asyncio.create_task(_supervise_worker("discovery", supervise("discovery", discovery.run, shutdown), worker_health)),
+                  asyncio.create_task(_supervise_worker("desktop_worker", desktop_worker(store, shutdown), worker_health)),
+                  asyncio.create_task(_supervise_worker("intelligence", intelligence.run(store, shutdown), worker_health)),
+                  asyncio.create_task(_supervise_worker("intelligence_market", intelligence.run_market(store, shutdown), worker_health))])
+        tasks.append(asyncio.create_task(_supervise_worker("sessions", sessions.worker(store, shutdown), worker_health)))
+        tasks.append(asyncio.create_task(_supervise_worker("buddy", buddy.worker(store, shutdown), worker_health)))
+        tasks.append(asyncio.create_task(_supervise_worker("activity", supervise("activity", lambda database, stop: activity_worker(database, market, stop), shutdown), worker_health)))
         if not fixture_mode():
             research.wake = asyncio.Event()
-            tasks.append(asyncio.create_task(research.worker(store, shutdown)))
-            tasks.append(asyncio.create_task(research.reopen_worker(store, shutdown)))
-            tasks.append(asyncio.create_task(ipo_worker(store, market, shutdown)))
-            tasks.append(asyncio.create_task(supervise("nse_mcp_keepalive", nse_mcp_keepalive, shutdown)))
+            tasks.append(asyncio.create_task(_supervise_worker("research", research.worker(store, shutdown), worker_health)))
+            tasks.append(asyncio.create_task(_supervise_worker("research_reopen", research.reopen_worker(store, shutdown), worker_health)))
+            tasks.append(asyncio.create_task(_supervise_worker("ipo_worker", ipo_worker(store, market, shutdown), worker_health)))
+            tasks.append(asyncio.create_task(_supervise_worker("nse_mcp_keepalive", supervise("nse_mcp_keepalive", nse_mcp_keepalive, shutdown), worker_health)))
         if shortlist_worker_allowed():
-            tasks.append(asyncio.create_task(supervise("shortlist", shortlist.worker, shutdown)))
+            tasks.append(asyncio.create_task(_supervise_worker("shortlist", supervise("shortlist", shortlist.worker, shutdown), worker_health)))
         if hop_timer is not None:
-            tasks.append(asyncio.create_task(EventLoopLagMonitor(hop_timer).run(shutdown)))
+            tasks.append(asyncio.create_task(_supervise_worker("event_loop_lag", EventLoopLagMonitor(hop_timer).run(shutdown), worker_health)))
         try:
             yield
         finally:
@@ -409,6 +441,7 @@ class LocalGuard:
 app = FastAPI(title="NEXUS PRO", version="2.2.0", description="Paper-trading only", lifespan=lifespan,
               docs_url="/docs" if DEV_DOCS else None, redoc_url="/redoc" if DEV_DOCS else None,
               openapi_url="/openapi.json" if DEV_DOCS else None)
+app.state.worker_health = {}
 app.add_middleware(LocalGuard)
 app.add_middleware(PerfTiming)
 buddy = Buddy(market, research)

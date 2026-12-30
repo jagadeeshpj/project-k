@@ -218,6 +218,45 @@ def validate_candidate(market, store, row, evidence, tick, *, execution=None):
     return None
 
 
+def recover_discovery_checkpoint(conn, day: str) -> dict:
+    """Repair corrupt/interrupted discovery checkpoint batch JSON and invalid/negative ordinal."""
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    row = conn.execute(
+        "SELECT ordinal, batch FROM discovery_checkpoints WHERE day=?",
+        (day,),
+    ).fetchone()
+    if row is None:
+        return {"day": day, "repaired": False, "actions": []}
+    ordinal, batch = row[0], row[1]
+    actions: list[str] = []
+    new_batch = batch
+    try:
+        parsed = json.loads(batch) if isinstance(batch, str) else None
+    except (ValueError, TypeError):
+        parsed = None
+    if not isinstance(parsed, list):
+        new_batch = "[]"
+        actions.append("reset_corrupt_batch")
+    new_ordinal = ordinal
+    if isinstance(ordinal, bool) or not isinstance(ordinal, int):
+        try:
+            numeric = float(ordinal)
+            new_ordinal = max(0, int(numeric)) if isfinite(numeric) else 0
+        except (ValueError, TypeError, OverflowError):
+            new_ordinal = 0
+        actions.append("clamped_ordinal")
+    elif ordinal < 0:
+        new_ordinal = 0
+        actions.append("clamped_ordinal")
+    if actions:
+        conn.execute(
+            "UPDATE discovery_checkpoints SET batch=?, ordinal=? WHERE day=?",
+            (new_batch, new_ordinal, day),
+        )
+    return {"day": day, "repaired": bool(actions), "actions": actions}
+
+
 def scan_view(conn, session_id):
     state = conn.execute("SELECT * FROM session_scan_state WHERE session_id=?", (session_id,)).fetchone()
     if not state:
@@ -314,6 +353,7 @@ class MarketDiscovery:
             planned = next_batch(conn, eligible_now, day, settings.scan_batch_size * parallel)
             if not planned:
                 return
+            conn.execute("BEGIN IMMEDIATE")
             conn.execute("""INSERT INTO discovery_checkpoints VALUES(?,0,?,NULL,NULL,?,?,?,0)
                 ON CONFLICT(day) DO UPDATE SET batch=excluded.batch""",
                 (day, json.dumps(planned[:24]), int(started), len(selected), policy.model_dump_json()))
@@ -352,6 +392,7 @@ class MarketDiscovery:
                     job.cancel()
             await asyncio.gather(*pending, return_exceptions=True)
             with store.connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
                 conn.execute("""UPDATE discovery_checkpoints SET batch='[]',observed_seconds=observed_seconds+?
                                 WHERE day=?""", (max(time() - started, settings.scan_interval_seconds), day))
 
