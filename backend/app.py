@@ -515,6 +515,8 @@ from backend.strategy_book import strategy_router
 app.include_router(strategy_router(lambda: store, localhost_settings))
 from backend.learning.routes import learning_router
 app.include_router(learning_router(lambda: store, localhost_settings, sessions=sessions, rate_buckets=engine.rate_buckets))
+from backend.monitoring_routes import monitoring_router
+app.include_router(monitoring_router(lambda: store, localhost_settings, app_state=app.state))
 
 
 @app.exception_handler(MarketError)
