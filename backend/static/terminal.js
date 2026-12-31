@@ -1439,8 +1439,14 @@ async function refreshProviders(fill) {
     ["Last error", provider.health.last_error || "—"], ["Daily tokens", provider.usage.daily_tokens],
     ["Monthly tokens", provider.usage.monthly_tokens], ["Estimated monthly USD", provider.usage.estimated_monthly_usd]]);
   const extraBox = $("provider-extra-keys");
+  const provName = $("provider-name").value;
+  if ($("provider-models") && !$("provider-models").children.length && Array.isArray(state.router?.settings?.profiles)) {
+    const known = [...new Set(state.router.settings.profiles.filter((p) => p.provider === provName).map((p) => p.model))];
+    if (known.length) {
+      $("provider-models").replaceChildren(...known.map((m) => { const o = node("option"); o.value = m; return o; }));
+    }
+  }
   if (extraBox) {
-    const provName = $("provider-name").value;
     if (!extraKeys.length) {
       extraBox.replaceChildren(empty("No additional pool keys saved for " + providerNames[provName] + "."));
     } else {
@@ -1452,6 +1458,21 @@ async function refreshProviders(fill) {
         const actions = node("span");
         actions.style.display = "inline-flex";
         actions.style.gap = "6px";
+        const modelBtn = node("button", "Set model");
+        modelBtn.type = "button";
+        modelBtn.addEventListener("click", async () => {
+          const entered = window.prompt(
+            `Model ID for ${entry.label} (leave blank for any ${providerNames[provName]} model):`,
+            entry.model || "",
+          );
+          if (entered === null) return;
+          try {
+            const cleanModel = entered.trim();
+            await api(`providers/${provName}/keys/${entry.slot}`, "PATCH", { model: cleanModel });
+            text("provider-extra-message", `Updated ${entry.label} model to ${cleanModel || "Any model"}.`);
+            await refreshProviders(false);
+          } catch (error) { text("provider-extra-message", error.message); }
+        });
         const toggle = node("button", isPaid ? "Switch to Free" : "Switch to Paid (₹950/mo)");
         toggle.type = "button";
         toggle.addEventListener("click", async () => {
@@ -1474,10 +1495,10 @@ async function refreshProviders(fill) {
             await refreshProviders(false);
           } catch (error) { text("provider-extra-message", error.message); }
         });
-        actions.append(toggle, rm);
-        return [entry.label, `Slot #${entry.slot}`, tierLabel, entry.endpoint || "Default endpoint", actions];
+        actions.append(modelBtn, toggle, rm);
+        return [entry.label, `Slot #${entry.slot}`, entry.model || "Any model", tierLabel, entry.endpoint || "Default endpoint", actions];
       });
-      extraBox.replaceChildren(makeTable(["Label", "Slot", "Tier / Role", "Endpoint", "Action"], list));
+      extraBox.replaceChildren(makeTable(["Label", "Slot", "Model", "Tier / Role", "Endpoint", "Action"], list));
     }
   }
 }
@@ -1533,6 +1554,7 @@ $("provider-extra-key-form")?.addEventListener("submit", async (event) => {
     label: $("provider-extra-label").value.trim(),
     token: $("provider-extra-token").value,
     endpoint: name === "compatible" ? $("provider-extra-endpoint").value.trim() : "",
+    model: $("provider-extra-model")?.value.trim() || "",
     tier,
     role_scope: tier === "paid" ? "main_agent" : "any",
     monthly_cap_inr: tier === "paid" ? (Number.isFinite(capRaw) && capRaw > 0 ? capRaw : 950) : 0,
@@ -1542,9 +1564,11 @@ $("provider-extra-key-form")?.addEventListener("submit", async (event) => {
     resetSecret("provider-extra-token");
     $("provider-extra-label").value = "";
     if ($("provider-extra-endpoint")) $("provider-extra-endpoint").value = "";
+    if ($("provider-extra-model")) $("provider-extra-model").value = "";
     if ($("provider-extra-tier")) $("provider-extra-tier").value = "free";
     if ($("provider-extra-cap-wrap")) $("provider-extra-cap-wrap").hidden = true;
-    text("provider-extra-message", `Added ${res.label} (${res.key_count} total keys for ${providerNames[name]}).`);
+    const mNote = res.model ? ` · model: ${res.model}` : "";
+    text("provider-extra-message", `Added ${res.label}${mNote} (${res.key_count} total keys for ${providerNames[name]}).`);
     await refreshProviders(false);
   } catch (error) { text("provider-extra-message", error.message); }
 });

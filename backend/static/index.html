@@ -907,6 +907,7 @@
         <form id="provider-extra-key-form" class="backtest-form" autocomplete="off">
           <label>Key label<input id="provider-extra-label" type="text" maxlength="48" placeholder="e.g. Gemini Key 2"></label>
           <label>Billing tier<select id="provider-extra-tier"><option value="free">Free tier (specialists pool)</option><option value="paid">Paid (Main Agent only)</option></select></label>
+          <label>Model (optional)<input id="provider-extra-model" type="text" maxlength="160" list="provider-models" autocomplete="off" spellcheck="false" placeholder="All models (or pick model ID)"></label>
           <label id="provider-extra-cap-wrap" hidden>Monthly cap (₹)<input id="provider-extra-cap" type="number" min="1" max="100000" step="1" value="950"></label>
           <label id="provider-extra-endpoint-wrap" class="backtest-file" hidden>Custom HTTPS endpoint<input id="provider-extra-endpoint" type="text" spellcheck="false" placeholder="https://api.example.com/v1"></label>
           <label class="backtest-file">Additional API key<input id="provider-extra-token" type="password" autocomplete="off" spellcheck="false" placeholder="Paste extra API key"></label>

@@ -6,6 +6,7 @@ from email.utils import parsedate_to_datetime
 from decimal import Decimal, ROUND_UP
 import json
 import math
+import re
 from collections import defaultdict
 from threading import Lock
 from time import perf_counter
@@ -317,8 +318,23 @@ def _normalize_monthly_cap_inr(raw, tier: str) -> float:
     return round(val, 2)
 
 
+_KEY_MODEL_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9:._/\-@]{0,159}$")
+_KEY_MODEL_SECRET_RE = re.compile(r"(AIza[0-9A-Za-z_\-]{10,}|gsk_[0-9A-Za-z_\-]{10,}|sk-[0-9A-Za-z_\-]{10,}|Bearer\s+)", re.IGNORECASE)
+
+
+def _normalize_key_model(raw, provider: str = "") -> str:
+    val = str(raw if raw is not None else "").strip()
+    if not val:
+        return ""
+    if provider == "gemini":
+        val = val.removeprefix("models/")
+    if _KEY_MODEL_SECRET_RE.search(val) or not _KEY_MODEL_RE.match(val):
+        raise ProviderError("Model must be a valid model ID (not a secret or API key)", 422)
+    return val
+
+
 def extra_key_metadata(store, name: str) -> list[dict]:
-    """Return non-secret metadata [{slot, label, endpoint, tier, role_scope, monthly_cap_inr}] for extra DPAPI keys."""
+    """Return non-secret metadata [{slot, label, endpoint, model, tier, role_scope, monthly_cap_inr}] for extra DPAPI keys."""
     if store is None:
         return []
     with store.connect() as conn:
@@ -346,10 +362,15 @@ def extra_key_metadata(store, name: str) -> list[dict]:
                 cap = round(min(100000.0, max(0.0, raw_cap)), 2) if math.isfinite(raw_cap) else (DEFAULT_PAID_MONTHLY_CAP_INR if tier == "paid" else 0.0)
             except (TypeError, ValueError):
                 cap = DEFAULT_PAID_MONTHLY_CAP_INR if tier == "paid" else 0.0
+            try:
+                raw_model = _normalize_key_model(item.get("model"), name)
+            except ProviderError:
+                raw_model = ""
             out.append({
                 "slot": slot,
                 "label": str(item.get("label") or f"Key {slot + 1}")[:48],
                 "endpoint": str(item.get("endpoint") or "")[:250],
+                "model": raw_model,
                 "tier": tier,
                 "role_scope": role_scope,
                 "monthly_cap_inr": cap,
@@ -363,10 +384,12 @@ def save_extra_key_metadata(store, name: str, items: list[dict]) -> None:
         tier = _normalize_key_tier(i.get("tier"), "free")
         role_scope = _normalize_role_scope(i.get("role_scope"), tier)
         cap = _normalize_monthly_cap_inr(i.get("monthly_cap_inr"), tier)
+        clean_model = _normalize_key_model(i.get("model"), name)
         clean.append({
             "slot": int(i["slot"]),
             "label": str(i.get("label") or f"Key {i['slot'] + 1}")[:48],
             "endpoint": str(i.get("endpoint") or "")[:250],
+            "model": clean_model,
             "tier": tier,
             "role_scope": role_scope,
             "monthly_cap_inr": cap,
@@ -397,8 +420,8 @@ class Providers:
         base = WindowsTokenStore().path.parent
         return WindowsTokenStore(base / f"ai-{name}-k{int(slot)}.dpapi")
 
-    def key_entries(self, store, name: str, *, tier: str | None = None, role: str | None = None) -> list[dict]:
-        """Return saved key entries (primary + extra slots) filtered by tier/role. Tokens stay strictly in memory."""
+    def key_entries(self, store, name: str, *, tier: str | None = None, role: str | None = None, model: str | None = None) -> list[dict]:
+        """Return saved key entries (primary + extra slots) filtered by tier/role/model. Tokens stay strictly in memory."""
         entries = []
         primary_store = self.secret(name)
         if primary_store.path.is_file() and callable(getattr(primary_store, "load", None)):
@@ -406,7 +429,7 @@ class Providers:
                 tok = primary_store.load()
                 if tok:
                     entries.append({
-                        "id": "primary", "label": "Primary", "slot": None, "endpoint": "",
+                        "id": "primary", "label": "Primary", "slot": None, "endpoint": "", "model": "",
                         "tier": "free", "role_scope": "any", "monthly_cap_inr": 0.0, "token": tok,
                     })
             except (OSError, ValueError):
@@ -421,6 +444,7 @@ class Providers:
                 if tok:
                     entries.append({
                         "id": f"k{slot}", "label": meta["label"], "slot": slot, "endpoint": meta["endpoint"],
+                        "model": meta.get("model", ""),
                         "tier": meta["tier"], "role_scope": meta["role_scope"], "monthly_cap_inr": meta["monthly_cap_inr"],
                         "token": tok,
                     })
@@ -431,6 +455,11 @@ class Providers:
             entries = [e for e in entries if e["tier"] == want_tier]
         if role is not None and role.strip().lower() not in MAIN_AGENT_ROLES:
             entries = [e for e in entries if e["role_scope"] != "main_agent"]
+        if model:
+            want_model = _normalize_key_model(model, name)
+            if want_model:
+                entries = [e for e in entries if e.get("model", "") in ("", want_model)]
+                entries.sort(key=lambda e: 0 if e.get("model", "") == want_model else 1)
         return entries
 
     def key_count(self, store, name: str, *, tier: str | None = None) -> int:
@@ -451,6 +480,7 @@ class Providers:
         *,
         label: str = "",
         endpoint: str = "",
+        model: str = "",
         tier: str = "free",
         role_scope: str | None = None,
         monthly_cap_inr: float | None = None,
@@ -461,6 +491,7 @@ class Providers:
         clean_tier = _normalize_key_tier(tier, "free")
         clean_scope = _normalize_role_scope(role_scope, clean_tier)
         clean_cap = _normalize_monthly_cap_inr(monthly_cap_inr, clean_tier)
+        clean_model = _normalize_key_model(model, name)
         ep = (endpoint or "").strip()
         if ep:
             if name != "compatible":
@@ -473,11 +504,11 @@ class Providers:
             raise ProviderError(f"Maximum of {MAX_EXTRA_KEYS} additional keys reached for {name}", 422)
         slot = free_slots[0]
         clean_label = (label or "").strip()[:48] or f"Key {slot + 1}"
-        if token in clean_label or (ep and token in ep):
+        if token in clean_label or (ep and token in ep) or (clean_model and token in clean_model):
             raise ProviderError("Enter the credential only in the API key field", 422)
         self.extra_secret(name, slot).save(token)
         meta.append({
-            "slot": slot, "label": clean_label, "endpoint": ep,
+            "slot": slot, "label": clean_label, "endpoint": ep, "model": clean_model,
             "tier": clean_tier, "role_scope": clean_scope, "monthly_cap_inr": clean_cap,
         })
         save_extra_key_metadata(store, name, meta)
@@ -486,7 +517,7 @@ class Providers:
                 self._key_blocked_until.pop(k, None)
         self.health.pop(name, None)
         return {
-            "slot": slot, "label": clean_label, "endpoint": ep,
+            "slot": slot, "label": clean_label, "endpoint": ep, "model": clean_model,
             "tier": clean_tier, "role_scope": clean_scope, "monthly_cap_inr": clean_cap,
             "key_count": self.key_count(store, name),
             "free_key_count": self.key_count(store, name, tier="free"),
@@ -500,6 +531,7 @@ class Providers:
         slot: int,
         *,
         label: str | None = None,
+        model: str | None = None,
         tier: str | None = None,
         role_scope: str | None = None,
         monthly_cap_inr: float | None = None,
@@ -527,7 +559,8 @@ class Providers:
         else:
             new_cap = target["monthly_cap_inr"]
         new_label = (label or "").strip()[:48] or target["label"] if label is not None else target["label"]
-        target.update({"label": new_label, "tier": new_tier, "role_scope": new_scope, "monthly_cap_inr": new_cap})
+        new_model = _normalize_key_model(model, name) if model is not None else target.get("model", "")
+        target.update({"label": new_label, "model": new_model, "tier": new_tier, "role_scope": new_scope, "monthly_cap_inr": new_cap})
         save_extra_key_metadata(store, name, meta)
         self._key_blocked_until.pop((name, f"k{slot}"), None)
         return {
@@ -643,7 +676,8 @@ class Providers:
                 raise PermissionError("FREE_ONLY enforced: paid provider requests are blocked")
         use_pool = store is not None and name != "ollama" and (want_tier == "paid" or bool(extra_key_metadata(store, name)))
         if use_pool:
-            entries = self.key_entries(store, name, tier=want_tier, role=role)
+            req_model = body.get("model") if isinstance(body, dict) else None
+            entries = self.key_entries(store, name, tier=want_tier, role=role, model=req_model)
             if not entries:
                 if want_tier == "free":
                     raise ProviderError("No free-tier API key is saved for this provider", 401)
@@ -1012,7 +1046,8 @@ class Providers:
                 body["max_completion_tokens"] = body.pop("max_tokens")
             if json_mode:
                 groq_structured = name == "groq" and model in {"openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b"}
-                gemini_structured = name == "gemini" and model.startswith("gemini-3.")
+                gemini_structured = name == "gemini" and model.startswith(("gemini-3.", "gemini-3-", "gemini-4-"))
+                gemini_gemma = name == "gemini" and model.startswith("gemma-")
                 if output_schema and (groq_structured or gemini_structured or name == "compatible" and local_inference(name, config)):
                     body["response_format"] = {"type": "json_schema", "json_schema": {
                         "name": "nexus_response", "strict": True, "schema": output_schema}}
@@ -1022,20 +1057,24 @@ class Providers:
                     elif gemini_structured:
                         if "-lite" not in model:
                             body["reasoning_effort"] = "low"
-                        body["max_tokens"] = max(int(max_tokens), 560)
+                            body["max_tokens"] = max(int(max_tokens), 1200)
+                        else:
+                            body["max_tokens"] = max(int(max_tokens), 560)
                 else:
                     body["response_format"] = {"type": "json_object"}
                     if name == "groq" and model == "qwen/qwen3.8-27b":
                         body["max_tokens"] = max(int(max_tokens), 560)
-                    elif name == "gemini" and model.startswith("gemini-3.") and "-lite" not in model:
+                    elif gemini_structured and "-lite" not in model:
                         body["reasoning_effort"] = "low"
-                        body["max_tokens"] = max(int(max_tokens), 560)
-                    elif name == "gemini" and model.startswith("gemini-3.") and "-lite" in model:
+                        body["max_tokens"] = max(int(max_tokens), 1200)
+                    elif gemini_structured and "-lite" in model:
                         body["max_tokens"] = max(int(max_tokens), 520)
+                    elif gemini_gemma:
+                        body["max_tokens"] = max(int(max_tokens), 700)
                     elif name == "openrouter":
                         body["max_tokens"] = max(int(max_tokens), 560)
             else:
-                if name == "gemini" and model.startswith("gemini-3.") and "-lite" not in model:
+                if name == "gemini" and model.startswith(("gemini-3.", "gemini-3-", "gemini-4-")) and "-lite" not in model:
                     body["reasoning_effort"] = "low"
                 elif name == "groq" and model in {"openai/gpt-oss-20b", "openai/gpt-oss-120b"}:
                     body["reasoning_effort"] = "low"
@@ -1058,8 +1097,25 @@ class Providers:
                 and isinstance(body.get("response_format"), dict)
                 and body["response_format"].get("type") == "json_schema"
             )
+            used_gemma_json = (
+                name == "gemini"
+                and model.startswith("gemma-")
+                and isinstance(body.get("response_format"), dict)
+                and body["response_format"].get("type") == "json_object"
+                and error.status == 400
+            )
             if used_strict_schema and error.kind == "invalid_schema":
                 fallback_body = {**body, "response_format": {"type": "json_object"}}
+                try:
+                    data = await self.request(name, config, path, fallback_body, store=store, key_tier="free", role=agent, **options)
+                except (ProviderError, asyncio.CancelledError):
+                    self.release_usage(store, usage_id)
+                    self.finish_request(store, request_id, "FAILED_OR_INTERRUPTED", before, research=research)
+                    if request_id and not research and work:
+                        self.refund_candidate_slot(store, session_id, work)
+                    raise
+            elif used_gemma_json:
+                fallback_body = {k: v for k, v in body.items() if k != "response_format"}
                 try:
                     data = await self.request(name, config, path, fallback_body, store=store, key_tier="free", role=agent, **options)
                 except (ProviderError, asyncio.CancelledError):
