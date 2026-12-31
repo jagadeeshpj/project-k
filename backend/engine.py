@@ -2342,12 +2342,33 @@ class Engine:
     async def schedule(self, store, shutdown):
         self._loop = asyncio.get_running_loop()
         next_run = 0
+        last_scan_mono = 0.0
+        last_pin_mono = 0.0
+        last_claim_plan_mono = 0.0
+        cached_claim_plan = None
+        next_claim_mono = 0.0
+        woke_for_claim = True
         discovery_revision = -1
         batch_ready = getattr(self.discovery, "batch_ready", None)
         while not shutdown.is_set():
             try:
                 self.scheduler_heartbeat = monotonic()
-                config = engine_config(store)
+
+                def _tick_state():
+                    cfg = engine_config(store)
+                    sess = active_session(store)
+                    rec_ok_val = None
+                    estop_val = False
+                    if self.startup_machine is not None and not self.startup_machine.entries_allowed():
+                        from backend.lifecycle import reconcile
+                        estop_val = store.setting("emergency_stop") == "true"
+                        with store.connect() as conn:
+                            rec_ok_val = reconcile(conn)["unresolved"] == 0
+                    estop_active = store.setting("emergency_stop") == "true" if sess and sess["state"] == "ACTIVE" else False
+                    ev_paused = self.evidence_paused(store) if sess and sess["state"] == "ACTIVE" else False
+                    return cfg, sess, rec_ok_val, estop_val, estop_active, ev_paused
+
+                config, session, rec_ok_val, estop_val, estop_active, ev_paused = await run_in_threadpool(_tick_state)
                 if self.priority_queue is not None:
                     live_sched = self.priority_queue.reload_settings()
                     if live_sched.max_concurrent_reviews != self.max_concurrent_reviews:
@@ -2355,18 +2376,13 @@ class Engine:
                         self._review_sem = asyncio.Semaphore(self.max_concurrent_reviews)
                 if config.rate_limit_buckets_enabled and self.rate_buckets is not None and self.router is not None:
                     self.router.rate_buckets = self.rate_buckets
-                session = active_session(store)
                 # Advance startup checks independently of session ACTIVE/PAUSED so reconciliation, feed health,
                 # and the 180s cool-off complete while PAUSED. Entries remain strictly blocked until BOTH
                 # startup_machine.state == "READY" AND session["state"] == "ACTIVE" (never auto-resumes).
-                if self.startup_machine is not None and not self.startup_machine.entries_allowed():
+                if self.startup_machine is not None and not self.startup_machine.entries_allowed() and rec_ok_val is not None:
                     try:
                         feeds_ok = getattr(self.market, "connection", None) == "CONNECTED"
-                        estop = store.setting("emergency_stop") == "true"
-                        from backend.lifecycle import reconcile
-                        with store.connect() as conn:
-                            rec_ok = reconcile(conn)["unresolved"] == 0
-                        self.startup_machine.advance(reconcile_ok=rec_ok, feeds_ok=feeds_ok, emergency_stop=estop)
+                        self.startup_machine.advance(reconcile_ok=rec_ok_val, feeds_ok=feeds_ok, emergency_stop=estop_val)
                     except Exception:
                         logging.getLogger(__name__).exception("StartupStateMachine advance check failed")
                 allowed = session and session["state"] == "ACTIVE" and time() < entry_cutoff(session) and not config.scan_paused
@@ -2374,17 +2390,20 @@ class Engine:
                     allowed = False  # DRAINING/DRAINED: no new reviews/entries; protection keeps running
                 if allowed and self.startup_machine is not None and not self.startup_machine.entries_allowed():
                     allowed = False  # STARTING/RECONCILING/FEED_WAIT/BLOCKED: entries stay blocked until READY
-                if allowed and store.setting("emergency_stop") == "true":
+                if allowed and estop_active:
                     allowed = False  # Emergency Stop: no new autonomous entries (protective exits run elsewhere)
-                if allowed and self.evidence_paused(store):
+                if allowed and ev_paused:
                     allowed = False  # MR-32: evidence layer failing; fail closed until a fetch succeeds or manual resume
                 # Always keep held positions pinned in Upstox WS priority tier 1 even when entries are paused/cap-reached
-                if hasattr(self.market, "prioritize"):
+                if hasattr(self.market, "prioritize") and (monotonic() - last_pin_mono) >= 10.0:
+                    last_pin_mono = monotonic()
                     try:
-                        with store.connect() as conn:
-                            held_pin = [r[0] for r in conn.execute(
-                                "SELECT symbol FROM positions WHERE quantity > 0 UNION SELECT symbol FROM managed_positions"
-                            )]
+                        def _load_held_pin():
+                            with store.connect() as conn:
+                                return [r[0] for r in conn.execute(
+                                    "SELECT symbol FROM positions WHERE quantity > 0 UNION SELECT symbol FROM managed_positions"
+                                )]
+                        held_pin = await run_in_threadpool(_load_held_pin)
                         if held_pin:
                             self.market.prioritize(held_pin)
                     except Exception:
@@ -2399,21 +2418,28 @@ class Engine:
                 else:
                     self.review_job = next(iter(self.review_jobs), None)
                 revision = getattr(self.discovery, "revision", 0)
-                if allowed and (monotonic() >= next_run or revision != discovery_revision):
+                min_rev_gap = min(float(config.scan_seconds), 15.0)
+                if allowed and (monotonic() >= next_run or (revision != discovery_revision and (monotonic() - last_scan_mono) >= min_rev_gap)):
                     discovery_revision = revision
-                    next_run = monotonic() + config.scan_seconds
+                    last_scan_mono = monotonic()
+                    next_run = last_scan_mono + config.scan_seconds
                     self.next_scan = time() + config.scan_seconds
-                    store.audit("market_scan_started", {"provider": "Upstox"})
-                    with store.connect() as conn:
-                        visits = conn.execute("""SELECT o.symbol,COALESCE(o.completed,o.discovered) AS seen,o.state,
-                            COALESCE(o.reason,'') AS reason
-                            FROM opportunity_records o JOIN trading_sessions s ON s.id=o.session_id
-                            WHERE s.trading_day=? AND (o.state<>'EXPIRED' OR o.started IS NOT NULL)""", (day_key(),)).fetchall()
-                        calls = conn.execute("SELECT COUNT(*) FROM ai_requests WHERE session_id=?", (session["id"],)).fetchone()[0]
-                        held = held_ai_calls(conn, session["id"], int(time()))
-                        hints = shortlist_hints(conn)
+                    await run_in_threadpool(store.audit, "market_scan_started", {"provider": "Upstox"})
+
+                    def _load_scan_inputs():
                         from backend.funnel_optimization import session_strategies_from_snapshot
-                        strategies, strategy_source = session_strategies_from_snapshot(conn, session)
+                        with store.connect() as conn:
+                            v = conn.execute("""SELECT o.symbol,COALESCE(o.completed,o.discovered) AS seen,o.state,
+                                COALESCE(o.reason,'') AS reason
+                                FROM opportunity_records o JOIN trading_sessions s ON s.id=o.session_id
+                                WHERE s.trading_day=? AND (o.state<>'EXPIRED' OR o.started IS NOT NULL)""", (day_key(),)).fetchall()
+                            c_cnt = conn.execute("SELECT COUNT(*) FROM ai_requests WHERE session_id=?", (session["id"],)).fetchone()[0]
+                            h_cnt = held_ai_calls(conn, session["id"], int(time()))
+                            h_map = shortlist_hints(conn)
+                            strats, s_src = session_strategies_from_snapshot(conn, session)
+                        return v, c_cnt, h_cnt, h_map, strats, s_src
+
+                    visits, calls, held, hints, strategies, strategy_source = await run_in_threadpool(_load_scan_inputs)
                     ai_reviews_used = sum(
                         1 for item in visits
                         if not item["reason"].startswith("Cost-feasibility prescreen")
@@ -2458,88 +2484,91 @@ class Engine:
                     now_ts = time()
                     now_ist_dt = datetime.fromtimestamp(now_ts, IST)
                     opening_win = is_opening_window(now_ist_dt)
-                    conc_plan = provider_concurrency_plan(
-                        store,
-                        getattr(self, "rate_buckets", None),
-                        base_max=self.max_concurrent_reviews,
-                        role_timeout_s=config.timeout,
-                        now=int(now_ts),
-                    )
-                    eff_concurrency = int(conc_plan["max_concurrent_reviews"])
-                    with store.connect() as conn:
-                        risk_state = load_admission_risk_state(conn)
-                    # Route each candidate strictly with genuine strategy qualification, pending/managed duplicate
-                    # protection, available cash after reservations, and shared risk-budget headroom.
-                    routed_fresh = []
-                    if not risk_state.get("allocator_ok", False):
-                        store.audit("admission_allocator_fail_closed", {
-                            "error": risk_state.get("allocator_error"),
-                            "candidates": len(fresh),
-                        })
-                        for row in fresh:
-                            record_drop(row["symbol"], "SHARED_RISK_BUDGET_UNAVAILABLE")
-                    elif not conc_plan["admit_new"]:
-                        for row in fresh:
-                            record_drop(row["symbol"], conc_plan["deferral_reason"] or "NO_ELIGIBLE_FREE_PROVIDERS")
-                    else:
-                        for row in fresh:
-                            hint_hz = hints.get(row["symbol"])
-                            cand_row = {**row, "strategy": hint_hz or "intraday"}
-                            routing = route_candidate_strategies(
-                                cand_row,
-                                strategies,
-                                now_ist=now_ist_dt,
-                                config=config,
-                                live_session=bool(self.discovery and session),
-                                blocked_symbols=risk_state["blocked_symbols"],
-                                available_cash_paise=risk_state["available_cash_paise"],
-                                remaining_risk_paise=risk_state["remaining_risk_paise"],
-                                allocator_ok=bool(risk_state.get("allocator_ok", False)),
-                                max_session_risk_rupees=policy.max_position_risk_rupees,
-                                indicators=row.get("indicators"),
-                                fundamentals=row.get("fundamentals"),
-                            )
-                            if routing["executable"] and routing["selected_horizon"]:
-                                cand_row["strategy"] = routing["selected_horizon"]
-                                cand_row["_strategy_source"] = strategy_source
-                                routed_fresh.append(cand_row)
-                            elif routing["rejection_reason"] == "NOT_AUTHORIZED" and row["symbol"].upper() not in risk_state["blocked_symbols"]:
-                                # Preserve research/monitoring visibility when no strategy is authorized yet;
-                                # autonomous entry commit remains hard-blocked downstream by plan.authorized.
-                                routed_fresh.append(cand_row)
-                            else:
-                                record_drop(row["symbol"], routing["rejection_reason"] or "NO_ELIGIBLE_STRATEGY")
-                    fresh = routed_fresh
-                    if fresh and self.router is not None and hasattr(self.router, "ranked"):
-                        try:
-                            any_eligible_route = any(
-                                self.router.ranked(
-                                    store, role, 1024, session=session,
-                                    local_only=local_evidence_required(config, role),
-                                )
-                                for role in ROLES
-                            )
-                        except Exception:
-                            any_eligible_route = True
-                        if not any_eligible_route:
-                            for row in fresh:
-                                record_drop(row["symbol"], "NO_ELIGIBLE_MODEL")
-                            fresh = []
-                    if opening_win:
-                        fresh, stale_dropped = rank_opening_candidates(
-                            fresh,
-                            strategies=strategies,
-                            hints=hints,
-                            now_ts=now_ts,
-                            now_ist=now_ist_dt,
-                            rotations=rotations,
+                    def _admit_compute():
+                        c_plan = provider_concurrency_plan(
+                            store,
+                            getattr(self, "rate_buckets", None),
+                            base_max=self.max_concurrent_reviews,
+                            role_timeout_s=config.timeout,
+                            now=int(now_ts),
                         )
-                        for sd in stale_dropped:
-                            record_drop(sd["symbol"], sd["reason"])
-                    else:
-                        # Shortlist Stage 5 hint: ordering only. Every filter above, capacity, cost, the 5 reviews and the
-                        # investor gate still apply; this loop only runs inside an ACTIVE session with Emergency Stop off.
-                        fresh.sort(key=lambda row: row["symbol"] not in hints)
+                        with store.connect() as conn:
+                            r_state = load_admission_risk_state(conn)
+                        # Route each candidate strictly with genuine strategy qualification, pending/managed duplicate
+                        # protection, available cash after reservations, and shared risk-budget headroom.
+                        r_fresh = []
+                        if not r_state.get("allocator_ok", False):
+                            store.audit("admission_allocator_fail_closed", {
+                                "error": r_state.get("allocator_error"),
+                                "candidates": len(fresh),
+                            })
+                            for r_item in fresh:
+                                record_drop(r_item["symbol"], "SHARED_RISK_BUDGET_UNAVAILABLE")
+                        elif not c_plan["admit_new"]:
+                            for r_item in fresh:
+                                record_drop(r_item["symbol"], c_plan["deferral_reason"] or "NO_ELIGIBLE_FREE_PROVIDERS")
+                        else:
+                            for r_item in fresh:
+                                hint_hz = hints.get(r_item["symbol"])
+                                cand_row = {**r_item, "strategy": hint_hz or "intraday"}
+                                routing = route_candidate_strategies(
+                                    cand_row,
+                                    strategies,
+                                    now_ist=now_ist_dt,
+                                    config=config,
+                                    live_session=bool(self.discovery and session),
+                                    blocked_symbols=r_state["blocked_symbols"],
+                                    available_cash_paise=r_state["available_cash_paise"],
+                                    remaining_risk_paise=r_state["remaining_risk_paise"],
+                                    allocator_ok=bool(r_state.get("allocator_ok", False)),
+                                    max_session_risk_rupees=policy.max_position_risk_rupees,
+                                    indicators=r_item.get("indicators"),
+                                    fundamentals=r_item.get("fundamentals"),
+                                )
+                                if routing["executable"] and routing["selected_horizon"]:
+                                    cand_row["strategy"] = routing["selected_horizon"]
+                                    cand_row["_strategy_source"] = strategy_source
+                                    r_fresh.append(cand_row)
+                                elif routing["rejection_reason"] == "NOT_AUTHORIZED" and r_item["symbol"].upper() not in r_state["blocked_symbols"]:
+                                    # Preserve research/monitoring visibility when no strategy is authorized yet;
+                                    # autonomous entry commit remains hard-blocked downstream by plan.authorized.
+                                    r_fresh.append(cand_row)
+                                else:
+                                    record_drop(r_item["symbol"], routing["rejection_reason"] or "NO_ELIGIBLE_STRATEGY")
+                        if r_fresh and self.router is not None and hasattr(self.router, "ranked"):
+                            try:
+                                any_eligible_route = any(
+                                    self.router.ranked(
+                                        store, role, 1024, session=session,
+                                        local_only=local_evidence_required(config, role),
+                                    )
+                                    for role in ROLES
+                                )
+                            except Exception:
+                                any_eligible_route = True
+                            if not any_eligible_route:
+                                for r_item in r_fresh:
+                                    record_drop(r_item["symbol"], "NO_ELIGIBLE_MODEL")
+                                r_fresh = []
+                        if opening_win:
+                            r_fresh, stale_dropped = rank_opening_candidates(
+                                r_fresh,
+                                strategies=strategies,
+                                hints=hints,
+                                now_ts=now_ts,
+                                now_ist=now_ist_dt,
+                                rotations=rotations,
+                            )
+                            for sd in stale_dropped:
+                                record_drop(sd["symbol"], sd["reason"])
+                        else:
+                            # Shortlist Stage 5 hint: ordering only. Every filter above, capacity, cost, the 5 reviews and the
+                            # investor gate still apply; this loop only runs inside an ACTIVE session with Emergency Stop off.
+                            r_fresh.sort(key=lambda r_item: r_item["symbol"] not in hints)
+                        return c_plan, r_state, r_fresh
+
+                    conc_plan, risk_state, fresh = await run_in_threadpool(_admit_compute)
+                    eff_concurrency = int(conc_plan["max_concurrent_reviews"])
                     pacing_decision = None
                     if (
                         config.budget_pacing_enabled
@@ -2795,33 +2824,48 @@ class Engine:
                                      and row["momentum_score"] >= config.minimum_score][:6]
                         if prospects:
                             self.news_warmup = asyncio.create_task(run_in_threadpool(self.prefetch_news, store, prospects))
+                    if self.admission["last_enqueued"] > 0:
+                        next_claim_mono = 0.0
+                        woke_for_claim = True
                     self.last_scan = utcnow()
-                    checkpoint(store, "scanner", "ACTIVE", {"eligible": len(fresh), "session": session["id"]})
+                    await run_in_threadpool(checkpoint, store, "scanner", "ACTIVE", {"eligible": len(fresh), "session": session["id"]})
                     self.error = None
                 if allowed and not self.error and entry_cutoff(session) > time():
-                    from backend.funnel_optimization import provider_concurrency_plan
-                    claim_plan = provider_concurrency_plan(
-                        store,
-                        getattr(self, "rate_buckets", None),
-                        base_max=self.max_concurrent_reviews,
-                        role_timeout_s=config.timeout,
-                    )
-                    eff_conc = int(claim_plan["max_concurrent_reviews"]) if claim_plan["admit_new"] else 0
-                    while len(self.review_jobs) < eff_conc:
-                        task = claim(store, session["id"], ai_slots=REVIEW_REQUEST_SLOTS, required_agents=tuple(ROLES))
-                        if not task:
-                            break
-                        job = asyncio.create_task(self.run_claimed(store, config, task, session["id"]))
-                        self.review_jobs.add(job)
-                        job.add_done_callback(lambda j: (self.review_jobs.discard(j), self.wake_scheduler()))
-                    self.review_job = next(iter(self.review_jobs), None)
+                    if len(self.review_jobs) < self.max_concurrent_reviews and (monotonic() >= next_claim_mono or woke_for_claim):
+                        woke_for_claim = False
+                        if cached_claim_plan is None or (monotonic() - last_claim_plan_mono) >= 5.0:
+                            from backend.funnel_optimization import provider_concurrency_plan
+                            cached_claim_plan = await run_in_threadpool(
+                                provider_concurrency_plan,
+                                store,
+                                getattr(self, "rate_buckets", None),
+                                base_max=self.max_concurrent_reviews,
+                                role_timeout_s=config.timeout,
+                            )
+                            last_claim_plan_mono = monotonic()
+                        eff_conc = int(cached_claim_plan["max_concurrent_reviews"]) if cached_claim_plan["admit_new"] else 0
+                        claimed_any = False
+                        while len(self.review_jobs) < eff_conc:
+                            task = await run_in_threadpool(claim, store, session["id"], ai_slots=REVIEW_REQUEST_SLOTS, required_agents=tuple(ROLES))
+                            if not task:
+                                break
+                            claimed_any = True
+                            job = asyncio.create_task(self.run_claimed(store, config, task, session["id"]))
+                            self.review_jobs.add(job)
+                            job.add_done_callback(lambda j: (self.review_jobs.discard(j), self.wake_scheduler()))
+                        if not claimed_any and len(self.review_jobs) < eff_conc:
+                            next_claim_mono = monotonic() + 1.0
+                        self.review_job = next(iter(self.review_jobs), None)
                 elif not allowed:
                     next_run = 0
+                    last_scan_mono = 0.0
+                    cached_claim_plan = None
+                    next_claim_mono = 0.0
                     self.next_scan = None
                     self.admission = None
             except Exception as error:
                 self.error = type(error).__name__
-                store.audit("engine_error", {"type": self.error})
+                await run_in_threadpool(store.audit, "engine_error", {"type": self.error})
             # Wake on a discovery batch, finished review job, or shutdown.
             waits = [asyncio.ensure_future(shutdown.wait()), asyncio.ensure_future(self.scheduler_wake.wait())]
             if batch_ready:
@@ -2833,6 +2877,8 @@ class Engine:
                     waiter.cancel()
             if self.scheduler_wake.is_set():
                 self.scheduler_wake.clear()
+                next_claim_mono = 0.0
+                woke_for_claim = True
             if batch_ready and batch_ready.is_set():
                 batch_ready.clear()
 
