@@ -576,3 +576,66 @@ def test_dedupe_buckets_price_noise_and_session_budget_update_preserves_safety(t
 
     assert _bucket(100.00) == _bucket(100.10)
     assert _bucket(100.00) != _bucket(102.00)
+
+
+def test_groq_429_sets_provider_breather_and_repeat_retry_after_uses_backoff(tmp_path: Path):
+    from backend.ai_providers import ProviderError
+    from backend.ai_router import (
+        DEFAULT_MODEL_PACING,
+        DEFAULT_MODEL_RPM_CAPS,
+        DEFAULT_PROVIDER_PACING,
+        _cooldown_seconds,
+    )
+
+    assert DEFAULT_PROVIDER_PACING["groq"] >= 3.0
+    assert DEFAULT_MODEL_PACING[("groq", "openai/gpt-oss-120b")] >= 4.0
+    assert DEFAULT_MODEL_PACING[("groq", "openai/gpt-oss-20b")] >= 4.0
+    assert DEFAULT_MODEL_RPM_CAPS[("groq", "openai/gpt-oss-120b")] == 8
+    assert DEFAULT_MODEL_RPM_CAPS[("groq", "openai/gpt-oss-20b")] == 8
+    assert DEFAULT_MODEL_RPM_CAPS[("groq", "qwen/qwen3.8-27b")] == 12
+
+    # First retry_after is respected; repeat failures escalate with exponential backoff.
+    assert _cooldown_seconds("rate_limit", 429, 1, retry_after=5, provider="groq", model="openai/gpt-oss-120b") == 5
+    assert _cooldown_seconds("rate_limit", 429, 3, retry_after=5, provider="groq", model="openai/gpt-oss-120b") >= 60
+
+    store = Store(str(tmp_path / "groq_breather.db"))
+    store.init()
+    for prov in ("groq", "gemini"):
+        store.set_setting(
+            f"ai_provider:{prov}",
+            ProviderConfig(enabled=True, free_tier_confirmed=True, daily_tokens=200000, daily_requests=500).model_dump_json(),
+        )
+    p120 = ModelProfile(provider="groq", model="openai/gpt-oss-120b", tier="free", complex=True, json_mode=True, daily_requests=95)
+    p20 = ModelProfile(provider="groq", model="openai/gpt-oss-20b", tier="free", complex=True, json_mode=True, daily_requests=95)
+    gem = ModelProfile(provider="gemini", model="gemini-3.5-flash", tier="free", complex=True, json_mode=True, daily_requests=1000)
+    store.set_setting(
+        "ai_router",
+        RouterSettings(
+            mode="free",
+            automatic=True,
+            paid_authorized=False,
+            priority=["groq", "gemini", "openrouter", "ollama", "compatible", "openai", "anthropic"],
+            profiles=[p120, p20, gem],
+        ).model_dump_json(),
+    )
+    providers = Providers(httpx2.MockTransport(lambda _: pytest.fail("Unexpected HTTP call")))
+    router = AIRouter(providers, pacing_seconds={"groq": 0.0, "gemini": 0.0})
+
+    class _Route:
+        profile = p120
+        config = ProviderConfig(enabled=True, free_tier_confirmed=True, daily_tokens=200000, daily_requests=500)
+
+    rid = router.begin(store, _Route(), "Quantitative", "w-breather")
+    router.finish(store, rid, p120, "FAILED", 1200, ProviderError("Provider rate limit reached", 429, retry_after=5, kind="rate_limit"))
+
+    with store.connect() as conn:
+        rows = {(r[0], r[1]): r[2] for r in conn.execute("SELECT provider, model, blocked_until FROM ai_router_circuits").fetchall()}
+    now = int(time())
+    assert ("groq", "openai/gpt-oss-120b") in rows and rows[("groq", "openai/gpt-oss-120b")] > now
+    assert ("groq", "") in rows and rows[("groq", "")] >= now + 15
+
+    # During breather, groq/openai/gpt-oss-20b MUST be skipped and routing shifts directly to free gemini.
+    rejections = []
+    routes = router.ranked(store, "Quantitative", 256, rejections=rejections)
+    assert [(r.profile.provider, r.profile.model) for r in routes] == [("gemini", "gemini-3.5-flash")]
+    assert any(ident == "groq/openai/gpt-oss-20b" and "cooldown" in reason for ident, reason in rejections)
