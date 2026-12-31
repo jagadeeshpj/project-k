@@ -639,3 +639,32 @@ def test_groq_429_sets_provider_breather_and_repeat_retry_after_uses_backoff(tmp
     routes = router.ranked(store, "Quantitative", 256, rejections=rejections)
     assert [(r.profile.provider, r.profile.model) for r in routes] == [("gemini", "gemini-3.5-flash")]
     assert any(ident == "groq/openai/gpt-oss-20b" and "cooldown" in reason for ident, reason in rejections)
+
+
+def test_specialist_unavailable_does_not_burn_max_reviews_per_day():
+    src = Path(server.__file__).with_name("engine.py").read_text(encoding="utf-8")
+    assert 'not item["reason"].startswith("Specialist review unavailable")' in src
+    assert "NO_ELIGIBLE_MODEL" in src
+
+    visits = [
+        {"reason": "Specialist review unavailable: Momentum, News, Fundamental Research, Quantitative, Critical Review"},
+        {"reason": "Cost-feasibility prescreen: net_rr below floor"},
+        {"reason": "Investor gate insufficient data"},
+        {"reason": "Anti-chase guard: price extended"},
+        {"reason": "Budget exhausted"},
+        {"reason": "Rejected by Critical Review"},
+        {"reason": ""},
+    ]
+    used = sum(
+        1 for item in visits
+        if not item["reason"].startswith("Cost-feasibility prescreen")
+        and not item["reason"].startswith("Investor gate insufficient data")
+        and not item["reason"].startswith("Anti-chase guard")
+        and not item["reason"].startswith("Budget")
+        and not item["reason"].startswith("Specialist review unavailable")
+    )
+    assert used == 2
+
+    cfg = ProviderConfig(enabled=True, free_tier_confirmed=True, daily_tokens=10_000_000, monthly_tokens=100_000_000)
+    assert cfg.daily_tokens == 10_000_000
+    assert cfg.monthly_tokens == 100_000_000

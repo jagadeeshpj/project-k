@@ -2420,6 +2420,7 @@ class Engine:
                         and not item["reason"].startswith("Investor gate insufficient data")
                         and not item["reason"].startswith("Anti-chase guard")
                         and not item["reason"].startswith("Budget")
+                        and not item["reason"].startswith("Specialist review unavailable")
                     )
                     recent = {item["symbol"] for item in visits if item["state"] in ("DISCOVERED", "RESEARCHING")
                               or time() - item["seen"] < config.cooldown}
@@ -2509,6 +2510,21 @@ class Engine:
                             else:
                                 record_drop(row["symbol"], routing["rejection_reason"] or "NO_ELIGIBLE_STRATEGY")
                     fresh = routed_fresh
+                    if fresh and self.router is not None and hasattr(self.router, "ranked"):
+                        try:
+                            any_eligible_route = any(
+                                self.router.ranked(
+                                    store, role, 1024, session=session,
+                                    local_only=local_evidence_required(config, role),
+                                )
+                                for role in ROLES
+                            )
+                        except Exception:
+                            any_eligible_route = True
+                        if not any_eligible_route:
+                            for row in fresh:
+                                record_drop(row["symbol"], "NO_ELIGIBLE_MODEL")
+                            fresh = []
                     if opening_win:
                         fresh, stale_dropped = rank_opening_candidates(
                             fresh,
