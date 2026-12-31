@@ -1,0 +1,74 @@
+[
+  {
+    "worker": "backup",
+    "checked_at": 1798518881,
+    "state": "VERIFIED",
+    "detail": "{\"name\": \"nexus-20261229T043436-8020d53d.sqlite\", \"created\": 1798518881, \"sha256\": \"736e4352f5116d51868e6fdf88622908f40957e72cf2b66d21798f20f92ddd4e\", \"bytes\": 435593216, \"label\": \"shutdown\"}"
+  },
+  {
+    "worker": "maintenance",
+    "checked_at": 1798698784,
+    "state": "DEGRADED",
+    "detail": "{\"error\": \"OperationalError\"}"
+  },
+  {
+    "worker": "protection",
+    "checked_at": 1798713901,
+    "state": "CONNECTED",
+    "detail": "{\"positions_without_fresh_quotes\": []}"
+  },
+  {
+    "worker": "recovery",
+    "checked_at": 1798703556,
+    "state": "IDLE",
+    "detail": "{\"interrupted\": null, \"recovery_required\": 0, \"downtime_gap\": null, \"cash_paise\": 4767959, \"reserved_cash_paise\": 0, \"positions\": [{\"symbol\": \"NATIONALUM\", \"quantity\": 8, \"cost_paise\": 231752}], \"unresolved\": 0}"
+  },
+  {
+    "worker": "scanner",
+    "checked_at": 1798710585,
+    "state": "ACTIVE",
+    "detail": "{\"eligible\": 0, \"session\": \"cf1e84c0-165e-4261-b1cb-4756f92b5e54\"}"
+  },
+  {
+    "worker": "session",
+    "checked_at": 1798711202,
+    "state": "ENDED",
+    "detail": "{\"id\": \"cf1e84c0-165e-4261-b1cb-4756f92b5e54\"}"
+  },
+  {
+    "worker": "watchdog:activity",
+    "checked_at": 1798703556,
+    "state": "HEALTHY",
+    "detail": "{\"failures\": 0, \"recovered\": false}"
+  },
+  {
+    "worker": "watchdog:discovery",
+    "checked_at": 1798703556,
+    "state": "HEALTHY",
+    "detail": "{\"failures\": 0, \"recovered\": false}"
+  },
+  {
+    "worker": "watchdog:nse_mcp_keepalive",
+    "checked_at": 1798703556,
+    "state": "HEALTHY",
+    "detail": "{\"failures\": 0, \"recovered\": false}"
+  },
+  {
+    "worker": "watchdog:protection",
+    "checked_at": 1798703556,
+    "state": "HEALTHY",
+    "detail": "{\"failures\": 0, \"recovered\": false}"
+  },
+  {
+    "worker": "watchdog:scanner",
+    "checked_at": 1798703556,
+    "state": "HEALTHY",
+    "detail": "{\"failures\": 0, \"recovered\": false}"
+  },
+  {
+    "worker": "watchdog:shortlist",
+    "checked_at": 1798703556,
+    "state": "HEALTHY",
+    "detail": "{\"failures\": 0, \"recovered\": false}"
+  }
+]
