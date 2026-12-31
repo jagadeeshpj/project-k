@@ -54,7 +54,7 @@ def test_add_list_remove_extra_keys_never_stores_secret_in_sqlite(tmp_path):
     assert added["free_key_count"] == 2
     assert added["paid_key_count"] == 0
     assert extra_key_metadata(store, "gemini") == [{
-        "slot": 1, "label": "Gemini Key 2", "endpoint": "",
+        "slot": 1, "label": "Gemini Key 2", "endpoint": "", "model": "",
         "tier": "free", "role_scope": "any", "monthly_cap_inr": 0.0,
     }]
 
@@ -146,7 +146,7 @@ def test_provider_key_pool_routes_and_no_secret_leak(tmp_path):
     assert gem["free_key_count"] == 1
     assert gem["paid_key_count"] == 0
     assert gem["extra_keys"] == [{
-        "slot": 1, "label": "Backup Gemini", "endpoint": "",
+        "slot": 1, "label": "Backup Gemini", "endpoint": "", "model": "",
         "tier": "free", "role_scope": "any", "monthly_cap_inr": 0.0,
     }]
     assert "AIzaSECRET_ROUTE_KEY_123456" not in r_list.text
