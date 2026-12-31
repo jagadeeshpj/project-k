@@ -10,7 +10,7 @@ import logging
 import os
 from pathlib import Path
 import sqlite3
-from math import ceil, isfinite
+from math import ceil, isfinite, log
 from time import monotonic, time
 from urllib.parse import quote, urlsplit
 from hashlib import sha256
@@ -64,9 +64,13 @@ ROLES = {
                             "Approve when supplied financials are fresh, profitable, and free of material red flags.",
     "Quantitative": "Evaluate return, volatility, relative volume, VWAP distance (vwap_distance_pct), day move from open "
                     "(day_move_from_open_pct), intraday range position (intraday_range_pos_pct), and strategy eligibility. "
-                    "Approve clean near-VWAP setups with positive return and healthy relative volume; "
-                    "do not hold solely because broader market breadth is weak if the stock shows strong independent relative strength. "
-                    "HOLD or REJECT parabolic chasing where a -2% stop would sit above VWAP support, weak volume, below-VWAP breakdown, or excessive risk.",
+                    "VWAP/stop math: a -2.0% stop sits BELOW VWAP support whenever 0% <= vwap_distance_pct <= +1.5% "
+                    "(for example, at +0.4% above VWAP a -2.0% stop lies ~1.6% BELOW VWAP — valid near-VWAP positioning, NOT parabolic chasing). "
+                    "Approve clean near-VWAP setups (0% <= vwap_distance_pct <= +1.5%) with positive return and healthy relative volume; "
+                    "do not hold solely because broader market breadth is weak if the stock shows strong independent relative strength, "
+                    "or because intraday range position is elevated inside the +1.5% VWAP band without decelerating volume. "
+                    "HOLD or REJECT strictly for true parabolic chasing (vwap_distance_pct > +1.5%, day_move_from_open_pct > +7.0%, "
+                    "or intraday_range_pos_pct > 95% with decelerating volume), below-VWAP breakdown (vwap_distance_pct < 0%), weak volume (rvol < 1.0), or excessive risk.",
     "Critical Review": "Independently challenge material risks, red flags, stale data, and contradictions. Never emit a neutral approval; "
                        "APPROVE requires non-empty objections_checked and unresolved_risks=[], else HOLD/REJECT. "
                        "Trace every promoter holding or pledge change to its dated primary evidence provenance (latest_period, prior_period, values, delta_pp, comparable, source_retrieved_at). "
@@ -1576,6 +1580,7 @@ class Engine:
                         blocked_symbols=risk_alt["blocked_symbols"] - {symbol.upper()},
                         available_cash_paise=risk_alt["available_cash_paise"],
                         remaining_risk_paise=risk_alt["remaining_risk_paise"],
+                        allocator_ok=bool(risk_alt.get("allocator_ok", True)),
                         indicators=mkt_ind,
                         fundamentals=fund_alt,
                     )
@@ -1853,9 +1858,10 @@ class Engine:
         if gate:
             payload["investor_gate"] = gate
         paid_meta = None
-        from backend.ai_providers import is_free_only_enforced
+        from backend.ai_providers import is_free_only_enforced, is_main_brain_paid_enabled
         free_only = is_free_only_enforced(store)
-        if (not free_only
+        allow_paid_main = (not free_only) or is_main_brain_paid_enabled(store)
+        if (allow_paid_main
                 and hasattr(self.providers, "main_agent_paid_complete")
                 and self.providers.key_count(store, "gemini", tier="paid") > 0
                 and store.setting("emergency_stop") != "true"
@@ -1884,7 +1890,7 @@ class Engine:
             if paid_res and paid_res[0].strip():
                 payload["main_brain_synthesis"] = paid_res[0].strip()
                 paid_meta = paid_res[1]
-        elif (free_only
+        if (paid_meta is None
                 and self.router is not None
                 and hasattr(self.router, "complete")
                 and store.setting("emergency_stop") != "true"
@@ -2464,7 +2470,14 @@ class Engine:
                     # Route each candidate strictly with genuine strategy qualification, pending/managed duplicate
                     # protection, available cash after reservations, and shared risk-budget headroom.
                     routed_fresh = []
-                    if not conc_plan["admit_new"]:
+                    if not risk_state.get("allocator_ok", False):
+                        store.audit("admission_allocator_fail_closed", {
+                            "error": risk_state.get("allocator_error"),
+                            "candidates": len(fresh),
+                        })
+                        for row in fresh:
+                            record_drop(row["symbol"], "SHARED_RISK_BUDGET_UNAVAILABLE")
+                    elif not conc_plan["admit_new"]:
                         for row in fresh:
                             record_drop(row["symbol"], conc_plan["deferral_reason"] or "NO_ELIGIBLE_FREE_PROVIDERS")
                     else:
@@ -2480,6 +2493,7 @@ class Engine:
                                 blocked_symbols=risk_state["blocked_symbols"],
                                 available_cash_paise=risk_state["available_cash_paise"],
                                 remaining_risk_paise=risk_state["remaining_risk_paise"],
+                                allocator_ok=bool(risk_state.get("allocator_ok", False)),
                                 max_session_risk_rupees=policy.max_position_risk_rupees,
                                 indicators=row.get("indicators"),
                                 fundamentals=row.get("fundamentals"),
@@ -2526,7 +2540,11 @@ class Engine:
                     if config.evidence_dedupe_enabled and self.dedupe_gate is not None:
                         deduped = []
                         for row in fresh:
-                            ev_h = _digest([row["symbol"], row.get("price"), row.get("momentum_score"), row.get("market_regime")])[:16]
+                            raw_price = float(row.get("price") or 0.0)
+                            price_bucket = int(round(log(raw_price) / 0.005)) if raw_price > 0 and isfinite(raw_price) else 0
+                            raw_score = row.get("momentum_score")
+                            score_bucket = int(round(float(raw_score))) if raw_score is not None else None
+                            ev_h = _digest([row["symbol"], price_bucket, score_bucket, row.get("market_regime")])[:16]
                             ok_d, d_reason = self.dedupe_gate.should_review(row["symbol"], ev_h, record=False)
                             if ok_d:
                                 deduped.append({**row, "_dedupe_hash": ev_h})

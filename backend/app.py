@@ -313,8 +313,36 @@ def _optimize_store(db) -> None:
         log.warning("shutdown PRAGMA optimize failed: %s", exc)
 
 
+def _install_benign_win10054_filter(loop: asyncio.AbstractEventLoop | None = None) -> None:
+    """Suppress only benign Windows Proactor WinError 10054 client-close noise; forward everything else."""
+    import sys
+
+    if sys.platform != "win32":
+        return
+    target_loop = loop or asyncio.get_running_loop()
+    prev_handler = target_loop.get_exception_handler()
+
+    def _handler(lp: asyncio.AbstractEventLoop, context: dict) -> None:
+        exc = context.get("exception")
+        msg = str(context.get("message") or "")
+        if (
+            isinstance(exc, ConnectionResetError)
+            and getattr(exc, "winerror", None) == 10054
+            and "_call_connection_lost" in msg
+        ):
+            logging.getLogger(__name__).debug("Ignoring benign Windows WebSocket/pipe disconnect (WinError 10054): %s", exc)
+            return
+        if prev_handler is not None:
+            prev_handler(lp, context)
+        else:
+            lp.default_exception_handler(context)
+
+    target_loop.set_exception_handler(_handler)
+
+
 @asynccontextmanager
 async def lifespan(_app):
+    _install_benign_win10054_filter()
     shutdown = asyncio.Event()
     worker_health: dict[str, dict] = {}
     _app.state.worker_health = worker_health
@@ -804,7 +832,7 @@ async def dashboard_stream(socket: WebSocket, delta: bool = False):
                 next_full = 0
             except TimeoutError:
                 continue
-    except WebSocketDisconnect:
+    except (WebSocketDisconnect, ConnectionResetError, BrokenPipeError):
         pass
 
 @app.get("/api/scanner")

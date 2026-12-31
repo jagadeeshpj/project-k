@@ -18,6 +18,7 @@ from __future__ import annotations
 from datetime import datetime
 from hashlib import sha256
 import json
+import logging
 from math import ceil, floor, isfinite
 from time import time
 from typing import Any
@@ -25,6 +26,8 @@ from typing import Any
 from backend.cash_equity_costs import horizon_cost_feasibility
 from backend.lifecycle import paise
 from backend.shortlist_types import HORIZONS
+
+log = logging.getLogger(__name__)
 
 # Reuse engine's canonical positive categories constant locally to avoid circular imports.
 POSITIVE_NEWS_CATEGORIES = frozenset({"contracts", "expansion", "acquisition", "earnings_surprise", "rating"})
@@ -441,19 +444,33 @@ def load_admission_risk_state(conn: Any) -> dict[str, Any]:
     shared_budget_paise: int | None = None
     allocator_remaining_risk_paise: int | None = None
     remaining_risk_paise: int | None = None
+    allocator_ok = False
+    allocator_error: str | None = None
     try:
-        from backend.main_brain_allocator import compute_dynamic_recommendation, gather_allocator_inputs
+        from backend.main_brain_allocator import collect_main_brain_inputs, compute_recommendation
+        from backend.strategy_book import load as load_strategy_book
 
-        alloc_in = gather_allocator_inputs(conn)
-        rec = compute_dynamic_recommendation(alloc_in)
-        srb = rec.get("shared_risk_budget") or {}
-        shared_budget_paise = max(0, int(round(float(srb.get("portfolio_risk_rupees") or 0.0) * 100)))
-        allocator_remaining_risk_paise = max(0, int(round(float(srb.get("remaining_risk_rupees") or 0.0) * 100)))
+        alloc_in = collect_main_brain_inputs(conn)
+        current_book = load_strategy_book(conn)
+        rec = compute_recommendation(alloc_in, current_book)
+        srb = rec.get("shared_risk_budget") if isinstance(rec, dict) else None
+        if not isinstance(srb, dict):
+            raise ValueError("shared_risk_budget missing from Main Brain recommendation")
+        port_rs = _finite_float(srb.get("portfolio_risk_rupees"))
+        rem_rs = _finite_float(srb.get("remaining_risk_rupees"))
+        if port_rs is None or rem_rs is None or port_rs < 0 or rem_rs < 0:
+            raise ValueError(f"invalid shared_risk_budget values: {srb!r}")
+        shared_budget_paise = max(0, int(round(port_rs * 100)))
+        allocator_remaining_risk_paise = max(0, int(round(rem_rs * 100)))
         remaining_risk_paise = max(0, allocator_remaining_risk_paise - queued_risk_paise)
-    except Exception:
-        shared_budget_paise = None
-        allocator_remaining_risk_paise = None
-        remaining_risk_paise = None
+        allocator_ok = True
+    except Exception as exc:
+        allocator_ok = False
+        allocator_error = f"{type(exc).__name__}: {exc}"
+        shared_budget_paise = 0
+        allocator_remaining_risk_paise = 0
+        remaining_risk_paise = 0
+        log.error("Shared allocator risk budget unavailable; failing closed: %s", allocator_error, exc_info=True)
 
     return {
         "held_positions": held,
@@ -467,6 +484,8 @@ def load_admission_risk_state(conn: Any) -> dict[str, Any]:
         "queued_cash_reserved_paise": queued_cash_paise,
         "available_cash_before_queue_paise": available_cash_before_queue_paise,
         "available_cash_paise": available_cash_paise,
+        "allocator_ok": allocator_ok,
+        "allocator_error": allocator_error,
         "shared_budget_paise": shared_budget_paise,
         "queued_risk_reserved_paise": queued_risk_paise,
         "allocator_remaining_risk_paise": allocator_remaining_risk_paise,
@@ -577,6 +596,7 @@ def route_candidate_strategies(
     cash_paise: int = 0,
     available_cash_paise: int | None = None,
     remaining_risk_paise: int | None = None,
+    allocator_ok: bool = True,
     max_session_risk_rupees: float | int | None = None,
     indicators: dict[str, Any] | None = None,
     fundamentals: dict[str, Any] | None = None,
@@ -628,6 +648,9 @@ def route_candidate_strategies(
             continue
         if symbol in held_set:
             per_strategy[hz] = {"eligible": False, "executable": False, "reason": "ALREADY_HELD"}
+            continue
+        if not allocator_ok:
+            per_strategy[hz] = {"eligible": False, "executable": False, "reason": "SHARED_RISK_BUDGET_UNAVAILABLE"}
             continue
         if remaining_risk_paise is not None and int(remaining_risk_paise) <= 0:
             per_strategy[hz] = {"eligible": False, "executable": False, "reason": "SHARED_RISK_BUDGET_EXHAUSTED"}

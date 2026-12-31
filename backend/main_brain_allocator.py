@@ -1140,6 +1140,13 @@ def compute_recommendation(
         recommended_strategies[hz] = rec_cfg.model_dump()
         per_strategy_max_risk_rupees[hz] = dyn_risk_rupees
         strategy_explanations[hz] = "; ".join(reason_parts)
+        gross_rr_est = round(float(anchor["target_pct"]) / max(0.1, float(anchor["stop_pct"])), 3)
+        est_net_rr_cap = round(gross_rr_est * 0.73, 3) if hz == "intraday" else round(gross_rr_est * 0.85, 3)
+        rr_feasibility_note = (
+            f"Warning: rec_min_R:R={rec_min_rr:.2f} exceeds approx net R:R ceiling {est_net_rr_cap:.2f} for "
+            f"{anchor['stop_pct']}%/{anchor['target_pct']}% bracket after costs"
+            if rec_min_rr > est_net_rr_cap else None
+        )
         calculation_breakdown[hz] = {
             "research_only": False,
             "base_risk_pct": base_risk_pct,
@@ -1153,6 +1160,7 @@ def compute_recommendation(
             "combined_mult": combined_mult,
             "effective_risk_pct": eff_risk_pct,
             "raw_rupee_risk": raw_rupee_risk,
+            "rr_feasibility_note": rr_feasibility_note,
             "current_rupee_risk": cur.max_trade_risk_rupees,
             "oos_sample_size": n_oos,
             "oos_win_rate": win_rate,
