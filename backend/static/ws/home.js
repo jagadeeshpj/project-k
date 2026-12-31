@@ -119,7 +119,7 @@ function buildSessionDrawer() {
       try {
         const res = await post("paper/capital", { cash_rupees: cap });
         f.walletCash = Number(res.cash);
-        const msg = `Paper wallet set to ${rupees(res.cash)} (PAPER ONLY).`;
+        const msg = `Paper wallet set to ${fmtMoney(res.cash)} (PAPER ONLY).`;
         f.msg.textContent = msg;
         say(msg);
         syncWalletNote();
@@ -144,11 +144,11 @@ function buildSessionDrawer() {
       return;
     }
     if (cap != null && Number.isFinite(cap) && cap > wc + 0.01) {
-      f.walletNote.textContent = `Paper wallet cash is ${rupees(wc)}. Capital cap only limits spend — it does not add wallet cash.`;
-      f.fundWalletBtn.textContent = `Fund paper wallet to ${rupees(cap)} (PAPER ONLY)`;
+      f.walletNote.textContent = `Paper wallet cash is ${fmtMoney(wc)}. Capital cap only limits spend — it does not add wallet cash.`;
+      f.fundWalletBtn.textContent = `Fund paper wallet to ${fmtMoney(cap)} (PAPER ONLY)`;
       f.fundWalletBtn.hidden = false;
     } else {
-      f.walletNote.textContent = `Paper wallet cash: ${rupees(wc)} (available for this session).`;
+      f.walletNote.textContent = `Paper wallet cash: ${fmtMoney(wc)} (available for this session).`;
       f.fundWalletBtn.hidden = true;
     }
   };
