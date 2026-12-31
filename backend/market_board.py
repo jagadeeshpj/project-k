@@ -90,6 +90,11 @@ def _scan_status(cov: dict, run=None, session=None) -> str:
     eligible = cov.get("eligible") or 0
     attempted = cov.get("attempted") or 0
     unavailable = cov.get("unavailable") or 0
+    source = cov.get("source")
+    if session is not None or source == "SESSION":
+        if session is not None and session["state"] == "ACTIVE":
+            return "RUNNING"
+        return "PARTIAL" if eligible and attempted < eligible else "COMPLETED"
     if run is not None:
         rstate = run["state"] if isinstance(run, dict) or hasattr(run, "__getitem__") else None
         if rstate in ("FAILED", "BLOCKED"):
@@ -101,11 +106,6 @@ def _scan_status(cov: dict, run=None, session=None) -> str:
         if rstate == "COMPLETED":
             return "COMPLETED" if eligible and attempted >= eligible and unavailable == 0 else "PARTIAL"
         return "PARTIAL"
-    if session is not None:
-        if session["state"] == "ACTIVE":
-            return "RUNNING"
-        return "PARTIAL" if eligible and attempted < eligible else "COMPLETED"
-    source = cov.get("source")
     if source == "DISCOVERY":
         if attempted == 0:
             return "QUEUED"
@@ -285,7 +285,7 @@ def board(store, market, view, query, exchange, offset, limit, sector=None):
             if actual:
                 return actual
         data = coverage(conn, run, session)
-        data["scan_status"] = _scan_status(data, run=run, session=session)
+        data["scan_status"] = _scan_status(data, run=None if session is not None else run, session=session)
         companies = len({item.get("isin") or item["instrument_key"].partition("|")[2] for item in catalog.values()})
         data.update({"subscriptions": subscriptions, "catalog": len(catalog), "companies": companies,
                      "positions": conn.execute("SELECT COUNT(*) FROM positions").fetchone()[0]})

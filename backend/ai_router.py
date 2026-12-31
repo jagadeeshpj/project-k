@@ -145,6 +145,7 @@ def _load_attempt_stats(conn, day: str, now: int) -> dict[tuple[str, str], dict]
         """SELECT provider, model,
                   SUM(CASE WHEN day=? THEN 1 ELSE 0 END) AS issued,
                   COUNT(*) AS attempts,
+                  SUM(CASE WHEN status='VALID' THEN 1 ELSE 0 END) AS valid,
                   SUM(CASE WHEN status='FAILED' THEN 1 ELSE 0 END) AS failed,
                   AVG(CASE WHEN status='VALID' THEN latency_ms END) AS latency,
                   AVG(CASE WHEN status='VALID' THEN 1.0 WHEN status='INVALID_OUTPUT' THEN 0.0 END) AS reliability
@@ -529,6 +530,18 @@ class AIRouter:
         preferred = config.preferences.get(agent) or preferred
         routes = []
         provider_configs = {name: config_for(store, name) for name in PRIORITY}
+        provider_caps = {}
+        for name, current_cfg in provider_configs.items():
+            if local_inference(name, current_cfg):
+                provider_caps[name] = max(1, int(current_cfg.concurrency or 1))
+            else:
+                kc = 1
+                if hasattr(self.providers, "key_count"):
+                    try:
+                        kc = self.providers.key_count(store, name, tier="free")
+                    except TypeError:
+                        kc = self.providers.key_count(store, name)
+                provider_caps[name] = min(6, max(1, int(self._concurrency.get(name, 2))) * max(1, int(kc or 1)))
         effective_rl = self._effective_rate_limits(store, now)
         for profile in config.profiles:
             provider, model = profile.provider, profile.model
@@ -622,14 +635,27 @@ class AIRouter:
             cap_score = route.capability.composite_score if route.capability is not None else 0.0
             quality = (-round(cap_score, 6), -ratio, not profile.json_mode, -profile.context_tokens)
             tier = profile.tier == "paid"
+            m = stats.get((profile.provider, profile.model), {})
+            valid_n = int(m.get("valid") or 0)
+            failed_n = int(m.get("failed") or 0)
+            outcome_n = valid_n + failed_n
+            degraded = (
+                (route.ratio is not None and route.issued >= 5 and route.ratio < 0.75)
+                or (outcome_n >= 5 and (valid_n / outcome_n) < 0.75)
+            )
             if config.mode == "quality":
-                return (identifier != preferred, *quality, latency, tier, config.priority.index(profile.provider), profile.model)
+                return (identifier != preferred, degraded, *quality, latency, tier, config.priority.index(profile.provider), profile.model)
             # A verified, fast local routine model can conserve cloud quota while complex requests keep provider ordering.
             fast_local = not complex_task and profile.provider == "ollama" and route.latency is not None and latency < 1500 and ratio >= .9
             ordering = -1 if fast_local else config.priority.index(profile.provider)
-            busy = self._active_by_provider.get(profile.provider, 0) if (config.automatic and not preferred) else 0
+            if config.automatic and not preferred:
+                active = self._active_by_provider.get(profile.provider, 0)
+                cap = provider_caps.get(profile.provider, 1)
+                busy = (active >= cap, round(active / cap, 3))
+            else:
+                busy = (False, 0.0)
             per_model = quality if complex_task else (profile.complex, -round(cap_score, 6), latency, -ratio, not profile.json_mode)
-            return (tier, identifier != preferred, busy, ordering, not route.retry_ready, *per_model,
+            return (tier, identifier != preferred, degraded, busy, ordering, not route.retry_ready, *per_model,
                     route.issued / profile.daily_requests, profile.model)
 
         return sorted(routes, key=rank)
@@ -840,6 +866,8 @@ class AIRouter:
                         publish(conn, "QUOTA_EXHAUSTED", "providers", 2, f"{model.provider} reached a quota or spending limit.",
                                 {"provider": model.provider, "research_id": research_id}, session=session_id,
                                 dedupe=f"ai-quota:{session_id or research_id}:{model.provider}:{int(time())//60}")
+                if is_local_budget:
+                    break
                 continue
             except asyncio.CancelledError:
                 if request:

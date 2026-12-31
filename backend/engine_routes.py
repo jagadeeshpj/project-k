@@ -481,8 +481,11 @@ def engine_router(engine, providers, current_store, ai_router):
         suggestion = ("Register a free Gemini or Groq profile for permitted cloud evidence. Enable Ollama and register a local model for restricted evidence."
                       if not config.profiles else "Check the listed specialist routes in AI Router." if blocked else
                       "All specialists have a configured route. Each run still checks evidence and provider responses.")
-        from backend.ai_providers import is_free_only_enforced
+        from backend.ai_providers import is_free_only_enforced, is_main_brain_paid_enabled
         free_only = is_free_only_enforced(store)
+        main_paid = is_main_brain_paid_enabled(store)
+        has_paid_key = bool(providers.key_count(store, "gemini", tier="paid") > 0)
+        paid_active = bool((not free_only or main_paid) and has_paid_key and not split_status.get("paid_cap_reached"))
         unified_spend = {
             "usd": round(float(spend_usd or 0.0), 4),
             "paid_daily_inr": round(float(split_status.get("paid_daily_inr") or 0.0), 4),
@@ -491,8 +494,9 @@ def engine_router(engine, providers, current_store, ai_router):
             "historical_paid_monthly_inr": round(float(split_status.get("paid_monthly_inr") or 0.0), 4),
             "paid_monthly_cap_inr": round(float(split_status.get("paid_monthly_cap_inr") or 0.0), 2),
             "free_only_enforced": free_only,
-            "paid_active": False if free_only else bool(split_status.get("paid_monthly_inr") or split_status.get("main_brain_tier") == "paid_tier_1"),
-            "paid_provider": None if free_only else ("gemini_paid" if (split_status.get("paid_monthly_inr") or split_status.get("main_brain_tier") == "paid_tier_1") else None),
+            "main_brain_paid_enabled": main_paid,
+            "paid_active": paid_active,
+            "paid_provider": "gemini_paid" if paid_active else None,
         }
         payload = {"eligible_models": len(eligible), "registered_models": len(config.profiles),
                    "can_run_full_research": bool(eligible) and not blocked, "agents_blocked": blocked,
@@ -509,6 +513,31 @@ def engine_router(engine, providers, current_store, ai_router):
             readiness_cache["expires"] = monotonic() + READINESS_CACHE_TTL_SECONDS
             readiness_cache["payload"] = payload
         return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
+    @router.put("/ai/main-brain-paid")
+    def set_main_brain_paid(request: Request, body: dict):
+        localhost_settings(request)
+        if not isinstance(body, dict) or not isinstance(body.get("enabled"), bool):
+            raise HTTPException(422, "Provide boolean field 'enabled'")
+        enabled = bool(body["enabled"])
+        store = current_store()
+        with store.connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO settings(key,value) VALUES ('main_brain_paid_enabled',?)",
+                ("true" if enabled else "false",),
+            )
+            store.audit("main_brain_paid_updated", {"enabled": enabled}, conn)
+        with cache_lock:
+            readiness_cache["key"] = None
+            readiness_cache["expires"] = 0.0
+            readiness_cache["payload"] = None
+        paid_entries = [e for e in extra_key_metadata(store, "gemini") if e.get("tier") == "paid"]
+        caps = [float(e["monthly_cap_inr"]) for e in paid_entries if float(e.get("monthly_cap_inr") or 0) > 0]
+        return {
+            "main_brain_paid_enabled": enabled,
+            "paid_keys_configured": len(paid_entries),
+            "monthly_cap_inr": min(caps) if caps else 0.0,
+        }
 
     @router.get("/metrics/research")
     def research_metrics(request: Request, since: str | None = None, include_legacy: bool = False):

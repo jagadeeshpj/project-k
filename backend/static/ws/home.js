@@ -119,7 +119,7 @@ function buildSessionDrawer() {
       try {
         const res = await post("paper/capital", { cash_rupees: cap });
         f.walletCash = Number(res.cash);
-        const msg = `Paper wallet set to ${rupees(res.cash)} (PAPER ONLY).`;
+        const msg = `Paper wallet set to ${fmtMoney(res.cash)} (PAPER ONLY).`;
         f.msg.textContent = msg;
         say(msg);
         syncWalletNote();
@@ -144,11 +144,11 @@ function buildSessionDrawer() {
       return;
     }
     if (cap != null && Number.isFinite(cap) && cap > wc + 0.01) {
-      f.walletNote.textContent = `Paper wallet cash is ${rupees(wc)}. Capital cap only limits spend — it does not add wallet cash.`;
-      f.fundWalletBtn.textContent = `Fund paper wallet to ${rupees(cap)} (PAPER ONLY)`;
+      f.walletNote.textContent = `Paper wallet cash is ${fmtMoney(wc)}. Capital cap only limits spend — it does not add wallet cash.`;
+      f.fundWalletBtn.textContent = `Fund paper wallet to ${fmtMoney(cap)} (PAPER ONLY)`;
       f.fundWalletBtn.hidden = false;
     } else {
-      f.walletNote.textContent = `Paper wallet cash: ${rupees(wc)} (available for this session).`;
+      f.walletNote.textContent = `Paper wallet cash: ${fmtMoney(wc)} (available for this session).`;
       f.fundWalletBtn.hidden = true;
     }
   };
@@ -170,7 +170,7 @@ function buildSessionDrawer() {
 
   // Collapsed advanced limits & schedule (values populated from GET /api/sessions defaults)
   f.max_position_risk_rupees = h("input", { id: "hs-max_position_risk_rupees", type: "number", min: 1, max: 250, required: true, placeholder: "Server default" });
-  f.ai_calls = h("input", { id: "hs-ai_calls", type: "number", min: 0, max: 2000, required: true, placeholder: "Server default" });
+  f.ai_calls = h("input", { id: "hs-ai_calls", type: "number", min: 0, max: 5000, required: true, placeholder: "Server default" });
   f.ai_paid_usd = h("input", { id: "hs-ai_paid_usd", type: "number", min: 0, max: 50, step: ".0001", required: true, placeholder: "Server default" });
   f.ai_daily_usd = h("input", { id: "hs-ai_daily_usd", type: "number", min: 0, max: 100, step: ".0001", required: true, placeholder: "Server default" });
   f.ai_monthly_usd = h("input", { id: "hs-ai_monthly_usd", type: "number", min: 0, max: 500, step: ".0001", required: true, placeholder: "Server default" });

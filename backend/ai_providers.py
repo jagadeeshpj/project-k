@@ -20,11 +20,25 @@ from uuid import uuid4
 from backend.upstox_secret import WindowsTokenStore
 
 FREE_ONLY_POLICY_DEFAULT = True
+MAX_CANDIDATE_FAILOVER_REFUNDS = 3
 
 
 def is_free_only_enforced(store=None) -> bool:
     """Global hard-stop enforcing zero paid API routing regardless of UI/DB settings."""
     return FREE_ONLY_POLICY_DEFAULT
+
+
+def is_main_brain_paid_enabled(store=None) -> bool:
+    """Return True ONLY when explicitly enabled in store settings for Main Brain synthesis.
+    Specialists, AI router profiles, Learning Loop, and Buddy remain strictly FREE_ONLY."""
+    if store is None:
+        return False
+    try:
+        with store.connect() as conn:
+            row = conn.execute("SELECT value FROM settings WHERE key='main_brain_paid_enabled'").fetchone()
+        return bool(row and str(row[0] or "").strip().lower() == "true")
+    except Exception:
+        return False
 
 
 ENDPOINTS = {
@@ -620,7 +634,13 @@ class Providers:
         before = perf_counter()
         want_tier = _normalize_key_tier(key_tier, "free")
         if want_tier == "paid" and is_free_only_enforced(store):
-            raise PermissionError("FREE_ONLY enforced: paid provider requests are blocked")
+            allow_main_brain = (
+                name == "gemini"
+                and str(role or "").strip().lower() in ("main_agent", "main brain")
+                and is_main_brain_paid_enabled(store)
+            )
+            if not allow_main_brain:
+                raise PermissionError("FREE_ONLY enforced: paid provider requests are blocked")
         use_pool = store is not None and name != "ollama" and (want_tier == "paid" or bool(extra_key_metadata(store, name)))
         if use_pool:
             entries = self.key_entries(store, name, tier=want_tier, role=role)
@@ -687,7 +707,10 @@ class Providers:
         decision_id: int | None = None,
     ) -> tuple[str, dict] | None:
         """Isolated paid Gemini call strictly for Main Agent roles with hard monthly INR cap tracking."""
-        if is_free_only_enforced(store):
+        agent_norm = str(agent or "").strip().lower()
+        if is_free_only_enforced(store) and not (
+            is_main_brain_paid_enabled(store) and agent_norm in ("main brain", "main_agent")
+        ):
             return None
         if store is None:
             return None
@@ -914,6 +937,37 @@ class Providers:
                             reasoning_tokens=?,estimated_microusd=?,latency_ms=? WHERE id=?""",
                          (state, inbound, outbound, cached, reasoning, cost, round((perf_counter() - before) * 1000), identifier))
 
+    def refund_candidate_slot(self, store, session_id, work, *, now=None) -> bool:
+        if not session_id or not work:
+            return False
+        now = int(time()) if now is None else int(now)
+        task_id = work.partition(":")[0]
+        with store.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            session = active_session_row(conn)
+            if not session or session["id"] != session_id or session["state"] != "ACTIVE":
+                return False
+            task = conn.execute(
+                "SELECT id,state,expires,lease_until,payload FROM research_tasks WHERE id=? AND session_id=?",
+                (task_id, session_id),
+            ).fetchone()
+            if not task or task["state"] != "running" or min(task["expires"], task["lease_until"] or 0) <= now:
+                return False
+            payload = json.loads(task["payload"])
+            reserved = payload.get("reserved_ai_calls")
+            refunds = int(payload.get("failover_refunds", 0))
+            if reserved is None or refunds >= MAX_CANDIDATE_FAILOVER_REFUNDS:
+                return False
+            calls = conn.execute("SELECT COUNT(*) FROM ai_requests WHERE session_id=?", (session_id,)).fetchone()[0]
+            held = held_ai_calls(conn, session_id, now)
+            if calls + held >= settings_of(session).ai_calls:
+                return False
+            conn.execute(
+                "UPDATE research_tasks SET payload=json_set(payload,'$.reserved_ai_calls',?,'$.failover_refunds',?) WHERE id=?",
+                (int(reserved) + 1, refunds + 1, task["id"]),
+            )
+            return True
+
     async def complete(self, store, name, prompt, evidence, max_tokens=400, model=None,
                        *, session_id=None, research_id=None, agent=None, model_config=None, json_mode=False, output_schema=None, work=None):
         config = model_config or config_for(store, name)
@@ -936,6 +990,8 @@ class Providers:
             usage_id = self.reserve(store, name, config, maximum)
         except ProviderError:
             self.finish_request(store, request_id, "DEFERRED", before, cost=0, research=research)
+            if request_id and not research and work:
+                self.refund_candidate_slot(store, session_id, work)
             raise
         local_native = name == "ollama" and model_config is not None
         if local_native:
@@ -1009,14 +1065,20 @@ class Providers:
                 except (ProviderError, asyncio.CancelledError):
                     self.release_usage(store, usage_id)
                     self.finish_request(store, request_id, "FAILED_OR_INTERRUPTED", before, research=research)
+                    if request_id and not research and work:
+                        self.refund_candidate_slot(store, session_id, work)
                     raise
             else:
                 self.release_usage(store, usage_id)
                 self.finish_request(store, request_id, "FAILED_OR_INTERRUPTED", before, research=research)
+                if request_id and not research and work:
+                    self.refund_candidate_slot(store, session_id, work)
                 raise
         except asyncio.CancelledError:
             self.release_usage(store, usage_id)
             self.finish_request(store, request_id, "FAILED_OR_INTERRUPTED", before, research=research)
+            if request_id and not research and work:
+                self.refund_candidate_slot(store, session_id, work)
             raise
         if model and (name, model) in self.rate_limits:
             persist_rate_limit(store, name, model, self.rate_limits[(name, model)])
