@@ -1,0 +1,153 @@
+2026-12-31 09:35:04,862 INFO nexus.lifecycle: PRAGMA quick_check RUN ok (elapsed_ms=33311.3, reason=missing_or_invalid_graceful_marker,integrity_check_stale_or_future(age_s=90167))
+2026-12-31 09:35:05,185 INFO uvicorn.error: Application startup complete.
+2026-12-31 09:35:05,210 INFO uvicorn.error: Uvicorn running on http://127.0.0.1:8001 (Press CTRL+C to quit)
+2026-12-31 09:35:08,973 INFO uvicorn.error: 127.0.0.1:1656 - "WebSocket /api/stream?delta=1" [accepted]
+2026-12-31 09:35:08,973 INFO uvicorn.error: connection open
+2026-12-31 09:38:40,588 INFO uvicorn.error: 127.0.0.1:4157 - "WebSocket /api/stream?delta=1" [accepted]
+2026-12-31 09:38:40,589 INFO uvicorn.error: connection open
+2026-12-31 09:39:04,174 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=qwen/qwen3.8-27b issued=7 daily_requests=95 cooldown_s=6
+2026-12-31 09:39:21,267 INFO uvicorn.error: 127.0.0.1:10745 - "WebSocket /api/stream?delta=1" [accepted]
+2026-12-31 09:39:21,271 INFO uvicorn.error: connection open
+2026-12-31 09:39:26,628 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=qwen/qwen3.8-27b issued=9 daily_requests=95 cooldown_s=1
+2026-12-31 09:39:35,388 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=qwen/qwen3.8-27b issued=11 daily_requests=95 cooldown_s=6
+2026-12-31 09:39:48,781 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=qwen/qwen3.8-27b issued=13 daily_requests=95 cooldown_s=13
+2026-12-31 09:42:30,055 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=qwen/qwen3.8-27b issued=22 daily_requests=95 cooldown_s=2
+2026-12-31 09:42:43,742 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=qwen/qwen3.8-27b issued=24 daily_requests=95 cooldown_s=2
+2026-12-31 09:43:15,819 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=qwen/qwen3.8-27b issued=30 daily_requests=95 cooldown_s=1
+2026-12-31 09:45:37,355 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=qwen/qwen3.8-27b issued=43 daily_requests=95 cooldown_s=11
+2026-12-31 09:46:05,459 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=qwen/qwen3.8-27b issued=46 daily_requests=95 cooldown_s=2
+2026-12-31 09:46:32,712 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=qwen/qwen3.8-27b issued=50 daily_requests=95 cooldown_s=2
+2026-12-31 09:46:36,104 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=qwen/qwen3.8-27b issued=51 daily_requests=95 cooldown_s=4
+2026-12-31 09:46:45,497 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=qwen/qwen3.8-27b issued=53 daily_requests=95 cooldown_s=5
+2026-12-31 09:47:25,232 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=qwen/qwen3.8-27b issued=58 daily_requests=95 cooldown_s=8
+2026-12-31 09:47:33,758 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=qwen/qwen3.8-27b issued=59 daily_requests=95 cooldown_s=2
+2026-12-31 09:47:52,820 INFO uvicorn.error: 127.0.0.1:13768 - "WebSocket /api/stream?delta=1" [accepted]
+2026-12-31 09:47:52,820 INFO uvicorn.error: connection open
+2026-12-31 10:01:56,700 INFO uvicorn.error: 127.0.0.1:6104 - "WebSocket /api/stream?delta=1" [accepted]
+2026-12-31 10:01:56,700 INFO uvicorn.error: connection open
+2026-12-31 10:02:28,309 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=qwen/qwen3.8-27b issued=71 daily_requests=95 cooldown_s=1
+2026-12-31 10:02:35,225 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=qwen/qwen3.8-27b issued=73 daily_requests=95 cooldown_s=8
+2026-12-31 10:02:41,741 INFO uvicorn.error: 127.0.0.1:10931 - "WebSocket /api/stream?delta=1" [accepted]
+2026-12-31 10:02:41,741 INFO uvicorn.error: connection open
+2026-12-31 10:03:07,060 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=qwen/qwen3.8-27b issued=77 daily_requests=95 cooldown_s=14
+2026-12-31 10:04:27,138 INFO uvicorn.error: 127.0.0.1:12064 - "WebSocket /api/stream?delta=1" [accepted]
+2026-12-31 10:04:27,138 INFO uvicorn.error: connection open
+2026-12-31 10:05:04,018 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=qwen/qwen3.8-27b issued=83 daily_requests=95 cooldown_s=7
+2026-12-31 10:05:17,846 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=qwen/qwen3.8-27b issued=85 daily_requests=95 cooldown_s=12
+2026-12-31 10:05:35,561 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=qwen/qwen3.8-27b issued=87 daily_requests=95 cooldown_s=28
+2026-12-31 10:09:03,215 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=qwen/qwen3.8-27b issued=91 daily_requests=95 cooldown_s=11
+2026-12-31 10:12:14,979 INFO nexus.lifecycle: Graceful restart resumed session cf1e84c0-165e-4261-b1cb-4756f92b5e54 in PAUSED state (downtime_s=26)
+2026-12-31 10:12:15,004 INFO nexus.lifecycle: PRAGMA quick_check SKIPPED (graceful=True, wal_checkpoint_clean=True, last_integrity_check_age_s=2263)
+2026-12-31 10:12:15,347 INFO uvicorn.error: Application startup complete.
+2026-12-31 10:12:15,390 INFO uvicorn.error: Uvicorn running on http://127.0.0.1:8001 (Press CTRL+C to quit)
+2026-12-31 10:12:15,992 INFO uvicorn.error: 127.0.0.1:8474 - "WebSocket /api/stream?delta=1" [accepted]
+2026-12-31 10:12:15,993 INFO uvicorn.error: connection open
+2026-12-31 10:17:23,255 WARNING backend.ai_router: AI output schema rejected: agent=Critical Review provider=gemini model=gemini-3.5-flash err=ValidationError(:json_invalid)
+2026-12-31 10:19:14,165 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=openai/gpt-oss-20b issued=30 daily_requests=95 cooldown_s=6
+2026-12-31 10:19:36,105 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=openai/gpt-oss-20b issued=33 daily_requests=95 cooldown_s=6
+2026-12-31 10:21:06,444 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=openai/gpt-oss-20b issued=44 daily_requests=95 cooldown_s=6
+2026-12-31 10:22:47,029 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=openai/gpt-oss-120b issued=53 daily_requests=95 cooldown_s=6
+2026-12-31 10:22:58,152 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=openai/gpt-oss-20b issued=58 daily_requests=95 cooldown_s=6
+2026-12-31 10:23:08,273 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=openai/gpt-oss-120b issued=56 daily_requests=95 cooldown_s=6
+2026-12-31 10:23:28,036 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=openai/gpt-oss-20b issued=62 daily_requests=95 cooldown_s=6
+2026-12-31 10:23:38,314 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=openai/gpt-oss-120b issued=61 daily_requests=95 cooldown_s=6
+2026-12-31 10:24:02,660 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=openai/gpt-oss-20b issued=67 daily_requests=95 cooldown_s=6
+2026-12-31 10:24:09,144 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=openai/gpt-oss-120b issued=65 daily_requests=95 cooldown_s=6
+2026-12-31 10:24:21,675 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=openai/gpt-oss-20b issued=70 daily_requests=95 cooldown_s=6
+2026-12-31 10:24:27,962 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=openai/gpt-oss-120b issued=68 daily_requests=95 cooldown_s=6
+2026-12-31 10:24:41,788 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=openai/gpt-oss-20b issued=73 daily_requests=95 cooldown_s=6
+2026-12-31 10:24:51,114 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=openai/gpt-oss-120b issued=72 daily_requests=95 cooldown_s=6
+2026-12-31 10:25:10,534 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=openai/gpt-oss-120b issued=75 daily_requests=95 cooldown_s=6
+2026-12-31 10:25:16,086 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=openai/gpt-oss-20b issued=78 daily_requests=95 cooldown_s=6
+2026-12-31 10:25:27,005 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=openai/gpt-oss-120b issued=78 daily_requests=95 cooldown_s=6
+2026-12-31 10:25:37,734 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=openai/gpt-oss-20b issued=81 daily_requests=95 cooldown_s=6
+2026-12-31 10:25:45,528 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=openai/gpt-oss-120b issued=81 daily_requests=95 cooldown_s=6
+2026-12-31 10:26:04,284 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=openai/gpt-oss-120b issued=84 daily_requests=95 cooldown_s=6
+2026-12-31 10:26:10,252 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=openai/gpt-oss-20b issued=86 daily_requests=95 cooldown_s=6
+2026-12-31 10:26:24,007 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=openai/gpt-oss-120b issued=87 daily_requests=95 cooldown_s=6
+2026-12-31 10:26:44,172 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=openai/gpt-oss-20b issued=91 daily_requests=95 cooldown_s=6
+2026-12-31 10:26:54,397 WARNING backend.ai_router: Upstream HTTP 429 before local daily quota exhausted: provider=groq model=openai/gpt-oss-120b issued=91 daily_requests=95 cooldown_s=6
+2026-12-31 10:27:40,700 INFO uvicorn.error: 127.0.0.1:3283 - "WebSocket /api/stream?delta=1" [accepted]
+2026-12-31 10:27:40,700 INFO uvicorn.error: connection open
+2026-12-31 10:36:58,730 INFO uvicorn.error: 127.0.0.1:7367 - "WebSocket /api/stream?delta=1" [accepted]
+2026-12-31 10:36:58,730 INFO uvicorn.error: connection open
+2026-12-31 10:39:10,727 INFO uvicorn.error: 127.0.0.1:13278 - "WebSocket /api/stream?delta=1" [accepted]
+2026-12-31 10:39:10,727 INFO uvicorn.error: connection open
+2026-12-31 10:42:56,401 INFO uvicorn.error: 127.0.0.1:14438 - "WebSocket /api/stream?delta=1" [accepted]
+2026-12-31 10:42:56,401 INFO uvicorn.error: connection open
+2026-12-31 10:43:24,151 WARNING backend.ai_router: AI output schema rejected: agent=Critical Review provider=gemini model=gemini-3.5-flash err=ValidationError(:json_invalid)
+2026-12-31 10:44:47,552 INFO nexus.lifecycle: Graceful restart resumed session cf1e84c0-165e-4261-b1cb-4756f92b5e54 in PAUSED state (downtime_s=24)
+2026-12-31 10:44:47,565 INFO nexus.lifecycle: PRAGMA quick_check SKIPPED (graceful=True, wal_checkpoint_clean=True, last_integrity_check_age_s=4216)
+2026-12-31 10:44:47,805 INFO uvicorn.error: Application startup complete.
+2026-12-31 10:44:47,920 INFO uvicorn.error: Uvicorn running on http://127.0.0.1:8001 (Press CTRL+C to quit)
+2026-12-31 10:44:50,692 INFO uvicorn.error: 127.0.0.1:14434 - "WebSocket /api/stream?delta=1" [accepted]
+2026-12-31 10:44:50,692 INFO uvicorn.error: connection open
+2026-12-31 10:48:32,911 WARNING backend.ai_router: AI output schema rejected: agent=Quantitative provider=gemini model=gemini-3.5-flash err=ValidationError(:json_invalid)
+2026-12-31 10:48:56,250 INFO uvicorn.error: 127.0.0.1:2592 - "WebSocket /api/stream?delta=1" [accepted]
+2026-12-31 10:48:56,251 INFO uvicorn.error: connection open
+2026-12-31 10:53:18,651 WARNING backend.ai_router: AI output schema rejected: agent=Critical Review provider=gemini model=gemini-3.5-flash err=ValidationError(:json_invalid)
+2026-12-31 10:57:14,672 WARNING backend.ai_router: AI output schema rejected: agent=Critical Review provider=gemini model=gemini-3.5-flash err=ValidationError(:json_invalid)
+2026-12-31 10:58:54,037 WARNING backend.ai_router: AI output schema rejected: agent=Quantitative provider=gemini model=gemini-3.5-flash err=ValidationError(:json_invalid)
+2026-12-31 11:00:05,081 WARNING backend.ai_router: AI output schema rejected: agent=Quantitative provider=gemini model=gemini-3.5-flash err=ValidationError(:json_invalid)
+2026-12-31 11:01:35,648 WARNING backend.ai_router: AI output schema rejected: agent=Fundamental Research provider=gemini model=gemini-3.5-flash err=ValidationError(:json_invalid)
+2026-12-31 11:04:45,880 INFO uvicorn.error: 127.0.0.1:7594 - "WebSocket /api/stream?delta=1" [accepted]
+2026-12-31 11:04:45,883 INFO uvicorn.error: connection open
+2026-12-31 11:15:44,007 INFO uvicorn.error: 127.0.0.1:6785 - "WebSocket /api/stream?delta=1" [accepted]
+2026-12-31 11:15:44,007 INFO uvicorn.error: connection open
+2026-12-31 11:25:06,432 INFO nexus.lifecycle: Graceful restart resumed session cf1e84c0-165e-4261-b1cb-4756f92b5e54 in PAUSED state (downtime_s=43)
+2026-12-31 11:25:06,589 INFO nexus.lifecycle: PRAGMA quick_check SKIPPED (graceful=True, wal_checkpoint_clean=True, last_integrity_check_age_s=6635)
+2026-12-31 11:25:07,478 INFO uvicorn.error: Application startup complete.
+2026-12-31 11:25:07,513 INFO uvicorn.error: Uvicorn running on http://127.0.0.1:8001 (Press CTRL+C to quit)
+2026-12-31 11:25:08,794 INFO uvicorn.error: 127.0.0.1:14630 - "WebSocket /api/stream?delta=1" [accepted]
+2026-12-31 11:25:08,794 INFO uvicorn.error: connection open
+2026-12-31 11:28:49,600 WARNING backend.ai_router: AI output schema rejected: agent=Quantitative provider=gemini model=gemini-3.5-flash err=ValidationError(:json_invalid)
+2026-12-31 12:03:04,045 ERROR nexus.workers: Lifespan worker desktop_worker failed (OperationalError)
+Traceback (most recent call last):
+  File "<USER_HOME>\Downloads\Project-k\backend\app.py", line 224, in _supervise_worker
+    result = await coro
+             ^^^^^^^^^^
+  File "<USER_HOME>\Downloads\Project-k\backend\activity.py", line 226, in desktop_worker
+    await run_in_threadpool(deliver_one, store)
+  File "<USER_HOME>\Downloads\Project-k\.venv\Lib\site-packages\starlette\concurrency.py", line 34, in run_in_threadpool
+    return await anyio.to_thread.run_sync(func)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<USER_HOME>\Downloads\Project-k\.venv\Lib\site-packages\anyio\to_thread.py", line 65, in run_sync
+    return await get_async_backend().run_sync_in_worker_thread(
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        func, args, abandon_on_cancel=abandon_on_cancel, limiter=limiter
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "<USER_HOME>\Downloads\Project-k\.venv\Lib\site-packages\anyio\_backends\_asyncio.py", line 2779, in run_sync_in_worker_thread
+    return await future
+           ^^^^^^^^^^^^
+  File "<USER_HOME>\Downloads\Project-k\.venv\Lib\site-packages\anyio\_backends\_asyncio.py", line 1124, in run
+    result = context.run(func, *args)
+  File "<USER_HOME>\Downloads\Project-k\backend\activity.py", line 200, in deliver_one
+    conn.execute("BEGIN IMMEDIATE")
+    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^
+sqlite3.OperationalError: database is locked
+2026-12-31 12:30:11,296 INFO uvicorn.error: 127.0.0.1:6502 - "WebSocket /api/stream?delta=1" [accepted]
+2026-12-31 12:30:11,296 INFO uvicorn.error: connection open
+2026-12-31 13:07:01,468 INFO uvicorn.error: 127.0.0.1:5455 - "WebSocket /api/stream?delta=1" [accepted]
+2026-12-31 13:07:01,468 INFO uvicorn.error: connection open
+2026-12-31 13:19:27,285 INFO uvicorn.error: 127.0.0.1:7220 - "WebSocket /api/stream?delta=1" [accepted]
+2026-12-31 13:19:27,286 INFO uvicorn.error: connection open
+2026-12-31 13:20:10,182 INFO uvicorn.error: 127.0.0.1:14949 - "WebSocket /api/stream?delta=1" [accepted]
+2026-12-31 13:20:10,182 INFO uvicorn.error: connection open
+2026-12-31 13:22:36,653 INFO nexus.lifecycle: Graceful restart resumed session cf1e84c0-165e-4261-b1cb-4756f92b5e54 in PAUSED state (downtime_s=26)
+2026-12-31 13:22:36,662 INFO nexus.lifecycle: PRAGMA quick_check SKIPPED (graceful=True, wal_checkpoint_clean=True, last_integrity_check_age_s=13685)
+2026-12-31 13:22:36,813 INFO uvicorn.error: Application startup complete.
+2026-12-31 13:22:36,846 INFO uvicorn.error: Uvicorn running on http://127.0.0.1:8001 (Press CTRL+C to quit)
+2026-12-31 13:22:37,364 INFO uvicorn.error: 127.0.0.1:5865 - "WebSocket /api/stream?delta=1" [accepted]
+2026-12-31 13:22:37,364 INFO uvicorn.error: connection open
+2026-12-31 13:43:44,610 INFO uvicorn.error: 127.0.0.1:3935 - "WebSocket /api/stream?delta=1" [accepted]
+2026-12-31 13:43:44,611 INFO uvicorn.error: connection open
+2026-12-31 14:03:38,046 INFO uvicorn.error: 127.0.0.1:3262 - "WebSocket /api/stream?delta=1" [accepted]
+2026-12-31 14:03:38,047 INFO uvicorn.error: connection open
+2026-12-31 14:05:19,015 INFO uvicorn.error: 127.0.0.1:9817 - "WebSocket /api/stream?delta=1" [accepted]
+2026-12-31 14:05:19,015 INFO uvicorn.error: connection open
+2026-12-31 14:05:23,791 INFO uvicorn.error: 127.0.0.1:10720 - "WebSocket /api/stream?delta=1" [accepted]
+2026-12-31 14:05:23,791 INFO uvicorn.error: connection open
+2026-12-31 16:13:33,309 INFO uvicorn.error: 127.0.0.1:11752 - "WebSocket /api/stream?delta=1" [accepted]
+2026-12-31 16:13:33,309 INFO uvicorn.error: connection open

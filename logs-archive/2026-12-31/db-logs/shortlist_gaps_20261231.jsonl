@@ -1,0 +1,4 @@
+{"id": 80, "from_at": 1798692101, "to_at": 1798692135, "kind": "UNEXPECTED_STOP", "recovered_at": 1798692135, "recovery": "{\"sessions\": [], \"examined\": 31}"}
+{"id": 81, "from_at": 1798694055, "to_at": 1798694087, "kind": "UNEXPECTED_STOP", "recovered_at": 1798694088, "recovery": "{\"sessions\": [], \"examined\": 32}"}
+{"id": 82, "from_at": 1798696459, "to_at": 1798696506, "kind": "UNEXPECTED_STOP", "recovered_at": 1798696508, "recovery": "{\"sessions\": [], \"examined\": 31}"}
+{"id": 83, "from_at": 1798703528, "to_at": 1798703556, "kind": "UNEXPECTED_STOP", "recovered_at": 1798703557, "recovery": "{\"sessions\": [], \"examined\": 35}"}
