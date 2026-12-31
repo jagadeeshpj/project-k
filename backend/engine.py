@@ -1891,46 +1891,12 @@ class Engine:
                 payload["main_brain_synthesis"] = paid_res[0].strip()
                 paid_meta = paid_res[1]
         if (paid_meta is None
-                and self.router is not None
-                and hasattr(self.router, "complete")
                 and store.setting("emergency_stop") != "true"
                 and not blocked
                 and len(votes) == len(ROLES)):
-            # FREE_ONLY enforced: synthesize via free router only (never paid); fall back to deterministic text.
-            try:
-                synth_prompt = (
-                    "You are the advisory Main Brain synthesizing five completed specialist reviews for an NSE/BSE stock. "
-                    "Write a concise 2-3 sentence objective summary of the consensus, key risk, and action. "
-                    "Do not give investment advice or override the computed action."
-                )
-                synth_payload = {
-                    "symbol": symbol,
-                    "score": payload["score"],
-                    "action": action,
-                    "reason": reason,
-                    "specialists": [
-                        {"agent": r["agent"], "verdict": r["verdict"], "rationale": str(r["rationale"] or "")[:200]}
-                        for r in summary
-                    ],
-                }
-                free_text, _free_route = await self.router.complete(
-                    store,
-                    "Main Brain",
-                    synth_prompt,
-                    synth_payload,
-                    lambda raw: raw.strip(),
-                    session_id=session_id,
-                    timeout=8,
-                    max_tokens=220,
-                    diagnostic=True,
-                    expect_json=False,
-                    work=identifier,
-                )
-                if isinstance(free_text, str) and free_text.strip():
-                    payload["main_brain_synthesis"] = free_text.strip()
-            except Exception:
-                # Deterministic fallback: zero paid calls, never fails consensus recording.
-                payload.setdefault("main_brain_synthesis", f"Consensus action {action} (score {payload['score']:.1f}): {reason}")
+            # Permanent invariant: Main Brain is PAID ONLY and never falls back to free LLM models.
+            # When paid synthesis is unavailable or capped, record deterministic non-LLM consensus text only.
+            payload.setdefault("main_brain_synthesis", f"Consensus action {action} (score {payload['score']:.1f}): {reason}")
         synthesis_text = payload.get("main_brain_synthesis")
         with store.connect() as conn:
             if gate:

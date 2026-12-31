@@ -37,6 +37,7 @@ class ModelProfile(BaseModel):
     json_mode: bool = False
     context_tokens: int = Field(8192, ge=1024, le=4_000_000)
     daily_requests: int = Field(30, ge=1, le=10000)
+    priority: int = Field(100, ge=1, le=999)
     input_rate: float = Field(0, ge=0, le=10000, allow_inf_nan=False)
     output_rate: float = Field(0, ge=0, le=10000, allow_inf_nan=False)
 
@@ -290,11 +291,15 @@ DEFAULT_MODEL_PACING: dict[tuple[str, str], float] = {
     ("groq", "qwen/qwen3.8-27b"): 4.5,
     ("groq", "openai/gpt-oss-120b"): 4.5,
     ("groq", "openai/gpt-oss-20b"): 4.5,
+    ("gemini", "gemma-4-26b-a4b-it"): 2.1,
+    ("gemini", "gemma-4-31b-it"): 2.1,
 }
 DEFAULT_MODEL_RPM_CAPS: dict[tuple[str, str], int] = {
     ("groq", "qwen/qwen3.8-27b"): 12,
     ("groq", "openai/gpt-oss-120b"): 8,
     ("groq", "openai/gpt-oss-20b"): 8,
+    ("gemini", "gemma-4-26b-a4b-it"): 30,
+    ("gemini", "gemma-4-31b-it"): 30,
 }
 ROLE_MODEL_EXCLUSIONS: dict[str, set[tuple[str, str]]] = {
     "critical review": {("groq", "openai/gpt-oss-120b")},
@@ -581,6 +586,8 @@ class AIRouter:
                 problem = "only a loopback compatible endpoint can use a local free profile"
             elif local and (profile.input_rate or profile.output_rate):
                 problem = "a loopback inference endpoint requires zero token rates"
+            elif not diagnostic and agent_norm in ("main brain", "main_agent") and profile.tier != "paid":
+                problem = "Main Brain is PAID ONLY and cannot use free models"
             elif not local and (profile.tier == "paid" or provider == "gemini_paid" or profile.input_rate > 0 or profile.output_rate > 0) and is_free_only_enforced(store):
                 problem = "FREE_ONLY enforced: paid profiles are blocked"
             elif not local and profile.tier != "free" and not (profile.tier == "paid" and config.mode != "free"
@@ -655,7 +662,7 @@ class AIRouter:
                 or (outcome_n >= 5 and (valid_n / outcome_n) < 0.75)
             )
             if config.mode == "quality":
-                return (identifier != preferred, degraded, *quality, latency, tier, config.priority.index(profile.provider), profile.model)
+                return (identifier != preferred, degraded, profile.priority, *quality, latency, tier, config.priority.index(profile.provider), profile.model)
             # A verified, fast local routine model can conserve cloud quota while complex requests keep provider ordering.
             fast_local = not complex_task and profile.provider == "ollama" and route.latency is not None and latency < 1500 and ratio >= .9
             ordering = -1 if fast_local else config.priority.index(profile.provider)
@@ -666,7 +673,7 @@ class AIRouter:
             else:
                 busy = (False, 0.0)
             per_model = quality if complex_task else (profile.complex, -round(cap_score, 6), latency, -ratio, not profile.json_mode)
-            return (tier, identifier != preferred, degraded, busy, ordering, not route.retry_ready, *per_model,
+            return (tier, identifier != preferred, degraded, busy, ordering, not route.retry_ready, profile.priority, *per_model,
                     route.issued / profile.daily_requests, profile.model)
 
         return sorted(routes, key=rank)

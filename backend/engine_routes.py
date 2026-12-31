@@ -300,10 +300,11 @@ def engine_router(engine, providers, current_store, ai_router):
             token = body.get("token", "")
             label_val = body.get("label", "")
             endpoint_val = body.get("endpoint", "")
+            model_val = body.get("model", "")
             tier_val = body.get("tier", "free")
             role_scope_val = body.get("role_scope")
             cap_val = body.get("monthly_cap_inr")
-            if not isinstance(token, str) or not isinstance(label_val, str) or not isinstance(endpoint_val, str):
+            if not isinstance(token, str) or not isinstance(label_val, str) or not isinstance(endpoint_val, str) or not isinstance(model_val, str):
                 raise ValueError
             if not isinstance(tier_val, str) or (role_scope_val is not None and not isinstance(role_scope_val, str)):
                 raise ValueError
@@ -312,13 +313,13 @@ def engine_router(engine, providers, current_store, ai_router):
         store = current_store()
         try:
             result = providers.add_extra_key(
-                store, name, token, label=label_val, endpoint=endpoint_val,
+                store, name, token, label=label_val, endpoint=endpoint_val, model=model_val,
                 tier=tier_val, role_scope=role_scope_val, monthly_cap_inr=cap_val,
             )
             with store.connect() as conn:
                 conn.execute("DELETE FROM ai_router_circuits WHERE provider=?", (name,))
             store.audit("provider_extra_key_added", {
-                "provider": name, "slot": result["slot"], "label": result["label"],
+                "provider": name, "slot": result["slot"], "label": result["label"], "model": result["model"],
                 "tier": result["tier"], "role_scope": result["role_scope"], "monthly_cap_inr": result["monthly_cap_inr"],
             })
         except ProviderError as error:
@@ -343,10 +344,13 @@ def engine_router(engine, providers, current_store, ai_router):
             if not isinstance(body, dict):
                 raise ValueError
             label_val = body.get("label")
+            model_val = body.get("model")
             tier_val = body.get("tier")
             role_scope_val = body.get("role_scope")
             cap_val = body.get("monthly_cap_inr")
             if (label_val is not None and not isinstance(label_val, str)) or (
+                model_val is not None and not isinstance(model_val, str)
+            ) or (
                 tier_val is not None and not isinstance(tier_val, str)
             ) or (role_scope_val is not None and not isinstance(role_scope_val, str)):
                 raise ValueError
@@ -355,13 +359,13 @@ def engine_router(engine, providers, current_store, ai_router):
         store = current_store()
         try:
             result = providers.update_extra_key(
-                store, name, slot, label=label_val, tier=tier_val,
+                store, name, slot, label=label_val, model=model_val, tier=tier_val,
                 role_scope=role_scope_val, monthly_cap_inr=cap_val,
             )
             with store.connect() as conn:
                 conn.execute("DELETE FROM ai_router_circuits WHERE provider=?", (name,))
             store.audit("provider_extra_key_updated", {
-                "provider": name, "slot": result["slot"], "label": result["label"],
+                "provider": name, "slot": result["slot"], "label": result["label"], "model": result["model"],
                 "tier": result["tier"], "role_scope": result["role_scope"], "monthly_cap_inr": result["monthly_cap_inr"],
             })
         except ProviderError as error:

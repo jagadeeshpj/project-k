@@ -360,7 +360,7 @@ def test_router_capacity_aware_saturation_and_degraded_model_deprioritization(tm
 
     providers.complete = fail_budget
     with pytest.raises(ProviderError, match="Candidate AI reservation expired or exhausted"):
-        asyncio.run(router.complete(store, "Main Brain", "p", {"symbol": "BHEL"}, json.loads, session_id=sid, work="task-bb"))
+        asyncio.run(router.complete(store, "Quantitative", "p", {"symbol": "BHEL"}, json.loads, session_id=sid, work="task-bb"))
     assert call_count == 1
     with store.connect() as conn:
         bb_rows = conn.execute(
