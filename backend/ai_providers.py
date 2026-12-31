@@ -20,6 +20,7 @@ from uuid import uuid4
 from backend.upstox_secret import WindowsTokenStore
 
 FREE_ONLY_POLICY_DEFAULT = True
+MAX_CANDIDATE_FAILOVER_REFUNDS = 3
 
 
 def is_free_only_enforced(store=None) -> bool:
@@ -914,6 +915,37 @@ class Providers:
                             reasoning_tokens=?,estimated_microusd=?,latency_ms=? WHERE id=?""",
                          (state, inbound, outbound, cached, reasoning, cost, round((perf_counter() - before) * 1000), identifier))
 
+    def refund_candidate_slot(self, store, session_id, work, *, now=None) -> bool:
+        if not session_id or not work:
+            return False
+        now = int(time()) if now is None else int(now)
+        task_id = work.partition(":")[0]
+        with store.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            session = active_session_row(conn)
+            if not session or session["id"] != session_id or session["state"] != "ACTIVE":
+                return False
+            task = conn.execute(
+                "SELECT id,state,expires,lease_until,payload FROM research_tasks WHERE id=? AND session_id=?",
+                (task_id, session_id),
+            ).fetchone()
+            if not task or task["state"] != "running" or min(task["expires"], task["lease_until"] or 0) <= now:
+                return False
+            payload = json.loads(task["payload"])
+            reserved = payload.get("reserved_ai_calls")
+            refunds = int(payload.get("failover_refunds", 0))
+            if reserved is None or refunds >= MAX_CANDIDATE_FAILOVER_REFUNDS:
+                return False
+            calls = conn.execute("SELECT COUNT(*) FROM ai_requests WHERE session_id=?", (session_id,)).fetchone()[0]
+            held = held_ai_calls(conn, session_id, now)
+            if calls + held >= settings_of(session).ai_calls:
+                return False
+            conn.execute(
+                "UPDATE research_tasks SET payload=json_set(payload,'$.reserved_ai_calls',?,'$.failover_refunds',?) WHERE id=?",
+                (int(reserved) + 1, refunds + 1, task["id"]),
+            )
+            return True
+
     async def complete(self, store, name, prompt, evidence, max_tokens=400, model=None,
                        *, session_id=None, research_id=None, agent=None, model_config=None, json_mode=False, output_schema=None, work=None):
         config = model_config or config_for(store, name)
@@ -936,6 +968,8 @@ class Providers:
             usage_id = self.reserve(store, name, config, maximum)
         except ProviderError:
             self.finish_request(store, request_id, "DEFERRED", before, cost=0, research=research)
+            if request_id and not research and work:
+                self.refund_candidate_slot(store, session_id, work)
             raise
         local_native = name == "ollama" and model_config is not None
         if local_native:
@@ -1009,14 +1043,20 @@ class Providers:
                 except (ProviderError, asyncio.CancelledError):
                     self.release_usage(store, usage_id)
                     self.finish_request(store, request_id, "FAILED_OR_INTERRUPTED", before, research=research)
+                    if request_id and not research and work:
+                        self.refund_candidate_slot(store, session_id, work)
                     raise
             else:
                 self.release_usage(store, usage_id)
                 self.finish_request(store, request_id, "FAILED_OR_INTERRUPTED", before, research=research)
+                if request_id and not research and work:
+                    self.refund_candidate_slot(store, session_id, work)
                 raise
         except asyncio.CancelledError:
             self.release_usage(store, usage_id)
             self.finish_request(store, request_id, "FAILED_OR_INTERRUPTED", before, research=research)
+            if request_id and not research and work:
+                self.refund_candidate_slot(store, session_id, work)
             raise
         if model and (name, model) in self.rate_limits:
             persist_rate_limit(store, name, model, self.rate_limits[(name, model)])

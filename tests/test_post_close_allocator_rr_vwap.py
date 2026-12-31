@@ -246,3 +246,208 @@ def test_post_close_fix_preserves_hard_safety_invariants():
     app_src = Path(server.__file__).read_text(encoding="utf-8")
     lifespan_part = app_src.split("async def lifespan", 1)[1].split("\n@app.", 1)[0]
     assert lifespan_part.count("asyncio.create_task(") == 16
+
+
+def test_discover_scan_status_ignores_stale_blocked_research_run_during_active_session(tmp_path: Path):
+    from backend.market_board import _scan_status, board
+    from backend.upstox import UpstoxMarket
+
+    blocked_run = {"id": "old-run", "state": "BLOCKED"}
+    active_session = {"id": "s-live", "state": "ACTIVE"}
+    assert _scan_status(
+        {"eligible": 3633, "attempted": 3633, "unavailable": 0, "source": "SESSION"},
+        run=blocked_run,
+        session=active_session,
+    ) == "RUNNING"
+    assert _scan_status(
+        {"eligible": 100, "attempted": 100, "unavailable": 0, "source": "HISTORICAL"},
+        run=blocked_run,
+        session=None,
+    ) == "FAILED"
+    assert _scan_status(
+        {"eligible": 100, "attempted": 100, "unavailable": 0, "source": "HISTORICAL"},
+        run={"id": "old-fail", "state": "FAILED"},
+        session=None,
+    ) == "FAILED"
+
+    store = Store(str(tmp_path / "discover_status.db"))
+    store.init()
+    now = int(time())
+    sid = authorize(store, SessionSettings(mode="paper", ai_calls=30), now + 7200, now=now)
+    with store.connect() as conn:
+        conn.execute(
+            "INSERT INTO session_scan_state(session_id,eligible,batch,cycle,market_regime,updated) "
+            "VALUES(?,10,'[]',1,'MIXED',?)",
+            (sid, now),
+        )
+        conn.execute(
+            "INSERT INTO research_runs(id,state,created,expires,ended,settings,calendar,error) "
+            "VALUES('stale-blocked','BLOCKED',?,?,?,?,'{\"NSE\":{\"phase\":\"LIVE\",\"reference_date\":\"2026-12-29\"}}',NULL)",
+            (now - 86400, now - 80000, now - 80000, json.dumps({"mode": "auto", "symbols": []})),
+        )
+    res = board(store, UpstoxMarket(), "preliminary", "", "NSE", 0, 50)
+    assert res["coverage"]["source"] == "SESSION"
+    assert res["coverage"]["scan_status"] == "RUNNING"
+
+
+def test_router_capacity_aware_saturation_and_degraded_model_deprioritization(tmp_path: Path):
+    from backend.ai_providers import ProviderError
+    from backend.lifecycle import day_key
+
+    store = Store(str(tmp_path / "router_cap.db"))
+    store.init()
+    for prov in ("groq", "gemini"):
+        store.set_setting(
+            f"ai_provider:{prov}",
+            ProviderConfig(enabled=True, free_tier_confirmed=True, daily_tokens=200000, daily_requests=500).model_dump_json(),
+        )
+    groq_p = ModelProfile(provider="groq", model="qwen/qwen3.8-27b", tier="free", complex=True, json_mode=True, daily_requests=95)
+    gemini_p = ModelProfile(provider="gemini", model="gemini-3.5-flash", tier="free", complex=True, json_mode=True, daily_requests=1000)
+    store.set_setting(
+        "ai_router",
+        RouterSettings(
+            mode="free",
+            automatic=True,
+            paid_authorized=False,
+            priority=["groq", "gemini", "openrouter", "ollama", "compatible", "openai", "anthropic"],
+            profiles=[groq_p, gemini_p],
+        ).model_dump_json(),
+    )
+    providers = Providers(httpx2.MockTransport(lambda _: pytest.fail("Unexpected HTTP call")))
+    router = AIRouter(
+        providers,
+        provider_concurrency={"groq": 1, "gemini": 2},
+        pacing_seconds={"groq": 0.0, "gemini": 0.0},
+    )
+
+    # 1. Saturated groq (1/1) ranks behind non-saturated gemini (1/2)
+    router._active_by_provider["groq"] = 1
+    router._active_by_provider["gemini"] = 1
+    routes = router.ranked(store, "Momentum", 256)
+    assert routes[0].profile.provider == "gemini"
+    assert routes[1].profile.provider == "groq"
+
+    # 2. Degraded model (4 VALID + 4 FAILED = 50% < 75% with >= 5 attempts) ranks behind healthy model
+    router._active_by_provider.clear()
+    now = int(time())
+    day = day_key(now)
+    with store.connect() as conn:
+        for i in range(4):
+            conn.execute(
+                "INSERT INTO ai_router_attempts(created,day,provider,model,agent,work,status,latency_ms) VALUES(?,?,?,?,?,?,?,?)",
+                (now - 120 - i, day, "groq", "qwen/qwen3.8-27b", "Momentum", f"ok-{i}", "VALID", 1200),
+            )
+            conn.execute(
+                "INSERT INTO ai_router_attempts(created,day,provider,model,agent,work,status,latency_ms) VALUES(?,?,?,?,?,?,?,?)",
+                (now - 120 - i, day, "groq", "qwen/qwen3.8-27b", "Momentum", f"err-{i}", "FAILED", 5000),
+            )
+        conn.execute(
+            "INSERT INTO ai_router_attempts(created,day,provider,model,agent,work,status,latency_ms) VALUES(?,?,?,?,?,?,?,?)",
+            (now - 120, day, "gemini", "gemini-3.5-flash", "Momentum", "g-ok", "VALID", 1500),
+        )
+    routes = router.ranked(store, "Momentum", 256)
+    assert routes[0].profile.provider == "gemini"
+    assert routes[1].profile.provider == "groq"
+
+    # 3. BUDGET_BLOCKED short-circuits immediately instead of retrying remaining eligible models
+    sid = authorize(store, SessionSettings(mode="paper", ai_calls=30), now + 3600, now=now)
+    call_count = 0
+
+    async def fail_budget(*_args, **_kwargs):
+        nonlocal call_count
+        call_count += 1
+        raise ProviderError("Candidate AI reservation expired or exhausted")
+
+    providers.complete = fail_budget
+    with pytest.raises(ProviderError, match="Candidate AI reservation expired or exhausted"):
+        asyncio.run(router.complete(store, "Main Brain", "p", {"symbol": "BHEL"}, json.loads, session_id=sid, work="task-bb"))
+    assert call_count == 1
+    with store.connect() as conn:
+        bb_rows = conn.execute(
+            "SELECT status FROM ai_router_attempts WHERE work='task-bb' AND status='BUDGET_BLOCKED'"
+        ).fetchall()
+    assert len(bb_rows) == 1
+
+
+def test_candidate_failover_refunds_reserved_slot_up_to_cap_within_session_budget(tmp_path: Path, monkeypatch):
+    from backend.ai_providers import MAX_CANDIDATE_FAILOVER_REFUNDS, ProviderError
+    from backend.lifecycle import claim, enqueue
+
+    assert MAX_CANDIDATE_FAILOVER_REFUNDS == 3
+
+    store = Store(str(tmp_path / "refund.db"))
+    store.init()
+    for prov in ("groq", "gemini"):
+        store.set_setting(
+            f"ai_provider:{prov}",
+            ProviderConfig(enabled=True, free_tier_confirmed=True, daily_tokens=200000, daily_requests=500).model_dump_json(),
+        )
+    now = int(time())
+    sid = authorize(store, SessionSettings(mode="paper", ai_calls=20), now + 3600, now=now)
+    with store.connect() as conn:
+        srow = dict(conn.execute("SELECT * FROM trading_sessions WHERE id=?", (sid,)).fetchone())
+    enqueue(store, srow, {"symbol": "BHEL", "price": 436.85}, now=now)
+    task = claim(store, sid, now=now, ai_slots=7, required_agents=tuple(ROLES))
+    assert task is not None
+    tid = task["id"]
+
+    # Simulate 1 HTTP 429 on groq followed by 7 successful calls (5 specialists + clarification + Main Brain).
+    cfg = ProviderConfig(enabled=True, free_tier_confirmed=True, daily_tokens=200000, daily_requests=500)
+    calls = 0
+
+    def transport(req: httpx2.Request) -> httpx2.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx2.Response(429, headers={"retry-after": "1"}, json={"error": {"message": "Rate limit"}})
+        return httpx2.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": '{"ok":true}'}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 5},
+            },
+        )
+
+    providers = Providers(httpx2.MockTransport(transport))
+    monkeypatch.setattr(providers, "headers", lambda _name: {})
+
+    with pytest.raises(ProviderError) as exc:
+        asyncio.run(providers.complete(store, "groq", "p", {"symbol": "BHEL"}, 50, "qwen/qwen3.8-27b",
+                                       session_id=sid, agent="Momentum", model_config=cfg, work=tid))
+    assert exc.value.status == 429
+    with store.connect() as conn:
+        pl = json.loads(conn.execute("SELECT payload FROM research_tasks WHERE id=?", (tid,)).fetchone()[0])
+    assert pl["reserved_ai_calls"] == 7
+    assert pl["failover_refunds"] == 1
+
+    for role in [*ROLES, "Critical Review", "Main Brain"]:
+        out = asyncio.run(providers.complete(store, "gemini", "p", {"symbol": "BHEL"}, 50, "gemini-3.5-flash-lite",
+                                             session_id=sid, agent=role, model_config=cfg, work=tid))
+        assert out == '{"ok":true}'
+
+    with store.connect() as conn:
+        pl = json.loads(conn.execute("SELECT payload FROM research_tasks WHERE id=?", (tid,)).fetchone()[0])
+    assert pl["reserved_ai_calls"] == 0
+
+    # Verify refund cap stops at MAX_CANDIDATE_FAILOVER_REFUNDS (3).
+    assert providers.refund_candidate_slot(store, sid, tid, now=now) is True
+    assert providers.refund_candidate_slot(store, sid, tid, now=now) is True
+    assert providers.refund_candidate_slot(store, sid, tid, now=now) is False
+
+    # Verify refund refuses when session ai_calls budget is already full.
+    store2 = Store(str(tmp_path / "refund_cap.db"))
+    store2.init()
+    s2 = authorize(store2, SessionSettings(mode="paper", ai_calls=7), now + 3600, now=now)
+    with store2.connect() as conn:
+        s2row = dict(conn.execute("SELECT * FROM trading_sessions WHERE id=?", (s2,)).fetchone())
+    enqueue(store2, s2row, {"symbol": "TCS", "price": 3500.0}, now=now)
+    t2 = claim(store2, s2, now=now, ai_slots=7, required_agents=tuple(ROLES))
+    assert t2 is not None
+    # Simulate 1 ai_requests row already consuming the budget (calls=1 + held=7 >= 7)
+    with store2.connect() as conn:
+        conn.execute(
+            "INSERT INTO ai_requests(id,session_id,agent,symbol,provider,day,state,reserved_microusd,started) "
+            "VALUES('r1',?,'Momentum','TCS','groq','2026-12-31','FAILED_OR_INTERRUPTED',0,?)",
+            (s2, now),
+        )
+    assert providers.refund_candidate_slot(store2, s2, t2["id"], now=now) is False
