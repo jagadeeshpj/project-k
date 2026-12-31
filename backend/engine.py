@@ -10,7 +10,7 @@ import logging
 import os
 from pathlib import Path
 import sqlite3
-from math import ceil, isfinite
+from math import ceil, isfinite, log
 from time import monotonic, time
 from urllib.parse import quote, urlsplit
 from hashlib import sha256
@@ -1858,9 +1858,10 @@ class Engine:
         if gate:
             payload["investor_gate"] = gate
         paid_meta = None
-        from backend.ai_providers import is_free_only_enforced
+        from backend.ai_providers import is_free_only_enforced, is_main_brain_paid_enabled
         free_only = is_free_only_enforced(store)
-        if (not free_only
+        allow_paid_main = (not free_only) or is_main_brain_paid_enabled(store)
+        if (allow_paid_main
                 and hasattr(self.providers, "main_agent_paid_complete")
                 and self.providers.key_count(store, "gemini", tier="paid") > 0
                 and store.setting("emergency_stop") != "true"
@@ -1889,7 +1890,7 @@ class Engine:
             if paid_res and paid_res[0].strip():
                 payload["main_brain_synthesis"] = paid_res[0].strip()
                 paid_meta = paid_res[1]
-        elif (free_only
+        if (paid_meta is None
                 and self.router is not None
                 and hasattr(self.router, "complete")
                 and store.setting("emergency_stop") != "true"
@@ -2539,7 +2540,11 @@ class Engine:
                     if config.evidence_dedupe_enabled and self.dedupe_gate is not None:
                         deduped = []
                         for row in fresh:
-                            ev_h = _digest([row["symbol"], row.get("price"), row.get("momentum_score"), row.get("market_regime")])[:16]
+                            raw_price = float(row.get("price") or 0.0)
+                            price_bucket = int(round(log(raw_price) / 0.005)) if raw_price > 0 and isfinite(raw_price) else 0
+                            raw_score = row.get("momentum_score")
+                            score_bucket = int(round(float(raw_score))) if raw_score is not None else None
+                            ev_h = _digest([row["symbol"], price_bucket, score_bucket, row.get("market_regime")])[:16]
                             ok_d, d_reason = self.dedupe_gate.should_review(row["symbol"], ev_h, record=False)
                             if ok_d:
                                 deduped.append({**row, "_dedupe_hash": ev_h})

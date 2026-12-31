@@ -104,7 +104,7 @@ class SessionSettings(BaseModel):
     capital_rupees: int | None = Field(5000, ge=100)
     max_daily_loss_rupees: int = Field(300, ge=1, le=2500)
     max_position_risk_rupees: int = Field(250, ge=1, le=250)
-    ai_calls: int = Field(30, ge=0, le=2000)
+    ai_calls: int = Field(30, ge=0, le=5000)
     ai_paid_usd: Decimal = Field(Decimal("0"), ge=0, le=50, decimal_places=4)
     ai_daily_usd: Decimal = Field(Decimal("0"), ge=0, le=100, decimal_places=4)
     ai_monthly_usd: Decimal = Field(Decimal("0"), ge=0, le=500, decimal_places=4)
@@ -289,6 +289,36 @@ def authorize(store, config, close_at, *, now=None, quotes=None):
             "reconciled_notes": reconciled_notes,
         }, conn)
     return identifier
+
+
+def update_session_ai_calls(store, identifier: str, ai_calls: int, *, min_calls: int = 7, update_default: bool = True) -> dict:
+    """Update ONLY ai_calls on an active/paused session (and optionally session_defaults) with audit."""
+    calls = int(ai_calls)
+    if calls < min_calls or calls > 5000:
+        raise ValueError(f"ai_calls must be between {min_calls} and 5000")
+    with store.connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = active(conn)
+        if not row or row["id"] != identifier or row["state"] not in ("ACTIVE", "PAUSED"):
+            raise ValueError("Session is not active or paused")
+        current_cfg = settings_of(row)
+        updated = current_cfg.model_copy(update={"ai_calls": calls})
+        conn.execute("UPDATE trading_sessions SET settings=? WHERE id=?", (updated.model_dump_json(), identifier))
+        if update_default:
+            drow = conn.execute("SELECT value FROM settings WHERE key='session_defaults'").fetchone()
+            if drow and drow[0]:
+                try:
+                    d_obj = json.loads(drow[0])
+                    d_obj["ai_calls"] = calls
+                    conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES ('session_defaults',?)", (json.dumps(d_obj),))
+                except (ValueError, TypeError):
+                    pass
+        store.audit("session_budget_updated", {
+            "session_id": identifier,
+            "previous_ai_calls": current_cfg.ai_calls,
+            "ai_calls": calls,
+        }, conn)
+    return {"id": identifier, "previous_ai_calls": current_cfg.ai_calls, "ai_calls": calls}
 
 
 def transition(store, identifier, operation, extension=0, *, now=None):

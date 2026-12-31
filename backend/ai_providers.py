@@ -28,6 +28,19 @@ def is_free_only_enforced(store=None) -> bool:
     return FREE_ONLY_POLICY_DEFAULT
 
 
+def is_main_brain_paid_enabled(store=None) -> bool:
+    """Return True ONLY when explicitly enabled in store settings for Main Brain synthesis.
+    Specialists, AI router profiles, Learning Loop, and Buddy remain strictly FREE_ONLY."""
+    if store is None:
+        return False
+    try:
+        with store.connect() as conn:
+            row = conn.execute("SELECT value FROM settings WHERE key='main_brain_paid_enabled'").fetchone()
+        return bool(row and str(row[0] or "").strip().lower() == "true")
+    except Exception:
+        return False
+
+
 ENDPOINTS = {
     "openai": "https://api.openai.com/v1",
     "gemini": "https://generativelanguage.googleapis.com/v1beta/openai",
@@ -621,7 +634,13 @@ class Providers:
         before = perf_counter()
         want_tier = _normalize_key_tier(key_tier, "free")
         if want_tier == "paid" and is_free_only_enforced(store):
-            raise PermissionError("FREE_ONLY enforced: paid provider requests are blocked")
+            allow_main_brain = (
+                name == "gemini"
+                and str(role or "").strip().lower() in ("main_agent", "main brain")
+                and is_main_brain_paid_enabled(store)
+            )
+            if not allow_main_brain:
+                raise PermissionError("FREE_ONLY enforced: paid provider requests are blocked")
         use_pool = store is not None and name != "ollama" and (want_tier == "paid" or bool(extra_key_metadata(store, name)))
         if use_pool:
             entries = self.key_entries(store, name, tier=want_tier, role=role)
@@ -688,7 +707,10 @@ class Providers:
         decision_id: int | None = None,
     ) -> tuple[str, dict] | None:
         """Isolated paid Gemini call strictly for Main Agent roles with hard monthly INR cap tracking."""
-        if is_free_only_enforced(store):
+        agent_norm = str(agent or "").strip().lower()
+        if is_free_only_enforced(store) and not (
+            is_main_brain_paid_enabled(store) and agent_norm in ("main brain", "main_agent")
+        ):
             return None
         if store is None:
             return None

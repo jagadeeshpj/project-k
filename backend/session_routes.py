@@ -16,7 +16,8 @@ from backend.ai_providers import ProviderError, config_for
 from backend.core import snapshot
 from backend.engine import REVIEW_REQUEST_SLOTS, ROLES, engine_config, local_evidence_required
 from backend.lifecycle import (SessionSettings, active_session, authorize, checkpoint, day_key, entry_cutoff,
-                               finish_session, memories, prepare_idle_shutdown, reconcile, transition)
+                               finish_session, memories, prepare_idle_shutdown, reconcile, transition,
+                               update_session_ai_calls)
 from backend.recovery import RecoverySettings, backup, index_backups, recovery_settings, restore_isolated
 from backend.research_state import current_research
 from backend.upstox import MarketError, load_settings
@@ -26,6 +27,11 @@ from backend.upstox_routes import localhost_settings
 class SessionCommand(BaseModel):
     action: Literal["pause", "resume", "extend", "end"]
     minutes: int = Field(30, ge=1, le=180)
+
+
+class SessionBudgetUpdate(BaseModel):
+    ai_calls: int = Field(..., ge=1, le=5000)
+    update_default: bool = True
 
 
 _LEARNING_TICK_LOCK = threading.Lock()
@@ -360,6 +366,20 @@ def session_router(service, current_store, fixture):
         except ValueError as error:
             raise HTTPException(409, str(error)) from None
         return {"applied": True}
+
+    @router.post("/api/sessions/{identifier}/budget")
+    def update_budget(identifier: str, body: SessionBudgetUpdate, request: Request):
+        localhost_settings(request)
+        try:
+            return update_session_ai_calls(
+                current_store(),
+                identifier,
+                body.ai_calls,
+                min_calls=REVIEW_REQUEST_SLOTS,
+                update_default=body.update_default,
+            )
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from None
 
     @router.post("/api/recovery/prepare")
     async def prepare(request: Request):

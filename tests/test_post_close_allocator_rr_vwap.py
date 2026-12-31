@@ -451,3 +451,128 @@ def test_candidate_failover_refunds_reserved_slot_up_to_cap_within_session_budge
             (s2, now),
         )
     assert providers.refund_candidate_slot(store2, s2, t2["id"], now=now) is False
+
+
+def test_main_brain_paid_opt_in_allows_only_main_brain_and_keeps_specialists_buddy_free(tmp_path: Path):
+    from backend.ai_providers import is_main_brain_paid_enabled
+    from backend.lifecycle import day_key
+
+    store = Store(str(tmp_path / "main_paid.db"))
+    store.init()
+    called = 0
+
+    def handler(_req: httpx2.Request) -> httpx2.Response:
+        nonlocal called
+        called += 1
+        return httpx2.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": "Main Brain synthesis complete."}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 40, "completion_tokens_details": {"reasoning_tokens": 0}},
+            },
+        )
+
+    pm = Providers(transport=httpx2.MockTransport(handler))
+    pm.add_extra_key(
+        store, "gemini", "AIzaPAID_TEST_KEY_000000009", label="Paid Main",
+        tier="paid", role_scope="main_agent", monthly_cap_inr=950,
+    )
+    cfg = ProviderConfig(enabled=True, model="gemini-3.5-flash", timeout=5)
+
+    # Default store remains strictly FREE_ONLY even with paid key configured.
+    assert is_main_brain_paid_enabled(store) is False
+    assert asyncio.run(pm.main_agent_paid_complete(store, "sys", {"symbol": "INFY"}, model="gemini-3.5-flash", agent="Main Brain")) is None
+    with pytest.raises(PermissionError, match="FREE_ONLY"):
+        asyncio.run(pm.request("gemini", cfg, "/chat/completions", {"model": "gemini-3.5-flash"}, store=store, key_tier="paid", role="main_agent"))
+    assert called == 0
+
+    # Enable paid Main Brain opt-in ONLY.
+    store.set_setting("main_brain_paid_enabled", "true")
+    assert is_main_brain_paid_enabled(store) is True
+
+    res = asyncio.run(pm.main_agent_paid_complete(store, "sys", {"symbol": "INFY"}, model="gemini-3.5-flash", agent="Main Brain"))
+    assert res is not None
+    assert res[0] == "Main Brain synthesis complete."
+    assert res[1]["tier"] == "paid"
+    assert called == 1
+    with store.connect() as conn:
+        paid_rows = conn.execute("SELECT COUNT(*), SUM(cost_inr) FROM paid_ai_usage_inr").fetchone()
+    assert paid_rows[0] == 1 and float(paid_rows[1] or 0) > 0
+
+    # Buddy MUST remain blocked even when Main Brain paid opt-in is enabled.
+    assert asyncio.run(pm.main_agent_paid_complete(store, "sys", {"symbol": "INFY"}, model="gemini-3.5-flash", agent="Buddy")) is None
+    assert called == 1
+
+    # Specialists MUST remain blocked from paid tier even when Main Brain paid opt-in is enabled.
+    with pytest.raises(PermissionError, match="FREE_ONLY"):
+        asyncio.run(pm.request("gemini", cfg, "/chat/completions", {"model": "gemini-3.5-flash"}, store=store, key_tier="paid", role="Momentum"))
+    assert called == 1
+
+    # AIRouter MUST remain FREE_ONLY for all routed profiles.
+    store.set_setting(
+        "ai_provider:openai",
+        ProviderConfig(enabled=True, daily_tokens=50000, daily_requests=100).model_dump_json(),
+    )
+    store.set_setting(
+        "ai_router",
+        RouterSettings(
+            mode="balanced",
+            paid_authorized=True,
+            profiles=[ModelProfile(provider="openai", model="gpt-4o", tier="paid", complex=True, input_rate=2.5, output_rate=10.0)],
+        ).model_dump_json(),
+    )
+    router = AIRouter(pm)
+    rejections = []
+    assert router.ranked(store, "Momentum", 256, rejections=rejections) == []
+    assert any("FREE_ONLY" in reason for _id, reason in rejections)
+
+    # Hard ₹950/month cap blocks Main Brain paid calls once reached.
+    with store.connect() as conn:
+        conn.execute(
+            "INSERT INTO paid_ai_usage_inr(provider, model, day_ist, tokens, cost_inr, currency, created_at) "
+            "VALUES ('gemini_paid', 'gemini-3.5-flash', ?, 10000, 950.0, 'INR', unixepoch())",
+            (day_key(),),
+        )
+    assert asyncio.run(pm.main_agent_paid_complete(store, "sys", {"symbol": "TCS"}, model="gemini-3.5-flash", agent="Main Brain")) is None
+    assert called == 1
+
+
+def test_dedupe_buckets_price_noise_and_session_budget_update_preserves_safety(tmp_path: Path):
+    from backend.lifecycle import update_session_ai_calls
+
+    store = Store(str(tmp_path / "budget_update.db"))
+    store.init()
+    now = int(time())
+    sid = authorize(
+        store,
+        SessionSettings(
+            mode="paper",
+            capital_rupees=50000,
+            max_daily_loss_rupees=2000,
+            max_position_risk_rupees=250,
+            ai_calls=500,
+            ai_paid_usd="0",
+        ),
+        now + 7200,
+        now=now,
+    )
+    res = update_session_ai_calls(store, sid, 1800, min_calls=7, update_default=True)
+    assert res == {"id": sid, "previous_ai_calls": 500, "ai_calls": 1800}
+
+    with store.connect() as conn:
+        s_cfg = json.loads(conn.execute("SELECT settings FROM trading_sessions WHERE id=?", (sid,)).fetchone()[0])
+        d_cfg = json.loads(conn.execute("SELECT value FROM settings WHERE key='session_defaults'").fetchone()[0])
+        aud = conn.execute("SELECT event FROM audit_log WHERE event='session_budget_updated' ORDER BY id DESC LIMIT 1").fetchone()
+    assert s_cfg["ai_calls"] == 1800
+    assert d_cfg["ai_calls"] == 1800
+    for field, expected in (("mode", "paper"), ("capital_rupees", 50000), ("max_position_risk_rupees", 250), ("ai_paid_usd", "0")):
+        assert s_cfg[field] == expected
+        assert d_cfg[field] == expected
+    assert aud is not None
+
+    def _bucket(p: float) -> int:
+        from math import isfinite, log
+        return int(round(log(p) / 0.005)) if p > 0 and isfinite(p) else 0
+
+    assert _bucket(100.00) == _bucket(100.10)
+    assert _bucket(100.00) != _bucket(102.00)
