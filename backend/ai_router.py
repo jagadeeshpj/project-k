@@ -285,12 +285,16 @@ class Route:
 
 
 DEFAULT_PROVIDER_CONCURRENCY = {"gemini": 2, "groq": 1, "openrouter": 2}
-DEFAULT_PROVIDER_PACING = {"gemini": 0.25, "groq": 1.5, "openrouter": 0.4}
-DEFAULT_MODEL_PACING: dict[tuple[str, str], float] = {("groq", "qwen/qwen3.8-27b"): 4.5}
+DEFAULT_PROVIDER_PACING = {"gemini": 0.25, "groq": 3.0, "openrouter": 0.4}
+DEFAULT_MODEL_PACING: dict[tuple[str, str], float] = {
+    ("groq", "qwen/qwen3.8-27b"): 4.5,
+    ("groq", "openai/gpt-oss-120b"): 4.5,
+    ("groq", "openai/gpt-oss-20b"): 4.5,
+}
 DEFAULT_MODEL_RPM_CAPS: dict[tuple[str, str], int] = {
     ("groq", "qwen/qwen3.8-27b"): 12,
-    ("groq", "openai/gpt-oss-120b"): 15,
-    ("groq", "openai/gpt-oss-20b"): 15,
+    ("groq", "openai/gpt-oss-120b"): 8,
+    ("groq", "openai/gpt-oss-20b"): 8,
 }
 ROLE_MODEL_EXCLUSIONS: dict[str, set[tuple[str, str]]] = {
     "critical review": {("groq", "openai/gpt-oss-120b")},
@@ -299,16 +303,23 @@ ROLE_MODEL_EXCLUSIONS: dict[str, set[tuple[str, str]]] = {
 
 def _cooldown_seconds(kind, status, count, retry_after=None, *, provider=None, model=None):
     """Return cooldown duration in seconds for a classified provider failure."""
-    if retry_after is not None:
+    is_rate_limit = kind == "rate_limit" or status == 429
+    if retry_after is not None and not is_rate_limit:
         return min(86400, max(1, int(retry_after)))
     if kind == "auth" or status in (401, 403):
         return None  # sentinel handled as permanent block
     if kind == "billing" or status == 402:
         return 900
-    if kind == "rate_limit" or status == 429:
+    if is_rate_limit:
         if provider == "groq" and model == "qwen/qwen3.8-27b":
-            return round(min(180, 20 * 2 ** min(max(count - 1, 0), 4)) + uniform(0, 2))
-        return round(min(600, 15 * 2 ** min(max(count - 1, 0), 6)) + uniform(0, 3))
+            backoff = round(min(180, 20 * 2 ** min(max(count - 1, 0), 4)) + uniform(0, 2))
+        else:
+            backoff = round(min(600, 15 * 2 ** min(max(count - 1, 0), 6)) + uniform(0, 3))
+        if retry_after is not None:
+            if count <= 1:
+                return min(86400, max(1, int(retry_after)))
+            return min(86400, max(int(retry_after), backoff))
+        return backoff
     if kind == "reasoning_truncated":
         # Deterministic budget mismatch on this model: short probe once, then quarantine.
         return 300 if count == 1 else 86400
@@ -726,6 +737,19 @@ class AIRouter:
             until = 2147483647 if cooldown is None else now + cooldown
             conn.execute("INSERT OR REPLACE INTO ai_router_circuits VALUES(?,?,?,?,?)",
                          (profile.provider, model, count, until, str(error)))
+            if (status == 429 or kind == "rate_limit") and profile.provider == "groq" and model != "":
+                breather_s = max(20, min(120, 20 * count))
+                if error.retry_after is not None:
+                    breather_s = max(breather_s, min(120, int(error.retry_after)))
+                prior_prov = conn.execute(
+                    "SELECT failures, blocked_until FROM ai_router_circuits WHERE provider='groq' AND model=''"
+                ).fetchone()
+                prov_until = max(int(prior_prov[1]) if prior_prov else 0, now + breather_s)
+                prov_count = 1 + (int(prior_prov[0]) if prior_prov else 0)
+                conn.execute(
+                    "INSERT OR REPLACE INTO ai_router_circuits VALUES(?,?,?,?,?)",
+                    ("groq", "", prov_count, prov_until, str(error)),
+                )
             if status == 429 or kind == "rate_limit":
                 day = day_key(now)
                 issued = conn.execute(
