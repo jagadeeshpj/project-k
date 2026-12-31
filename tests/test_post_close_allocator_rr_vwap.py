@@ -668,3 +668,15 @@ def test_specialist_unavailable_does_not_burn_max_reviews_per_day():
     cfg = ProviderConfig(enabled=True, free_tier_confirmed=True, daily_tokens=10_000_000, monthly_tokens=100_000_000)
     assert cfg.daily_tokens == 10_000_000
     assert cfg.monthly_tokens == 100_000_000
+
+
+def test_engine_schedule_offloads_blocking_work_and_throttles_discovery_revisions():
+    src = Path(server.__file__).with_name("engine.py").read_text(encoding="utf-8")
+    sched = src.split("async def schedule(self, store, shutdown):", 1)[1].split("async def protection_worker", 1)[0]
+    assert "min_rev_gap" in sched
+    assert "await run_in_threadpool(_admit_compute)" in sched
+    assert "load_admission_risk_state" in sched
+    assert "await run_in_threadpool(" in sched and "provider_concurrency_plan" in sched
+    assert "await run_in_threadpool(claim," in sched
+    assert "last_claim_plan_mono) >= 5.0" in sched
+    assert "next_claim_mono = monotonic() + 1.0" in sched
