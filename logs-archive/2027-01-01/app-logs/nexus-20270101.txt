@@ -1,0 +1,15 @@
+2027-01-01 13:17:49,752 INFO nexus.lifecycle: PRAGMA quick_check RUN ok (elapsed_ms=46559.0, reason=missing_or_invalid_graceful_marker,integrity_check_stale_or_future(age_s=99751))
+2027-01-01 13:17:50,165 INFO uvicorn.error: Application startup complete.
+2027-01-01 13:17:50,207 INFO uvicorn.error: Uvicorn running on http://127.0.0.1:8001 (Press CTRL+C to quit)
+2027-01-01 13:17:54,345 INFO uvicorn.error: 127.0.0.1:1823 - "WebSocket /api/stream?delta=1" [accepted]
+2027-01-01 13:17:54,345 INFO uvicorn.error: connection open
+2027-01-01 13:18:17,750 INFO uvicorn.error: 127.0.0.1:13270 - "WebSocket /api/stream?delta=1" [accepted]
+2027-01-01 13:18:17,759 INFO uvicorn.error: connection open
+2027-01-01 13:22:03,101 INFO uvicorn.error: 127.0.0.1:6536 - "WebSocket /api/stream?delta=1" [accepted]
+2027-01-01 13:22:03,102 INFO uvicorn.error: connection open
+2027-01-01 13:27:36,698 INFO uvicorn.error: 127.0.0.1:2733 - "WebSocket /api/stream?delta=1" [accepted]
+2027-01-01 13:27:36,698 INFO uvicorn.error: connection open
+2027-01-01 13:36:35,380 INFO uvicorn.error: 127.0.0.1:7522 - "WebSocket /api/stream?delta=1" [accepted]
+2027-01-01 13:36:35,381 INFO uvicorn.error: connection open
+2027-01-01 13:40:40,985 INFO uvicorn.error: 127.0.0.1:12381 - "WebSocket /api/stream?delta=1" [accepted]
+2027-01-01 13:40:40,986 INFO uvicorn.error: connection open
